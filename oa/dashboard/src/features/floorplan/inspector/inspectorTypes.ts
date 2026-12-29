@@ -134,10 +134,6 @@ export interface FloorplanInspectorProps {
   onModuleLayersChange?: (next: ModuleLayer[]) => void
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  flowView?: FlowView | null
-  flowStepMode?: FlowStepMode
-  flowStepUnit?: FlowStepUnit
-  flowStep?: number
   onApplyMermaidDataPath?: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
@@ -149,10 +145,6 @@ export interface FloorplanInspectorProps {
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
-  onFlowViewChange?: (view: FlowView | null) => void
-  onFlowStepModeChange?: (mode: FlowStepMode) => void
-  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
-  onFlowStepChange?: (step: number) => void
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
   selectedSet: Set<string>

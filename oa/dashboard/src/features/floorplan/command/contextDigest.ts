@@ -7,6 +7,7 @@ import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
 import { getEffectiveMacrosForPane, type FloorplanCommandHost } from './engineTypesAndMatchers'
 import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
 import {
+  DEFAULT_FLOW_STEP_MODE,
   buildDataFlowStepPlan,
   clampFlowStep,
   currentFlowView,
@@ -308,9 +309,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         const parsed = resolved?.parsed
         const placedGids = new Set((primaryPane?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
         const unmappedIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId)).map(n => n.id) : []
-        const stepMode = host.flowStepMode ?? 'step'
+        const stepMode = host.flowStepMode ?? DEFAULT_FLOW_STEP_MODE
         const stepUnit = host.flowStepUnit ?? 'stage'
-        const curVw = currentFlowView(edges, host.flowView, stepMode)
+        const curVw = currentFlowView(edges, host.flowView)
         const nameByGroupId = new Map<string, string>()
         if (parsed) {
           for (const n of parsed.nodes) nameByGroupId.set(n.groupId, n.label)

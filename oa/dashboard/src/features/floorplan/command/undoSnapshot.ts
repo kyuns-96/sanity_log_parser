@@ -1,4 +1,5 @@
 /** Undo snapshot capture/restore & checklist/sandbox target resolution helpers. */
+import { DEFAULT_FLOW_STEP_MODE } from '../mermaidDataPath'
 import { type ChecklistViewConfig, type EffectiveMacroBox } from '../floorplanApi'
 import { type ChecklistItemSummary, type FloorplanCommandHost, type FloorplanUndoSnapshot, compileWildcardMatcher, findMatchingMacros, getEffectiveMacrosForPane } from './engineTypesAndMatchers'
 
@@ -72,7 +73,7 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
     mermaidSource: host.mermaidSource || '',
     flowEdges: (host.flowEdges || []).map(e => ({ ...e })),
     flowView: host.flowView ?? null,
-    flowStepMode: host.flowStepMode ?? 'step',
+    flowStepMode: host.flowStepMode ?? DEFAULT_FLOW_STEP_MODE,
     flowStepUnit: host.flowStepUnit ?? 'stage',
     flowStep: host.flowStep ?? 1,
     showStepProgression: Boolean(host.showStepProgression),
@@ -182,7 +183,7 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
         moduleLayers: primaryPane ? primaryPane.moduleLayers.map(l => ({ ...l })) : [],
         flowEdges: (snap.flowEdges || []).map(e => ({ ...e })),
         flowView: snap.flowView ?? null,
-        flowStepMode: snap.flowStepMode ?? 'step',
+        flowStepMode: snap.flowStepMode ?? DEFAULT_FLOW_STEP_MODE,
         flowStepUnit: snap.flowStepUnit ?? 'stage',
         flowStep: snap.flowStep ?? 1,
         enableDatapathsLayer: false,

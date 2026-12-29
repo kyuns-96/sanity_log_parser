@@ -2,7 +2,9 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { evaluateSandboxState, macroWorldPolygon, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, type ModuleLayer } from './moduleContours'
-import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from './mermaidDataPath'
+import { FlowchartDock, flowchartFit } from './canvas/FlowchartDock'
+import { flowchartHighlight, type FlowchartDrawing } from './canvas/flowchartDrawing'
+import { DEFAULT_FLOW_STEP_MODE, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from './mermaidDataPath'
 import type { CellPackStore } from './cellPack'
 import { CellPlacementRenderer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
@@ -158,13 +160,14 @@ interface FloorplanCanvasProps {
   overrides: Map<string, MacroOverride>
   onOverridesChange: (next: Map<string, MacroOverride>) => void
   datapaths: DatapathFlow[]
+  mermaidSource?: string
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
   flowStepMode?: FlowStepMode
   flowStepUnit?: FlowStepUnit
   flowStep?: number
   onFlowStepModeChange?: (mode: FlowStepMode) => void
-  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
+  onFlowViewChange?: (view: FlowView | null) => void
   onFlowStepChange?: (step: number) => void
   reviewPins: ReviewPin[]
   onAddPinAt: (xUm: number, yUm: number) => void
@@ -247,9 +250,9 @@ export function FloorplanCanvas({
   tool, onToolChange, selectedInst, onSelectInst, selectedModule, selectedModules = [], onSelectedModulesChange,
   moduleLayers, onModuleLayersChange, onToggleModuleLayer, onFocusModule,
   selectedBistGroup, onSelectBistGroup, selectedSet, onSelectedSetChange, colorBy, onColorByChange,
-  ahbHighlightInsts, overrides, onOverridesChange, datapaths, flowEdges, flowView = null,
+  ahbHighlightInsts, overrides, onOverridesChange, datapaths, mermaidSource, flowEdges, flowView = null,
   flowStepMode: flowStepModeProp, flowStepUnit: flowStepUnitProp, flowStep: flowStepProp,
-  onFlowStepModeChange, onFlowStepUnitChange, onFlowStepChange,
+  onFlowStepModeChange, onFlowViewChange, onFlowStepChange,
   reviewPins, onAddPinAt, allowReviewTools = true, canWrite,
   onlyChangedTcl, onOnlyChangedTclChange, cleanSlateTcl = false, onCleanSlateTclChange,
   miniDrcViolations = null, showMiniDrcOverlay = false, miniDrcBadge = null, onOpenAutoPlacementDock,
@@ -595,14 +598,12 @@ export function FloorplanCanvas({
     isDarkTheme, stageSize, vbX, vbY, vbW, vbH, zoom: view.zoom, dw, dh, baseW, baseH, centerX, centerY, setView,
   })
 
-  const [localFlowStepMode, setLocalFlowStepMode] = useState<FlowStepMode>('step')
-  const [localFlowStepUnit, setLocalFlowStepUnit] = useState<FlowStepUnit>('stage')
+  const [localFlowStepMode, setLocalFlowStepMode] = useState<FlowStepMode>(DEFAULT_FLOW_STEP_MODE)
   const [localFlowStep, setLocalFlowStep] = useState<number>(1)
   const effectiveFlowStepMode = flowStepModeProp ?? localFlowStepMode
-  const effectiveFlowStepUnit = flowStepUnitProp ?? localFlowStepUnit
+  const effectiveFlowStepUnit = flowStepUnitProp ?? 'stage'
   const effectiveFlowStep = flowStepProp ?? localFlowStep
   const handleFlowStepModeChange = onFlowStepModeChange ?? setLocalFlowStepMode
-  const handleFlowStepUnitChange = onFlowStepUnitChange ?? setLocalFlowStepUnit
   const handleFlowStepChange = onFlowStepChange ?? setLocalFlowStep
 
   // 6. Data Chain, BIST Groups, Module Highlights & Pill/Arc Flow Layout
@@ -610,20 +611,34 @@ export function FloorplanCanvas({
     activeFocusBist, bistColorMap, regionByPath, bistVisualGroups, bistControllerMacroMap,
     moduleShapes, allLegacyShapes, activeFocusModule, macroModuleMap, cellHighlightLayers,
     cellLegendItems, pinHighlightMarkers, groupOrderByKey, dataFlowStepPlan, activeFlowStepIndex,
-    currentStepBbox, cellLabelLayout, groupFlowOverlay,
-    hasCustomFlowOffsets, draggingFlowId, setHoveredFlowSegId, flowDragRef, flowDragMovedRef,
+    flowchartLayout, currentFlowStep, cellLabelLayout, groupFlowOverlay,
+    hasCustomFlowOffsets, draggingFlowId, hoveredFlowSegId, setHoveredFlowSegId, flowDragRef, flowDragMovedRef,
     resetAllFlowOffsets, resetFlowInteractionState, startPillDrag, startArcDrag,
   } = useFloorplanDataChainAndLayers({
     scene, liveBist: sandbox.liveBist, effectiveMacros: sandbox.effectiveMacros,
     cellPackStore, cellNamePackStore, cellPackRev, ctsPackStore, ctsView, colorBy, isDarkTheme, lod,
     moduleLayers, selectedModule, selectedModules, selectedBistGroup,
     hoveredModule, setHoveredModule, hoveredBistGroup, setHoveredBistGroup, hoveredName, setHoveredName,
-    layers, flowEdges, flowView,
+    layers, mermaidSource, flowEdges, flowView,
     flowStepMode: effectiveFlowStepMode, flowStepUnit: effectiveFlowStepUnit, flowStep: effectiveFlowStep,
     cellLabelMode, groupPillOffsets, setGroupPillOffsets,
     groupFlowArcOffsets, setGroupFlowArcOffsets, k, vbX, vbY, stageSize, tool, stageRef,
     currentViewStateRef, emitViewStateFnRef, clearHoveredCellFnRef,
   })
+
+  const [flowDockOpen, setFlowDockOpen] = useState(true)
+  const flowDock = !isOffscreenCapture && !bottomDock && flowchartLayout && dataFlowStepPlan
+    ? { layout: flowchartLayout, stepPlan: dataFlowStepPlan }
+    : null
+  const flowDockH = flowDock ? flowchartFit(flowDock.layout, stageSize.w, flowDockOpen).dockH : 0
+  const flowchart = useMemo((): FlowchartDrawing | null => flowchartLayout && {
+    layout: flowchartLayout,
+    colorByKey: new Map(cellLegendItems.map(it => [it.key, it.layer.color])),
+    orderByKey: groupOrderByKey,
+    lit: flowchartHighlight(flowEdges || [], {
+      hoveredEdgeId: '', focusKey: selectedModule, step: effectiveFlowStepMode === 'all' ? null : currentFlowStep,
+    }),
+  }, [flowchartLayout, cellLegendItems, groupOrderByKey, flowEdges, selectedModule, effectiveFlowStepMode, currentFlowStep])
 
   // 7. Live GPU Heatmaps, Routing Canvas & Zero-React GPU-Direct Camera
   const {
@@ -662,7 +677,7 @@ export function FloorplanCanvas({
     suppressViewSyncRef, applyGenRef, viewSyncTimerRef, suppressCameraBroadcastRef,
     releaseViewSyncSuppression, emitViewStateNow, stageHeight, subbarHeight, hasStageSubbar,
   } = useFloorplanViewSyncAndHistory({
-    isOffscreenCapture, isFullscreen, fillContainer, bottomDock, tool, scene, dw, dh, k,
+    isOffscreenCapture, isFullscreen, fillContainer, bottomDock, flowDockH, tool, scene, dw, dh, k,
     stageSize, setStageSize, view, setView, layers, densityMap, setDensityMap,
     cellOpacity, cellBlurStrength, cellLabelMode, groupPillOffsets, setGroupPillOffsets,
     groupFlowArcOffsets, setGroupFlowArcOffsets, hoveredModule, setHoveredModule, moduleLayers,
@@ -720,7 +735,7 @@ export function FloorplanCanvas({
     showPhysicalPins, netRouteEnabled, matchedNetPinsSummary, routingRenderInfo, densityMap,
     netRoutePackSummary, flylineEnabled, connectivityPackSummary, stageSize, stageSizeRef,
     ctsPackStore, ctsView, ctsLongestPaths, densityMapResult, vtLegendSpec, routingHeatmapResult,
-    colorBy, bistVisualGroups, moduleLayers, cellLabelLayout, groupFlowOverlay, groupOrderByKey,
+    colorBy, bistVisualGroups, moduleLayers, cellLabelLayout, groupFlowOverlay, flowchart, groupOrderByKey,
     isDarkTheme, view, vbX, vbY, vbW, vbH, scene, effectiveMacros: sandbox.effectiveMacros,
     allLegacyShapes, cellPackStore, layers, cellHighlightLayers, userBounds, boundAnalyses,
     showUserBoundViolations, tool, onToolChange, captureContinuous, triggerCaptureFlash,
@@ -1024,7 +1039,7 @@ export function FloorplanCanvas({
         ref={stageRef}
         className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${tool === 'capture' ? ' is-capture-mode' : ''}${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
         tabIndex={isOffscreenCapture ? undefined : -1}
-        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight }}
+        style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight, ...(flowDockH ? { minHeight: 0 } : {}) }}
         onMouseEnter={isOffscreenCapture ? undefined : e => { pointerInsideRef.current = true; pointerRef.current = { x: e.clientX, y: e.clientY } }}
         onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false; clearHoveredCell(); clearHoveredNetRoute(); hoveredDriveBinRef.current = -1; setHoveredDrive(null) }}
       >
@@ -1172,13 +1187,8 @@ export function FloorplanCanvas({
           clearAllPaintedCells={handleUnifiedClearAllPainted}
           clearHoveredCell={clearHoveredCell} cellLabelLayout={cellLabelLayout}
           groupFlowOverlay={groupFlowOverlay} groupOrderByKey={groupOrderByKey}
-          dataFlowStepPlan={dataFlowStepPlan} activeFlowStepIndex={activeFlowStepIndex}
-          flowStepMode={effectiveFlowStepMode} flowStepUnit={effectiveFlowStepUnit}
-          flowTotalEdgeCount={flowEdges?.length ?? 0} isPaneActive={isPaneActive}
+          flowStepMode={effectiveFlowStepMode}
           onFlowStepChange={handleFlowStepChange} onFlowStepModeChange={handleFlowStepModeChange}
-          onFlowStepUnitChange={handleFlowStepUnitChange}
-          canFocusCurrentFlowStep={Boolean(currentStepBbox)}
-          onFocusCurrentFlowStep={currentStepBbox ? () => canvasHandleRef?.current?.focusBbox(currentStepBbox, 0.18) : undefined}
           cellLegendItems={cellLegendItems} draggingFlowId={draggingFlowId}
           selectedModule={selectedModule} selectedBistGroup={selectedBistGroup}
           stageSize={stageSize} hoveredCellStore={hoveredCellStore} hoveredNetRoute={hoveredNetRoute}
@@ -1268,6 +1278,17 @@ export function FloorplanCanvas({
           captureFlashRect={captureFlashRect}
         />
       </div>
+
+      {flowDock && (
+        <FlowchartDock
+          layout={flowDock.layout} flowEdges={flowEdges || []} legendItems={cellLegendItems} orderByKey={groupOrderByKey}
+          stepPlan={flowDock.stepPlan} activeStepIndex={activeFlowStepIndex} stepMode={effectiveFlowStepMode} flowView={flowView}
+          focusKey={activeFocusModule} selectedKey={selectedModule} hoveredEdgeId={draggingFlowId || hoveredFlowSegId}
+          stageW={stageSize.w} open={flowDockOpen} isPaneActive={isPaneActive} onOpenChange={setFlowDockOpen}
+          onHoverNode={setHoveredModule} onHoverEdge={setHoveredFlowSegId} onSelectNode={onFocusModule}
+          onStepChange={handleFlowStepChange} onStepModeChange={handleFlowStepModeChange} onFlowViewChange={onFlowViewChange}
+        />
+      )}
 
       <FloorplanCanvasFooter
         isOffscreenCapture={isOffscreenCapture} bottomDock={bottomDock} kindsPresent={kindsPresent}

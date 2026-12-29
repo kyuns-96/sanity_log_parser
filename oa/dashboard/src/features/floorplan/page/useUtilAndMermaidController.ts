@@ -12,7 +12,7 @@ import {
 import type { CanvasHandle, CanvasTool } from '../FloorplanCanvas'
 import type { InspectorTab } from '../FloorplanInspector'
 import { MODULE_PALETTE, type ModuleLayer } from '../moduleContours'
-import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
+import { DEFAULT_FLOW_STEP_MODE, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import type { CellNamePackStore } from '../cellNamePack'
 import type {
@@ -85,7 +85,7 @@ export function useUtilAndMermaidController({
   const [mermaidSource, setMermaidSource] = useState('')
   const [flowEdges, setFlowEdges] = useState<DataFlowEdge[]>([])
   const [flowView, setFlowView] = useState<FlowView | null>(null)
-  const [flowStepMode, setFlowStepMode] = useState<FlowStepMode>('step')
+  const [flowStepMode, setFlowStepMode] = useState<FlowStepMode>(DEFAULT_FLOW_STEP_MODE)
   const [flowStepUnit, setFlowStepUnit] = useState<FlowStepUnit>('stage')
   const [flowStep, setFlowStep] = useState<number>(1)
 
@@ -118,7 +118,7 @@ export function useUtilAndMermaidController({
     setMermaidSource('')
     setFlowEdges([])
     setFlowView(null)
-    setFlowStepMode('step')
+    setFlowStepMode(DEFAULT_FLOW_STEP_MODE)
     setFlowStepUnit('stage')
     setFlowStep(1)
     setUtilProbes([])
@@ -389,13 +389,13 @@ export function useUtilAndMermaidController({
     mermaidSourceRef.current = ''
     flowEdgesRef.current = []
     flowViewRef.current = null
-    flowStepModeRef.current = 'step'
+    flowStepModeRef.current = DEFAULT_FLOW_STEP_MODE
     flowStepUnitRef.current = 'stage'
     flowStepRef.current = 1
     setMermaidSource('')
     setFlowEdges([])
     setFlowView(null)
-    setFlowStepMode('step')
+    setFlowStepMode(DEFAULT_FLOW_STEP_MODE)
     setFlowStepUnit('stage')
     setFlowStep(1)
     if (opts?.clearLayers) {

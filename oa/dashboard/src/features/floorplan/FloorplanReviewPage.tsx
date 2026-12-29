@@ -1254,7 +1254,6 @@ export default function FloorplanReviewPage() {
           onClearMermaidDataPath={utilCtrl.handleClearMermaidDataPath}
           onFlowViewChange={utilCtrl.setFlowView}
           onFlowStepModeChange={utilCtrl.setFlowStepMode}
-          onFlowStepUnitChange={utilCtrl.setFlowStepUnit}
           onFlowStepChange={utilCtrl.setFlowStep}
           toggleModuleLayer={utilCtrl.toggleModuleLayer}
           setSelectedModule={setSelectedModule}

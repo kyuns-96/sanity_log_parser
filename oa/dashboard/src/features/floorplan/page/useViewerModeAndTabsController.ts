@@ -21,7 +21,7 @@ import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from '
 import type { CatalogVersionGroup, DesignStep } from '../designSteps'
 import { extractGroupRulesFromLayers } from '../checklistReuse'
 import type { ModuleLayer } from '../moduleContours'
-import { normalizeDataFlowEdges, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
+import { DEFAULT_FLOW_STEP_MODE, normalizeDataFlowEdges, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import {
@@ -452,7 +452,7 @@ export function useViewerModeAndTabsController({
     setMermaidSource(typeof cfg.mermaidSource === 'string' ? cfg.mermaidSource : '')
     setFlowEdges(normalizeDataFlowEdges(cfg.flowEdges))
     setFlowView(cfg.flowView ?? null)
-    setFlowStepMode(cfg.flowStepMode ?? 'step')
+    setFlowStepMode(cfg.flowStepMode ?? DEFAULT_FLOW_STEP_MODE)
     setFlowStepUnit(cfg.flowStepUnit ?? 'stage')
     setFlowStep(cfg.flowStep ?? 1)
     setSelectedModule(cfg.selectedModule || '')

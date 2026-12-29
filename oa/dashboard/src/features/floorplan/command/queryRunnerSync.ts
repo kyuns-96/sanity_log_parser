@@ -21,6 +21,7 @@ import { findGridHotspots } from './packingAndHotspots'
 import { buildPlacementBrief } from './macroPlacementAnalysis'
 import { computeCellLegendItems, groupAnchorsOf } from '../canvas/bistAndLegendHelpers'
 import {
+  DEFAULT_FLOW_STEP_MODE,
   analyzeDataFlowPlacement,
   buildDataFlowStepPlan,
   clampFlowStep,
@@ -1703,9 +1704,9 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         .filter(rn => placedGids.has(rn.node.groupId))
         .map(rn => ({ id: rn.node.id, label: rn.node.label, blocks: rn.layers.slice(0, 4).map(l => l.path), block_count: rn.layers.length }))
 
-      const stepMode = host.flowStepMode ?? 'step'
+      const stepMode = host.flowStepMode ?? DEFAULT_FLOW_STEP_MODE
       const stepUnit = host.flowStepUnit ?? 'stage'
-      const curVw = currentFlowView(flowEdges, host.flowView, stepMode)
+      const curVw = currentFlowView(flowEdges, host.flowView)
       const nameByGroupId = new Map<string, string>()
       for (const it of legendItems) {
         if (it.layer.groupId && !nameByGroupId.has(it.layer.groupId)) {

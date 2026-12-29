@@ -25,6 +25,8 @@ export const isFlowView = (v: unknown): v is FlowView => v === 'key' || v === 'd
 /** How Mermaid data flow is stepped through on the canvas: current step only, cumulative trail, or full overview. */
 export type FlowStepMode = 'step' | 'trail' | 'all'
 export const FLOW_STEP_MODE_LABEL: Record<FlowStepMode, string> = { step: '단계', trail: '누적', all: '전체' }
+/** A diagram opens whole; stepping through it is the user's choice. */
+export const DEFAULT_FLOW_STEP_MODE: FlowStepMode = 'all'
 export const isFlowStepMode = (v: unknown): v is FlowStepMode => v === 'step' || v === 'trail' || v === 'all'
 /** Granularity of each step: topological pipeline stage or single edge hop. */
 export type FlowStepUnit = 'stage' | 'edge'
@@ -858,9 +860,6 @@ export function replaceNodeLayers(layers: readonly ModuleLayer[], nodes: readonl
   return out
 }
 
-/** Above this many arrows a diagram opens with its main ones only. */
-const MAX_ARROWS_AT_OPEN = 16
-
 /** The main arrows: the ones drawn thick (`==>`), or the widest connections of a diagram without any. */
 function mainEdges(edges: readonly DataFlowEdge[]): DataFlowEdge[] {
   const thick = edges.filter(e => e.style === 'thick')
@@ -880,17 +879,10 @@ export function flowViewsOf(edges: readonly DataFlowEdge[]): { view: FlowView; e
   return views.filter((v, i) => v.edges.length > 0 && v.edges.length !== views[i + 1]?.edges.length)
 }
 
-/** The view to draw: the user's choice, data pipeline in step/trail mode, or main arrows when a dense diagram opens whole. */
-export function currentFlowView(
-  edges: readonly DataFlowEdge[],
-  chosen: FlowView | null | undefined,
-  stepMode: FlowStepMode = 'step',
-) {
+/** The view to draw: the user's choice, or every data arrow. */
+export function currentFlowView(edges: readonly DataFlowEdge[], chosen: FlowView | null | undefined) {
   const order: FlowView[] = ['key', 'data', 'all']
-  const fallback: FlowView = stepMode === 'all'
-    ? (edges.length > MAX_ARROWS_AT_OPEN ? 'key' : 'all')
-    : 'data'
-  const wanted = order.indexOf(chosen ?? fallback)
+  const wanted = order.indexOf(chosen ?? 'data')
   return flowViewsOf(edges).find(v => order.indexOf(v.view) >= wanted)
 }
 

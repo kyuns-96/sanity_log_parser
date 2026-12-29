@@ -2,7 +2,7 @@ import type { MutableRefObject } from 'react'
 import type { CanvasHandle, CanvasLayerKey } from '../FloorplanCanvas'
 import { normalizeDensityMapMode } from '../densityMap'
 import type { ModuleLayer } from '../moduleContours'
-import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
+import { DEFAULT_FLOW_STEP_MODE, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsViewState } from '../ctsPack'
 import {
@@ -55,7 +55,7 @@ export async function captureAllChecklistViewsOffscreen(
     moduleLayers,
     flowEdges = [],
     flowView = null,
-    flowStepMode = 'step',
+    flowStepMode = DEFAULT_FLOW_STEP_MODE,
     flowStepUnit = 'stage',
     flowStep = 1,
     selectedModule,
@@ -165,9 +165,10 @@ export async function captureAllChecklistViewsOffscreen(
           colorBy: cfg.colorBy === 'bist' ? 'bist' : 'kind',
           highlightAhbOnCanvas: Boolean(cfg.highlightAhb),
           moduleLayers: cfg.moduleLayers || [],
+          mermaidSource: cfg.mermaidSource,
           flowEdges: cfg.flowEdges,
           flowView: cfg.flowView,
-          flowStepMode: cfg.flowStepMode ?? 'step',
+          flowStepMode: cfg.flowStepMode ?? DEFAULT_FLOW_STEP_MODE,
           flowStepUnit: cfg.flowStepUnit ?? 'stage',
           flowStep: cfg.flowStep ?? 1,
           selectedModule: cfg.selectedModule || '',

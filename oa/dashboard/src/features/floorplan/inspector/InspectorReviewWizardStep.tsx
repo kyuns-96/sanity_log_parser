@@ -61,16 +61,8 @@ export function InspectorReviewWizardStep({
     onToggleAllInstances,
     mermaidSource = '',
     flowEdges = [],
-    flowView = null,
-    flowStepMode = 'step',
-    flowStepUnit = 'stage',
-    flowStep = 1,
     onApplyMermaidDataPath,
     onClearMermaidDataPath,
-    onFlowViewChange,
-    onFlowStepModeChange,
-    onFlowStepUnitChange,
-    onFlowStepChange,
     blockName,
     userBounds = [],
     onUserBoundsChange,
@@ -177,16 +169,8 @@ export function InspectorReviewWizardStep({
           isTop={isTop}
           mermaidSource={mermaidSource}
           flowEdges={flowEdges}
-          flowView={flowView}
-          flowStepMode={flowStepMode}
-          flowStepUnit={flowStepUnit}
-          flowStep={flowStep}
           onApplyMermaidDataPath={onApplyMermaidDataPath}
           onClearMermaidDataPath={onClearMermaidDataPath}
-          onFlowViewChange={onFlowViewChange}
-          onFlowStepModeChange={onFlowStepModeChange}
-          onFlowStepUnitChange={onFlowStepUnitChange}
-          onFlowStepChange={onFlowStepChange}
         />
       )}
 

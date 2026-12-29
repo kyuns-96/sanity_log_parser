@@ -309,9 +309,7 @@ export function CellPillOverlay({
                 ? ' · 클릭: 해당 Step 보기'
                 : ''
               const segTitle = `${stepTag}${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''}${clickHint})`
-              const stepPrefix = groupFlowOverlay.stepMode === 'all' && seg.highlighted && seg.stepIndex ? `S${seg.stepIndex}` : ''
               const badgeText = [
-                stepPrefix,
                 seg.showLabel ? seg.label : '',
                 seg.highlighted && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '',
               ].filter(Boolean).join(' · ')

@@ -54,10 +54,6 @@ interface DataChainStepWorkbenchProps {
   isTop?: boolean
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  flowView?: FlowView | null
-  flowStepMode?: FlowStepMode
-  flowStepUnit?: FlowStepUnit
-  flowStep?: number
   onApplyMermaidDataPath?: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
@@ -69,10 +65,6 @@ interface DataChainStepWorkbenchProps {
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
-  onFlowViewChange?: (view: FlowView | null) => void
-  onFlowStepModeChange?: (mode: FlowStepMode) => void
-  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
-  onFlowStepChange?: (step: number) => void
 }
 
 interface DraftGroup {
@@ -126,16 +118,8 @@ export function DataChainStepWorkbench({
   isTop = false,
   mermaidSource = '',
   flowEdges = [],
-  flowView = null,
-  flowStepMode = 'step',
-  flowStepUnit = 'stage',
-  flowStep = 1,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
-  onFlowViewChange,
-  onFlowStepModeChange,
-  onFlowStepUnitChange,
-  onFlowStepChange,
 }: DataChainStepWorkbenchProps) {
   const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
   const [mermaidEditorOpen, setMermaidEditorOpen] = useState(false)
@@ -600,7 +584,7 @@ export function DataChainStepWorkbench({
         </div>
       </div>
 
-      {!isTop && onApplyMermaidDataPath && onClearMermaidDataPath && onFlowViewChange && (
+      {!isTop && onApplyMermaidDataPath && onClearMermaidDataPath && (
         <MermaidDataPathPanel
           scene={scene}
           cellPackStore={cellPackStore}
@@ -609,16 +593,8 @@ export function DataChainStepWorkbench({
           moduleLayers={moduleLayers}
           mermaidSource={mermaidSource}
           flowEdges={flowEdges}
-          flowView={flowView}
-          flowStepMode={flowStepMode}
-          flowStepUnit={flowStepUnit}
-          flowStep={flowStep}
           onApplyMermaidDataPath={onApplyMermaidDataPath}
           onClearMermaidDataPath={onClearMermaidDataPath}
-          onFlowViewChange={onFlowViewChange}
-          onFlowStepModeChange={onFlowStepModeChange ?? (() => {})}
-          onFlowStepUnitChange={onFlowStepUnitChange ?? (() => {})}
-          onFlowStepChange={onFlowStepChange ?? (() => {})}
           onFocusModule={onFocusModule}
           canWrite={canWrite}
           editorOpen={mermaidEditorOpen}

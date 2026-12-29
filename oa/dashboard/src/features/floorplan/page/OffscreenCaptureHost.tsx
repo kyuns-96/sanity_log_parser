@@ -29,6 +29,7 @@ export interface OffscreenCaptureJob {
   colorBy: ColorBy
   highlightAhbOnCanvas: boolean
   moduleLayers: ModuleLayer[]
+  mermaidSource?: string
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
   flowStepMode?: FlowStepMode
@@ -140,6 +141,7 @@ export function OffscreenFloorplanCaptureHost({
         overrides={overrides}
         onOverridesChange={NOOP}
         datapaths={datapaths}
+        mermaidSource={job.mermaidSource}
         flowEdges={job.flowEdges}
         flowView={job.flowView}
         flowStepMode={job.flowStepMode}
