@@ -5,9 +5,11 @@ import { add, compare as compareFraction, divide, fraction, magnitude as absFrac
 import { gateCountRow, type GateBases } from './gateCount'
 import { format, formatPercent, text, type TrackingRecord } from './api'
 import { Button } from './components/workspace'
+import { TableExportActions } from './components/TableExportActions'
 import { EffectiveFormulaHint, type LiveEpsItem } from './EffectiveFormulaHint'
 import { columnWidth, INSTANCE_MIN, PANE_MIN, stateWidth, valueWidth } from './comparison/columnWidths'
 import { AREA_THRESHOLD, DEFAULT_COLUMNS, DEFAULT_MIN_AREA, MAX_COLUMNS, METRIC_CATALOG, METRIC_GROUPS, metricDef, type MetricDef } from './metricCatalog'
+import { integerCell, numericCell, textCell, type ExportCell, type ExportCellTone, type ExportColumn, type ExportTable } from './tableExport'
 
 export type HierarchyItem = { path: string; parent_path: string | null; depth: number; area: unknown; logic_area?: unknown; power_mw: unknown }
 export type ResultGroup = { id: string; baselinePaths: string[]; currentPaths: string[]; metrics: Record<string, TrackingRecord['payload']> }
@@ -142,7 +144,7 @@ function unchanged(row: BrowserRow) {
   return !!row.result && overall(row) === 'comparable' && keys.every(metric => sign(value(row, metric, 'delta')) === 0)
 }
 
-export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChildren, flat, hasResult, separator, columns, onColumns, minArea, onMinArea, labels, gateBases, unitSwitch, marks, locate, onOpenFloorplan }: {
+export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChildren, flat, hasResult, separator, columns, onColumns, minArea, onMinArea, labels, runLabels, gateBases, unitSwitch, marks, locate, onOpenFloorplan }: {
   roots: BrowserRow[]
   /** Unfiltered design root rows used for Effective Δ% reference so search mode never double-counts ancestors+descendants. */
   designRoots?: BrowserRow[]
@@ -156,6 +158,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   minArea: string
   onMinArea: (value: string) => void
   labels: { baseline: string; current: string }
+  runLabels?: { baseline: string; current: string }
   gateBases: GateBases | null
   unitSwitch: ReactNode
   /** AI analysis verdict per result group id. */
@@ -177,7 +180,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   const [selected, setSelected] = useState('')
   const [sort, setSort] = useState<Sort>(defaultSort)
   const [changedOnly, setChangedOnly] = useState(false)
-  const [mode, setMode] = useState<'split' | 'single'>('split')
+  const [mode, setMode] = useState<'split' | 'single'>('single')
   const [changeMode, setChangeMode] = useState<ChangeMode>('eff')
   const [maximized, setMaximized] = useState(false)
   const singlePctField: 'effective_pct' | 'relative_change_pct' = changeMode === 'pct' ? 'relative_change_pct' : 'effective_pct'
@@ -572,10 +575,214 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     ? 2 * PANE_MIN + metrics.reduce((sum, metric) => sum + 2 * paneWidth(metric) + gutterWidth(metric), 0) + stateColumn
     : INSTANCE_MIN + singleWidths.reduce((sum, width) => sum + width, 0) + stateColumn
 
+  const fracToPlainDecimal = (f: Fraction | null): string | null => {
+    if (!f) return null
+    const scaled100 = (absFraction(f).n * 200n + f.d) / (2n * f.d)
+    const signStr = f.n < 0n && scaled100 > 0n ? '-' : ''
+    return `${signStr}${scaled100 / 100n}.${(scaled100 % 100n).toString().padStart(2, '0')}`
+  }
+
+  const metricUnitLabel = (metric: MetricDef) => metric.unit ? ` (${metric.unit})` : ''
+
+  const metricColKind = (metric: MetricDef, field: Field): ExportColumn['kind'] => {
+    if (metric.ratio || ABS_PERCENT_FIELDS.has(field)) return 'percent'
+    if (metric.id.endsWith('_cells')) return 'integer'
+    return 'number'
+  }
+
+  const exportToneOf = (row: BrowserRow, metric: MetricDef, field: Field): ExportCellTone | undefined => {
+    if (field === 'pct_point_change') {
+      const raw = value(row, metric.id, field)
+      const ppFrac = parseDecimal(raw)
+      if (ppFrac === null) return undefined
+      const direction = sign(raw)
+      const minorShift = ppFrac.n === 0n || compareFraction(absFraction(ppFrac), fraction(1n)) < 0
+      if (minorShift || !direction) return 'muted'
+      const polarity = LOW_POWER_RATIO_METRICS.has(metric.id) ? -direction : direction
+      return polarity > 0 ? 'up' : 'down'
+    }
+    const isChangeField = field === 'delta' || ABS_PERCENT_FIELDS.has(field)
+    if (!isChangeField || metric.ratio) return undefined
+    const scale = scaleMetrics(row, metric)
+    const direction = field === 'effective_pct'
+      ? (scale.dampedPct ? (scale.dampedPct.n > 0n ? 1 : scale.dampedPct.n < 0n ? -1 : 0) : 0)
+      : sign(value(row, metric.id, field))
+    if (!direction) return undefined
+    if (scale.isNoise) return 'muted'
+    return direction > 0 ? 'up' : 'down'
+  }
+
+  const exportMetricCell = (row: BrowserRow, metric: MetricDef, field: Field): ExportCell => {
+    const tone = exportToneOf(row, metric, field)
+    if (field === 'effective_pct') {
+      if (metric.ratio) return exportMetricCell(row, metric, 'pct_point_change')
+      const sc = scaleMetrics(row, metric)
+      const plain = fracToPlainDecimal(sc.dampedPct)
+      const display = fracToCellNumber(sc.dampedPct)
+      return numericCell(display, plain, tone)
+    }
+    const raw = value(row, metric.id, field)
+    const rawStr = text(raw).trim()
+    if (!rawStr || !isNumber(rawStr)) return textCell('')
+    // Keep clean numeric text without decorative ▲/▼ so Excel/Sheets parse pasted cells as numbers.
+    const display = field === 'pct_point_change'
+      ? formatSignedPercent(raw)
+      : (ABS_PERCENT_FIELDS.has(field) || metric.ratio)
+        ? formatPercent(raw)
+        : amount(raw, metric)
+    return numericCell(display, rawStr, tone)
+  }
+
+  const exportFilenameBase = () => {
+    const base = runLabels?.current || labels.current || 'area_power'
+    return `area_power_${base}${gateBases ? '_GE' : ''}`
+  }
+
+  const exportMetaRows = (): [string, string][] => {
+    const rowsMeta: [string, string][] = [
+      ['현재', runLabels?.current || labels.current || '—'],
+      ['기준', runLabels?.baseline || labels.baseline || '—'],
+      ['단위', gateBases ? 'Gate Count (GE)' : 'Area'],
+      ['Area 임계값', minArea ? `≥ ${minArea}` : '전체'],
+      ['필터', [changedOnly ? '변화·미대응만' : '전체 표시', flat ? '검색 결과(전체 경로)' : '계층 트리(펼쳐진 행)'].join(' · ')],
+      ['표시 행 수', `${rowLines.length.toLocaleString()}행`],
+      ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+    ]
+    if (gateBases) {
+      rowsMeta.push(['기준 Gate Count 환산', gateBases.baseline.note])
+      rowsMeta.push(['현재 Gate Count 환산', gateBases.current.note])
+    }
+    return rowsMeta
+  }
+
+  const formatSingleInstanceLabel = (line: Extract<Line, { kind: 'row' }>) => {
+    const { row } = line
+    const pathSeparator = separatorOf(row, separator)
+    const name = leaf(row.currentPaths, line.parentRow?.currentPaths, pathSeparator, flat)
+    const baseName = leaf(row.baselinePaths, line.parentRow?.baselinePaths, pathSeparator, flat)
+    const indent = flat ? '' : '  '.repeat(line.depth)
+    const suffix = [
+      name && baseName && name !== baseName ? `← ${baseName}` : '',
+      !row.currentPaths.length ? '[현재 없음]' : '',
+      !row.baselinePaths.length ? '[기준 없음]' : '',
+    ].filter(Boolean).join(' ')
+    return `${indent}${name || baseName}${suffix ? ` ${suffix}` : ''}`
+  }
+
+  const buildHierarchyCopyTable = (): ExportTable => {
+    const hasMarks = Boolean(marks && marks.size > 0)
+    if (mode === 'split') {
+      const cols: ExportColumn[] = [
+        { header: '기준 Instance', kind: 'text' },
+        ...metrics.map(m => ({ header: `${m.label}${metricUnitLabel(m)} · 기준`, kind: metricColKind(m, 'baseline') })),
+        ...metrics.map(m => {
+          const [f, lbl] = activeChangeOf(m)
+          return { header: `${m.label} · ${lbl}`, kind: metricColKind(m, f) }
+        }),
+        { header: '현재 Instance', kind: 'text' },
+        ...metrics.map(m => ({ header: `${m.label}${metricUnitLabel(m)} · 현재`, kind: metricColKind(m, 'current') })),
+        { header: '상태', kind: 'text' },
+        ...(hasMarks ? [{ header: 'AI 판정', kind: 'text' as const }] : []),
+      ]
+      const rowsData: ExportCell[][] = rowLines.map(line => {
+        const { row } = line
+        const pathSeparator = separatorOf(row, separator)
+        const indent = flat ? '' : '  '.repeat(line.depth)
+        const baseName = row.baselinePaths.length ? `${indent}${leaf(row.baselinePaths, line.parentRow?.baselinePaths, pathSeparator, flat)}` : ''
+        const currName = row.currentPaths.length ? `${indent}${leaf(row.currentPaths, line.parentRow?.currentPaths, pathSeparator, flat)}` : ''
+        const state = stateOf(row)
+        const verdict = marks?.get(row.result?.id || row.key)
+        return [
+          textCell(baseName || '기준 없음', baseName ? undefined : 'muted'),
+          ...metrics.map(m => row.baselinePaths.length ? exportMetricCell(row, m, 'baseline') : textCell('')),
+          ...metrics.map(m => exportMetricCell(row, m, activeChangeOf(m)[0])),
+          textCell(currName || '현재 없음', currName ? undefined : 'muted'),
+          ...metrics.map(m => row.currentPaths.length ? exportMetricCell(row, m, 'current') : textCell('')),
+          textCell(stateLabel[state] || state),
+          ...(hasMarks ? [textCell(verdict ? (MARK_LABEL[verdict] || verdict) : '')] : []),
+        ]
+      })
+      return { sheetName: '비교표', filenameBase: exportFilenameBase(), columns: cols, rows: rowsData }
+    }
+
+    const cols: ExportColumn[] = [
+      { header: 'Instance', kind: 'text' },
+      ...metrics.flatMap(m => fieldsOf(m, singlePctField).map(([f, lbl]) => ({
+        header: `${m.label}${f === 'baseline' || f === 'current' || f === 'delta' ? metricUnitLabel(m) : ''} · ${lbl}`,
+        kind: metricColKind(m, f),
+      }))),
+      { header: '상태', kind: 'text' },
+      ...(hasMarks ? [{ header: 'AI 판정', kind: 'text' as const }] : []),
+    ]
+    const rowsData: ExportCell[][] = rowLines.map(line => {
+      const { row } = line
+      const state = stateOf(row)
+      const verdict = marks?.get(row.result?.id || row.key)
+      return [
+        textCell(formatSingleInstanceLabel(line)),
+        ...metrics.flatMap(m => fieldsOf(m, singlePctField).map(([f]) => exportMetricCell(row, m, f))),
+        textCell(stateLabel[state] || state),
+        ...(hasMarks ? [textCell(verdict ? (MARK_LABEL[verdict] || verdict) : '')] : []),
+      ]
+    })
+    return { sheetName: '비교표', filenameBase: exportFilenameBase(), columns: cols, rows: rowsData }
+  }
+
+  const buildHierarchyExportTable = (): ExportTable => {
+    const hasMarks = Boolean(marks && marks.size > 0)
+    const reasons = rowLines.map(line => reasonOf(line.row, hasResult))
+    const hasReasons = reasons.some(Boolean)
+    const metricFieldsForExport = (metric: MetricDef): [Field, string][] =>
+      metric.ratio
+        ? [['baseline', '기준 (%)'], ['current', '현재 (%)'], ['pct_point_change', 'Δ%p']]
+        : [
+            ['baseline', `기준${metricUnitLabel(metric)}`],
+            ['current', `현재${metricUnitLabel(metric)}`],
+            ['delta', `Δ${metricUnitLabel(metric)}`],
+            ['effective_pct', 'Eff. Δ%'],
+            ['relative_change_pct', '단순 Δ%'],
+          ]
+    const cols: ExportColumn[] = [
+      ...(!flat ? [{ header: 'Depth', kind: 'integer' as const }] : []),
+      { header: 'Instance', kind: 'text' },
+      { header: '현재 경로', kind: 'text' },
+      { header: '기준 경로', kind: 'text' },
+      ...metrics.flatMap(m => metricFieldsForExport(m).map(([f, lbl]) => ({
+        header: `${m.label} · ${lbl}`,
+        kind: metricColKind(m, f),
+      }))),
+      { header: '상태', kind: 'text' },
+      ...(hasMarks ? [{ header: 'AI 판정', kind: 'text' as const }] : []),
+      ...(hasReasons ? [{ header: '사유', kind: 'text' as const }] : []),
+    ]
+    const rowsData: ExportCell[][] = rowLines.map((line, idx) => {
+      const { row } = line
+      const state = stateOf(row)
+      const verdict = marks?.get(row.result?.id || row.key)
+      return [
+        ...(!flat ? [integerCell(line.depth)] : []),
+        textCell(formatSingleInstanceLabel(line)),
+        textCell(row.currentPaths.join(' + ')),
+        textCell(row.baselinePaths.join(' + ')),
+        ...metrics.flatMap(m => metricFieldsForExport(m).map(([f]) => exportMetricCell(row, m, f))),
+        textCell(stateLabel[state] || state),
+        ...(hasMarks ? [textCell(verdict ? (MARK_LABEL[verdict] || verdict) : '')] : []),
+        ...(hasReasons ? [textCell(reasons[idx])] : []),
+      ]
+    })
+    return {
+      sheetName: '비교표',
+      filenameBase: exportFilenameBase(),
+      columns: cols,
+      rows: rowsData,
+      metaRows: exportMetaRows(),
+    }
+  }
+
   return <div className={`hierarchy-browser${maximized ? ' maximized' : ''}`} role={maximized ? 'dialog' : undefined} aria-modal={maximized || undefined} aria-label={maximized ? 'Hierarchy 크게 보기' : undefined}>
     <div className="browser-toolbar" role="toolbar" aria-label="Hierarchy 보기">
       {maximized && unitSwitch}
-      <div className="view-switch" role="group" aria-label="보기 방식">{([['split', '좌우 비교'], ['single', '단일 표']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}</div>
+      <div className="view-switch" role="group" aria-label="보기 방식">{([['single', '단일 표'], ['split', '좌우 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}</div>
       <div className="toolbar-change-group">
         <div className="view-switch" role="group" aria-label="변화 표시">
           {(mode === 'split'
@@ -602,6 +809,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
       <span className="diff-count">표시 중 차이 {differences.toLocaleString()}</span>
       <Button variant="outline" size="xs" aria-pressed={maximized} onClick={() => setMaximized(value => !value)} title={maximized ? '원래 크기 (Esc)' : '표만 화면 전체로 보기'}>{maximized ? <><Minimize2 size={13} />원래 크기</> : <><Maximize2 size={13} />크게 보기</>}</Button>
       {!flat && <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={!expanded.size}><ChevronsDownUp size={14} />모두 접기</Button>}
+      <TableExportActions rowCount={rowLines.length} buildCopyTable={buildHierarchyCopyTable} buildExportTable={buildHierarchyExportTable} ariaLabel="Hierarchy 비교 표 복사 및 내보내기" />
       <label className="browser-check"><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)} />변화·미대응만</label>
       {sort.key === 'size' ? <span className="diff-count">정렬 · {gateBases ? 'Gate Count' : 'Area'} 큰 순</span> : <Button variant="ghost" size="xs" onClick={() => setSort(defaultSort)}>정렬 초기화 ({gateBases ? 'Gate Count' : 'Area'} 큰 순)</Button>}
       {mode === 'single' && <span className="side-legend">{sideName('baseline')} <span aria-hidden="true">↔</span> {sideName('current')}</span>}

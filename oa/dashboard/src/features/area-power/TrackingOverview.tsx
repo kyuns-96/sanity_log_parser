@@ -2,9 +2,11 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CalendarClock, CheckCircle2, MapPin, TrendingUp } from 'lucide-react'
 import { cornerKey, format, formatCornerLabel, object, request, text, type Auth, type Upload } from './api'
 import { Badge, Button } from './components/workspace'
+import { TableExportActions } from './components/TableExportActions'
 import { isProjectTopBlock, type AtlasProject } from '@/features/atlas/atlasContext'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
+import { integerCell, numericCell, textCell, type ExportColumn, type ExportTable } from './tableExport'
 import {
   SLOT_STATE_LABEL,
   trackingMailSnapshotSchema,
@@ -326,6 +328,132 @@ export function TrackingOverview({
     }).filter(p => p.powerMw !== null || p.areaDeltaPct !== null)
   }, [rounds])
 
+  function buildRoundExportTable(): ExportTable {
+    const columns: ExportColumn[] = [
+      { header: '구분', kind: 'text' },
+      { header: '블록', kind: 'text' },
+      { header: 'Full-chip', kind: 'text' },
+      { header: '비교 기준 범위', kind: 'text' },
+      { header: '기준 NET_VER', kind: 'text' },
+      { header: '기준 ECO', kind: 'text' },
+      { header: '기준 REVISION', kind: 'text' },
+      { header: '현재 NET_VER', kind: 'text' },
+      { header: '현재 ECO', kind: 'text' },
+      { header: '현재 REVISION', kind: 'text' },
+      { header: '코너 진행', kind: 'text' },
+      { header: '대표 전력 (mW)', kind: 'number' },
+      { header: '대표 전력 Δ%', kind: 'percent' },
+      { header: '코너별 Area · Power 요약', kind: 'text' },
+      { header: '이상', kind: 'integer' },
+      { header: '확인', kind: 'integer' },
+      { header: '설명됨', kind: 'integer' },
+      { header: '상태', kind: 'text' },
+    ]
+    const formatCornersSummary = (row: TrackingBlockRow) =>
+      row.corners
+        .filter(c => c.logic_area_delta_pct || c.power_current_mw)
+        .map(c => [
+          c.corner_label,
+          c.logic_area_delta_pct ? `Logic ${formatSignedPct(c.logic_area_delta_pct)}` : '',
+          c.power_current_mw ? `Power ${format(c.power_current_mw)} mW${c.power_delta_pct ? ` (${formatSignedPct(c.power_delta_pct)})` : ''}` : '',
+        ].filter(Boolean).join(' · '))
+        .join(' | ')
+    const formatCornerStates = (row: TrackingBlockRow) =>
+      row.corners.map(c => `${c.corner_label}: ${SLOT_STATE_LABEL[c.status] || c.status}`).join(' | ')
+    const mapRow = (row: TrackingBlockRow, carried: boolean) => {
+      const baseInfo = baselineForBlock(row.block_id, row.block_name)
+      const netVerRef = carried ? (row.carried_from_net_ver || '') : (activeRound?.net_ver || '')
+      const currentMeta = netVerRef ? resolveRoundVersionMeta(row, netVerRef, project, uploadById) : null
+      const typ = object(object(row.power_evaluation).typical)
+      const typMwRaw = row.is_full_chip && typ.current_mw != null ? text(typ.current_mw) : ''
+      const typDeltaRaw = row.is_full_chip && typ.delta_pct != null ? text(typ.delta_pct) : ''
+      return [
+        textCell(carried ? (row.carried_from_net_ver ? `제외 (${row.carried_from_net_ver} 유지)` : '이번 회차 제외') : '대상'),
+        textCell(row.block_name),
+        textCell(row.is_full_chip ? 'Y' : ''),
+        textCell(baseInfo.label),
+        textCell(baseInfo.version?.netVer || ''),
+        textCell(baseInfo.version?.ecos.join(', ') || ''),
+        textCell(baseInfo.version?.revision || ''),
+        textCell(currentMeta?.netVer || ''),
+        textCell(currentMeta?.ecos.join(', ') || ''),
+        textCell(currentMeta?.revision || ''),
+        textCell(formatCornerStates(row)),
+        typMwRaw ? numericCell(format(typ.current_mw), typMwRaw) : textCell(''),
+        typDeltaRaw ? numericCell(formatSignedPct(typ.delta_pct).replace(/%$/, ''), typDeltaRaw) : textCell(''),
+        textCell(formatCornersSummary(row)),
+        carried ? textCell('') : integerCell(Number(row.totals?.unexpected ?? 0)),
+        carried ? textCell('') : integerCell(Number(row.totals?.needs_review ?? 0)),
+        carried ? textCell('') : integerCell(Number(row.totals?.expected ?? 0)),
+        textCell(row.status_summary),
+      ]
+    }
+    const rows = [
+      ...sortedRoundBlocks.map(row => mapRow(row, false)),
+      ...sortedCarriedBlocks.map(row => mapRow(row, true)),
+    ]
+    return {
+      sheetName: activeRound ? `${activeRound.net_ver} 현황` : '블록별 현황',
+      filenameBase: `area_power_${project.name}_${activeRound?.net_ver || 'status'}`,
+      columns,
+      rows,
+      metaRows: [
+        ['프로젝트', `${project.name} (${currentProcess})`],
+        ['비교 기준', `${baselineName}${baselineProcess ? ` (${baselineProcess})` : ''}`],
+        ['NET_VER 회차', activeRound?.net_ver || '—'],
+        ['마감', [activeRound?.deadline_date, activeRound?.deadline_time].filter(Boolean).join(' ') || '—'],
+        ['진행률', `${completedBlocks} / ${totalBlocks} (${progressPct}%)`],
+        ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+      ],
+    }
+  }
+
+  function buildLatestExportTable(): ExportTable {
+    const columns: ExportColumn[] = [
+      { header: '블록', kind: 'text' },
+      { header: 'Full-chip', kind: 'text' },
+      { header: '비교 기준 범위', kind: 'text' },
+      { header: '기준 NET_VER', kind: 'text' },
+      { header: '기준 ECO', kind: 'text' },
+      { header: '기준 REVISION', kind: 'text' },
+      { header: '최신 NET_VER', kind: 'text' },
+      { header: '최신 ECO', kind: 'text' },
+      { header: '최신 REVISION', kind: 'text' },
+      { header: '업로드된 코너 (PVT · PEX)', kind: 'text' },
+    ]
+    const rows = sortedProjectBlocks.map(block => {
+      const isFc = isProjectTopBlock(project, block)
+      const latest = latestUploadByBlock.get(block.area_id || block.id)
+      const baseInfo = block.area_id
+        ? baselineForBlock(block.area_id, block.name)
+        : { label: '미연결', emptyHint: '', version: null, configured: false }
+      return [
+        textCell(block.name),
+        textCell(isFc ? 'Y' : ''),
+        textCell(baseInfo.label),
+        textCell(baseInfo.version?.netVer || ''),
+        textCell(baseInfo.version?.ecos.join(', ') || ''),
+        textCell(baseInfo.version?.revision || ''),
+        textCell(latest?.version?.netVer || ''),
+        textCell(latest?.version?.ecos.join(', ') || ''),
+        textCell(latest?.version?.revision || ''),
+        textCell(latest?.corners.map(c => c.label).join(' | ') || ''),
+      ]
+    })
+    return {
+      sheetName: '최신 버전 현황',
+      filenameBase: `area_power_${project.name}_latest`,
+      columns,
+      rows,
+      metaRows: [
+        ['프로젝트', `${project.name} (${currentProcess})`],
+        ['비교 기준', `${baselineName}${baselineProcess ? ` (${baselineProcess})` : ''}`],
+        ['블록 수', `${sortedProjectBlocks.length}`],
+        ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+      ],
+    }
+  }
+
   function openBlockFloorplan(row: TrackingBlockRow, comparisonId?: string | null) {
     const blk = project.blocks.find(b => b.area_id === row.block_id || b.name === row.block_name)
     const params = new URLSearchParams({ page: 'floorplan', project: project.id })
@@ -422,6 +550,11 @@ export function TrackingOverview({
                 <CalendarClock size={13} aria-hidden="true" /> 마감 {activeRound.deadline_date || '—'} {activeRound.deadline_time || ''} · 각 블록의 기준 버전, 현재 리비전, 코너별 분석 결과를 확인합니다.
               </small>
             </div>
+            <TableExportActions
+              rowCount={sortedRoundBlocks.length + sortedCarriedBlocks.length}
+              buildCopyTable={buildRoundExportTable}
+              ariaLabel="블록별 현황 표 복사 및 내보내기"
+            />
           </div>
           <div className="table-scroll">
             <table className="tracking-round-table">
@@ -623,6 +756,11 @@ export function TrackingOverview({
               <h2>블록별 최신 버전 현황</h2>
               <small>각 블록의 비교 기준과 최신 업로드 버전을 확인하고 바로 비교할 수 있습니다.</small>
             </div>
+            <TableExportActions
+              rowCount={sortedProjectBlocks.length}
+              buildCopyTable={buildLatestExportTable}
+              ariaLabel="최신 버전 현황 표 복사 및 내보내기"
+            />
           </div>
           {sortedProjectBlocks.length > 0 ? (
             <div className="table-scroll">
