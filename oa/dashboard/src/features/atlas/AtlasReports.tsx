@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, FileSearch, Files, RefreshCw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { Toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { PaginationBar } from '@/components/ui/pagination-bar'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -55,7 +56,7 @@ function ScopeFilters() {
         <label>REVISION<select disabled={!atlas.block || !atlas.netVer} value={atlas.scope.versionId} onChange={event => choose(atlas.scope.projectId, atlas.scope.blockId, event.target.value)}><option value="">REVISION 선택</option>{revisions.map(version => <option key={version.id} value={version.id}>{formatRevisionLabel(version)}</option>)}</select></label>
       </div>
     </section>
-    {error && <p className="error-banner" role="alert">{error}</p>}
+    <Toast tone="error" message={error} onDismiss={() => setError('')} />
   </>
 }
 
@@ -70,7 +71,11 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<AtlasReport | null>(null)
   const detailRef = useRef<HTMLElement>(null)
-  useEffect(() => { if (selected) detailRef.current?.scrollIntoView({ block: 'nearest' }) }, [selected])
+  useEffect(() => {
+    // Beside the list it is already in view; only the stacked layout has to scroll to it.
+    const detail = detailRef.current
+    if (selected && detail && detail.getBoundingClientRect().top >= innerHeight) detail.scrollIntoView({ block: 'nearest' })
+  }, [selected])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -104,13 +109,14 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
     <ScopeFilters />
     {error && <p className="error-banner" role="alert">{error}</p>}
     {!projectId || !blockId || !versionId ? <Empty>위에서 프로젝트·블록·NET_VER·REVISION을 선택하면 해당 버전에 수신된 로그를 조회합니다.</Empty> : loading ? <LoadingDetail /> : error ? null : <>
-      <div className={`ledger-split${selected ? ' has-detail' : ''}`}>
+      <div className="ledger-split">
       <section className="detail-panel"><div className="section-heading"><h2>수신된 보고서 <span>{n(reports.total)}</span></h2></div>
         {reports.items.length ? <Table className="ledger-table"><TableHeader><TableRow><TableHead>보고서</TableHead><TableHead>Sanity 항목</TableHead><TableHead>검사 결과</TableHead><TableHead className="numeric">기록 수</TableHead><TableHead /></TableRow></TableHeader><TableBody>{reports.items.map(report => {
           const meta = getSanityItemMeta(report.item_id, report.family ? [report.family] : [])
           return <TableRow key={report.id} className={selected?.id === report.id ? 'selected-row' : ''} aria-selected={selected?.id === report.id} onClick={() => setSelected(report)}><TableCell><strong className="ledger-report-id" title={report.id}>{report.id}</strong></TableCell><TableCell title={report.item_id || undefined}>{report.item_id ? meta.title : '항목 미분류'}{!(report.item_id && report.family && meta.title.toLowerCase().includes(formatFamilyLabel(report.family).toLowerCase())) && <small>{report.family ? formatFamilyLabel(report.family) : '도구 미분류'}</small>}</TableCell><TableCell>{report.check_status ? <Status value={report.check_status} /> : '미제공'}</TableCell><TableCell className="numeric">{report.record_count === undefined ? '미제공' : n(report.record_count)}</TableCell><TableCell><Button variant="ghost" size="sm" aria-label={`${report.id} 수신 내용 보기`} onClick={event => { event.stopPropagation(); setSelected(report) }}>보기</Button></TableCell></TableRow>})}</TableBody></Table> : <Empty>선택한 범위에 수신된 로그가 없습니다. 버전 선언이나 수치 분석 준비만으로 로그가 생성되지는 않습니다.</Empty>}
         <PaginationBar offset={offset} total={reports.total} limit={25} onChange={setOffset} />
       </section>
+      {!selected && <aside className="ledger-detail-hint"><p>보고서를 선택하면 수신 내용이 여기에 표시됩니다.</p></aside>}
       {selected && <section className="detail-panel ledger-detail" ref={detailRef} aria-label={`${selected.id} 수신 내용`}><div className="detail-header"><div><h2>{selected.id}</h2><p>서버에 저장된 보고서의 검사 정보입니다. 분할 저장된 원본은 이 목록 API에서 펼치지 않습니다.</p></div><Button variant="ghost" onClick={() => setSelected(null)}>닫기</Button></div><div className="unit-detail"><dl className="ledger-facts">{[
           ['Sanity 항목', selected.item_id ? `${getSanityItemMeta(selected.item_id, selected.family ? [selected.family] : []).title} (${selected.item_id})` : '항목 미분류'],
           ['도구', selected.family ? formatFamilyLabel(selected.family) : '도구 미분류'],

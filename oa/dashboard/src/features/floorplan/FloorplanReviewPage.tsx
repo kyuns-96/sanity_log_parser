@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import { isExplicitTopBlock, isProjectTopBlock, useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
+import { Toast } from '@/components/ui/toast'
 import type { CanvasHandle } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
 import type { FloorplanContextMenuState } from './FloorplanContextMenu'
@@ -709,6 +710,8 @@ export default function FloorplanReviewPage() {
 
   const cellBusy = cellPackLoading || cellPackStreaming
   const ctsBusy = ctsPackLoading
+  // Over a drawing, an error must not push the canvas down; without one it explains the empty page in place.
+  const canvasReady = !!areaProjectId && (tabsCtrl.showTopPlannerWorkspace || isSplit || Boolean(detail?.scene))
   const isDbLoading = catalogLoading || workspacePending || detailPending || savingReview || cellPackLoading || ctsBusy || tabsCtrl.viewTransitionBusy
   const isStageBlockingLoading = Boolean(detail && detail.scene) && (detailPending || (loading && !selectedFpId))
   const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (savingReview || cellBusy || ctsBusy || tabsCtrl.viewTransitionBusy)
@@ -1025,8 +1028,9 @@ export default function FloorplanReviewPage() {
         />
       )}
 
-      {error && <div className="fp-error-banner" role="alert">{error}</div>}
-      {notice && <div className="fp-notice-banner" role="status">{notice}</div>}
+      {error && !canvasReady && <div className="fp-error-banner" role="alert">{error}</div>}
+      <Toast tone="error" message={canvasReady ? error : ''} onDismiss={() => setError('')} />
+      <Toast message={notice} onDismiss={() => setNotice('')} />
 
       {catalogLoading ? (
         <section className="fp-loading-state" role="status" aria-live="polite">

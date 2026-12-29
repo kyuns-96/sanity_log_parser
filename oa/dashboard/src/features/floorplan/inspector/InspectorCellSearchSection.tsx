@@ -210,55 +210,7 @@ export function InspectorCellSearchSection({
           <Search size={13} aria-hidden="true" /> 개별 Cell · 깊은 계층 검색
           <span className="fp-mod-count">{cellNamePackStore.index.totals.cell_count.toLocaleString()}</span>
         </h4>
-        {highlightedCell && onFocusCell && (
-          <button type="button" className="fp-link-btn" onClick={() => onFocusCell(null)}>선택 해제</button>
-        )}
       </div>
-
-      {highlightedCell && (
-        <div
-          className="fp-selected-cell-card"
-          onContextMenu={e =>
-            openCopyMenu(e, {
-              fullPath: highlightedCell.fullPath,
-              leafName: highlightedCell.leafName,
-              separator: cellNameSep,
-              badge: highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반',
-            })
-          }
-        >
-          <div className="fp-selected-cell-head">
-            <span className={`fp-cell-kind-tag is-${highlightedCell.kind}`}>
-              {highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반'}
-            </span>
-            <code className="fp-coord-val">({highlightedCell.x}, {highlightedCell.y}) µm</code>
-            {onFocusCell && (
-              <button
-                type="button"
-                className="fp-link-btn"
-                style={{ marginLeft: 4 }}
-                title="선택된 Cell 위치로 다시 확대"
-                onClick={() => onFocusCell(highlightedCell)}
-              >
-                <Crosshair size={11} aria-hidden="true" /> 위치 이동
-              </button>
-            )}
-            {onFocusCell && (
-              <button
-                type="button"
-                className="fp-selected-cell-close"
-                aria-label="선택된 Cell 닫기"
-                onClick={() => onFocusCell(null)}
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <div className="fp-selected-cell-name" title={highlightedCell.fullPath}>
-            {highlightedCell.fullPath}
-          </div>
-        </div>
-      )}
 
       <div className="fp-cell-search-row">
         <input
@@ -461,6 +413,51 @@ export function InspectorCellSearchSection({
           셀 이름·깊은 계층·공백 구분 다중 키워드(예: <code>u_alu data_reg</code>)·<code>*</code> 와일드카드·STA 핀 경로(<code>.../Q</code>)를 전수 고속 검색합니다.
         </small>
       ) : null}
+
+      {highlightedCell && (
+        <div
+          className="fp-selected-cell-card"
+          onContextMenu={e =>
+            openCopyMenu(e, {
+              fullPath: highlightedCell.fullPath,
+              leafName: highlightedCell.leafName,
+              separator: cellNameSep,
+              badge: highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반',
+            })
+          }
+        >
+          <div className="fp-selected-cell-head">
+            <span className={`fp-cell-kind-tag is-${highlightedCell.kind}`}>
+              {highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반'}
+            </span>
+            <code className="fp-coord-val">({highlightedCell.x}, {highlightedCell.y}) µm</code>
+            {onFocusCell && (
+              <button
+                type="button"
+                className="fp-link-btn"
+                style={{ marginLeft: 4 }}
+                title="선택된 Cell 위치로 다시 확대"
+                onClick={() => onFocusCell(highlightedCell)}
+              >
+                <Crosshair size={11} aria-hidden="true" /> 위치 이동
+              </button>
+            )}
+            {onFocusCell && (
+              <button
+                type="button"
+                className="fp-selected-cell-close"
+                aria-label="선택된 Cell 닫기"
+                onClick={() => onFocusCell(null)}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <div className="fp-selected-cell-name" title={highlightedCell.fullPath}>
+            {highlightedCell.fullPath}
+          </div>
+        </div>
+      )}
     </section>
   )
 }

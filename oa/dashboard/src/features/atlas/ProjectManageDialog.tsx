@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { AlertTriangle, Eye, EyeOff, Pencil, Trash2 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import type { ProcessDefinition } from '@/features/access/accessApi'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -253,7 +254,7 @@ export default function ProjectManageDialog({
             </label>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={onClose}>취소</Button>
-              <Button type="submit" disabled={busy || !name.trim()}>{busy ? '저장 중…' : '변경 저장'}</Button>
+              <Button type="submit" disabled={busy || !name.trim()}><StableLabel reserve="변경 저장">{busy ? '저장 중…' : '변경 저장'}</StableLabel></Button>
             </DialogFooter>
           </form>
         )}
@@ -280,7 +281,7 @@ export default function ProjectManageDialog({
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={onClose}>취소</Button>
               <Button type="submit" disabled={busy}>
-                {busy ? '처리 중…' : project.hidden ? '숨김 해제(복구)' : '숨김 처리'}
+                <StableLabel reserve="숨김 해제(복구)">{busy ? '처리 중…' : project.hidden ? '숨김 해제(복구)' : '숨김 처리'}</StableLabel>
               </Button>
             </DialogFooter>
           </form>
@@ -367,11 +368,11 @@ export default function ProjectManageDialog({
               <Button type="button" variant="outline" disabled={busy} onClick={onClose}>취소</Button>
               {preview?.is_empty ? (
                 <Button type="submit" variant="destructive" disabled={busy || !canSubmitEmptyDelete}>
-                  {busy ? '삭제 중…' : '빈 프로젝트 완전 삭제'}
+                  <StableLabel reserve="빈 프로젝트 완전 삭제">{busy ? '삭제 중…' : '빈 프로젝트 완전 삭제'}</StableLabel>
                 </Button>
               ) : (
                 <Button type="submit" variant="destructive" disabled={busy || !canSubmitForceDelete}>
-                  {busy ? '영구 삭제 중…' : '하위 데이터 포함 완전 삭제'}
+                  <StableLabel reserve="하위 데이터 포함 완전 삭제">{busy ? '영구 삭제 중…' : '하위 데이터 포함 완전 삭제'}</StableLabel>
                 </Button>
               )}
             </DialogFooter>

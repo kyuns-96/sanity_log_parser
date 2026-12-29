@@ -36,6 +36,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { IconButton, formatUm } from './canvas/helpers'
 import {
@@ -242,6 +243,16 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
           </Popover.Portal>
         </Popover.Root>
 
+        <button
+          type="button"
+          className={`fp-menu-trigger${focusConnectedOnly ? ' is-on' : ''}`}
+          aria-pressed={focusConnectedOnly}
+          title="선택한 Sub-block에 연결된 버스만 강조하고 나머지는 흐리게 표시"
+          onClick={onToggleFocusConnectedOnly}
+        >
+          <Cable size={13} aria-hidden="true" />연결 버스만
+        </button>
+
         {!embeddedReadOnly && (tool === 'place' || tool === 'polygon') && (
           <button
             type="button"
@@ -254,16 +265,6 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
             <Scissors size={13} aria-hidden="true" />L자 자동 깎기
           </button>
         )}
-
-        <button
-          type="button"
-          className={`fp-menu-trigger${focusConnectedOnly ? ' is-on' : ''}`}
-          aria-pressed={focusConnectedOnly}
-          title="선택한 Sub-block에 연결된 버스만 강조하고 나머지는 흐리게 표시"
-          onClick={onToggleFocusConnectedOnly}
-        >
-          <Cable size={13} aria-hidden="true" />연결 버스만
-        </button>
 
         <span className="fp-push-right" />
 
@@ -580,7 +581,7 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
                 onClick={() => void onSavePlan()}
                 title="현재 TOP 계획을 DB에 저장"
               >
-                <Save size={13} />{savingPlan ? '저장 중…' : isDirty ? '계획 저장*' : '계획 저장'}
+                <Save size={13} /><StableLabel reserve="계획 저장*">{savingPlan ? '저장 중…' : isDirty ? '계획 저장*' : '계획 저장'}</StableLabel>
               </Button>
               <i className="fp-divider" aria-hidden="true" />
             </>

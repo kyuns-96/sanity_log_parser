@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -268,7 +269,7 @@ export function GcaSchematicDrawer({
             onClick={() => void runAiAnalysis()}
           >
             {loadingAi ? <LoaderCircle size={14} className="spin" /> : <Sparkles size={14} />}
-            {loadingAi ? 'AI 분석 중…' : 'AI 회로도 분석'}
+            <StableLabel reserve="AI 회로도 분석">{loadingAi ? 'AI 분석 중…' : 'AI 회로도 분석'}</StableLabel>
           </Button>
           <Button
             variant="outline"

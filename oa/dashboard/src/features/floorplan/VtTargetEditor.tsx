@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { DEFAULT_VT_TARGET_LVT_PCT, computeVtTargetThresholds, formatVtPct } from './densityMap'
 
 function normalizeVtTargetVal(raw: number | null | undefined): number | null {
@@ -288,7 +289,7 @@ export function VtTargetControl({
                 void commitVtTarget(val)
               }}
             >
-              {vtTargetSaving ? '…' : vtTargetSavedFlash && !effectiveDirty ? '저장됨' : '저장'}
+              <StableLabel reserve="저장됨">{vtTargetSaving ? '…' : vtTargetSavedFlash && !effectiveDirty ? '저장됨' : '저장'}</StableLabel>
             </button>
           )}
         </div>

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, Check, CircleHelp, History, LoaderCircle, RefreshCw, Sparkles, UserRound, Zap } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -8,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import CaseSource from './CaseSource'
 import AiModelSelect from '@/features/ai/AiModelSelect'
 import UnknownBatchRecovery from '@/features/ai/UnknownBatchRecovery'
+import { Toast } from '@/components/ui/toast'
 import EvidenceSharing from './EvidenceSharing'
 import RationaleDisclosure from './RationaleDisclosure'
 import { PreservedCitations } from './PreservedSources'
@@ -309,7 +311,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         {production && group && data.can_review && !proposal && <Button size="sm" variant="outline" onClick={propose} disabled={!!busy || !choice?.available || aiRunning || recoverableUnknown}><Sparkles size={14} />{aiRunning || busy === 'proposal' ? 'AI 판정 중…' : 'AI 판정'}</Button>}
         {data.can_review && (['PASS', 'FAIL', 'DEFER'] as Judgment[]).filter(value => !canAcceptProposal || value !== proposal?.conclusion).map(value => <Button key={value} size="sm" variant="ghost" className={`ws-decide-choice ws-decide-${value.toLowerCase()}`} disabled={!!busy || (!data.ready && value !== 'DEFER')}
           title={`${labels[value]}로 판정 — 근거를 적고 저장합니다`} onClick={() => { edit(); setConclusion(value); if (value === 'DEFER') setExceptionEnabled(false); if (!reason.trim() && proposal?.reason && value === proposal.conclusion) setReason(proposal.reason); setReasonEditing(true); setMore(true); window.setTimeout(() => document.getElementById(`${inputId}-reason`)?.focus(), 0) }}>{labels[value]}</Button>)}
-        {data.can_review && <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(value => !value)}>{more ? '접기' : '상세'}</Button>}
+        {data.can_review && <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(value => !value)}><StableLabel reserve="상세">{more ? '접기' : '상세'}</StableLabel></Button>}
       </div>
     </div> : <>
     <header className="ws-studio-panel-heading"><div><h3>판정과 근거</h3></div>{group && <Badge variant="outline">분류 r{group.cluster_revision}</Badge>}</header>
@@ -319,9 +321,9 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         : <Button size="sm" disabled={!canAcceptProposal} onClick={() => void acceptProposal()} title="AI 제안을 내 판정으로 저장하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />{labels[proposal.conclusion]}로 확정 · 다음<kbd aria-hidden="true">A</kbd></Button>}
     </div>}
     </>}
-    {error && <p className="ws-error" role="alert">{error}</p>}
-    {notice && <p className="ws-notice" role="status"><Check size={15} />{notice}</p>}
-    <div className="ws-decide-more" hidden={strip && !more && data.can_review}>
+    <Toast tone="error" message={error} onDismiss={() => setError('')} />
+    <Toast message={notice} onDismiss={() => setNotice('')} />
+    <div className={`ws-decide-more${strip && data.can_review ? ' ws-decide-panel' : ''}`} hidden={strip && !more && data.can_review}>
     {!group && <p className="ws-muted">보고서 전체에 대한 별도 판정입니다. 그룹별 판정은 Sanity 검토 화면에서 진행하세요.</p>}
     {data.current_stale && <p className="ws-notice">그룹 구성이 변경되었습니다. 이전 판정은 이력으로 보존되며 현재 그룹을 다시 검토해야 합니다.</p>}
     <div className="ws-judgment-summary ws-studio-meta-row"><div><span>도구 판정</span><Badge variant="outline" className={`ws-status ws-status-${report.check_status.toLowerCase()}`}>{labels[toolResultStatus(report)]}</Badge></div><div><span>사용자 판정</span><Badge variant="secondary">{data.current_stale ? `재검토 · 이전 ${labels[data.current!.conclusion]}` : data.current ? labels[data.current.conclusion] : '미판정'}</Badge></div></div>
@@ -337,7 +339,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
           </div>
           <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void runQuickAnalyze()}>
             {busy === 'quick' ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}
-            {busy === 'quick' ? '분석 중…' : quickAnalysis ? '다시 분석' : '빠른 분석'}
+            <StableLabel reserve="다시 분석">{busy === 'quick' ? '분석 중…' : quickAnalysis ? '다시 분석' : '빠른 분석'}</StableLabel>
           </Button>
         </header>
         {quickAnalysis && (

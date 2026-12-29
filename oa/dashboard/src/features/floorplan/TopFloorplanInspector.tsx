@@ -22,6 +22,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { downloadText } from '@/lib/download'
 import { clamp, round1, round2 } from '@/lib/math'
@@ -600,7 +601,7 @@ export function TopFloorplanInspector({
             title={canWrite ? '현재 TOP Floorplan 계획을 DB에 저장' : '쓰기 권한 필요'}
           >
             {savingPlan ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}
-            <span>{isDirty ? '저장*' : '저장'}</span>
+            <StableLabel reserve="저장*">{isDirty ? '저장*' : '저장'}</StableLabel>
           </Button>
         </div>
 

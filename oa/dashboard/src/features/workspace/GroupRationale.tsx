@@ -2,6 +2,7 @@ import CaseSource from './CaseSource'
 import RationaleDisclosure from './RationaleDisclosure'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, FileText, GitBranch, History, Pencil } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -86,7 +87,15 @@ export default function GroupRationale({ base, groupId, report, version, revisio
     const saved = await onSave({ action: 'SAVE', content: { reason, ...(summary.trim() ? { summary: summary.trim() } : {}), evidence_ids: evidence, reference_groups: references }, reason: change, reviewed })
     if (saved) setEditing(false)
   }
-  if (strip && !editing) {
+  const editor = <div className="ws-rationale-editor ws-studio-rationale-editor">
+      <label htmlFor={`${id}-summary`}>한 줄 요약 (선택)<Input aria-label="한 줄 요약" id={`${id}-summary`} value={summary} maxLength={120} disabled={busy} onChange={e => setSummary(e.target.value)} placeholder="공통 패턴과 구분 기준을 짧게 적어 주세요." /><small className="ws-muted">{Array.from(summary).length} / 120자 · 상세 근거는 아래에 보존합니다.</small></label>
+      <label htmlFor={`${id}-reason`}>분류 기준<Textarea aria-label="분류 기준" id={`${id}-reason`} value={reason} maxLength={2000} disabled={busy} onChange={e => setReason(e.target.value)} placeholder="공통 패턴, 다른 그룹과의 구분 기준 및 예외를 작성하세요." /></label>
+      <div><span className="ws-caption">대표 로그 {evidence.length} / 20건</span><p className="ws-muted">로그 목록에서 선택한 항목을 대표 근거로 지정할 수 있습니다.</p><Button variant="outline" size="sm" disabled={busy || !selected.size || selected.size > 20} onClick={() => setEvidence([...selected])}>선택한 로그를 대표 근거로 지정</Button><div className="ws-rationale-evidence">{evidence.map(key => <Button key={key} variant="secondary" size="sm" type="button" disabled={busy} onClick={() => setEvidence(evidence.filter(value => value !== key))} aria-label={`대표 로그 ${key} 제거`}>{key}<span aria-hidden="true">×</span></Button>)}</div></div>
+      {!!references.length && <div><p className="ws-muted">참고한 과거 그룹 {references.length}건. 만료된 사례를 더 이상 적용하지 않으면 연결을 해제하고 수정 사유를 남기세요.</p><Button variant="outline" size="sm" disabled={busy} onClick={() => setReferences([])}>과거 참고 사례 연결 해제</Button></div>}
+      <label htmlFor={`${id}-change`}>작성·수정 사유<Textarea aria-label="작성·수정 사유" id={`${id}-change`} value={change} maxLength={2000} disabled={busy} onChange={e => setChange(e.target.value)} placeholder="근거를 작성하거나 수정한 사유를 입력하세요." /></label>
+      <div className="ws-rationale-actions ws-studio-rationale-editor-actions"><Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>취소</Button><Button variant="outline" size="sm" disabled={busy || !reason.trim() || !change.trim() || !evidence.length || evidence.length > 20} onClick={() => save(false)}>초안 저장</Button><Button size="sm" disabled={busy || !reason.trim() || !change.trim() || !evidence.length || evidence.length > 20} onClick={() => save(true)}>근거 저장·확인</Button></div>
+    </div>
+  if (strip) {
     const line = row?.content.summary || row?.content.reason || ''
     return <section className="ws-rationale ws-decide-strip-host" aria-label="그룹별 분류 근거" data-rationale-state={data.status}>
       <div className="ws-decide-strip">
@@ -94,12 +103,12 @@ export default function GroupRationale({ base, groupId, report, version, revisio
         <p className="ws-decide-reason" title={row?.content.reason || ''}>{line || '아직 분류 근거가 없습니다. 공통 패턴과 구분 기준을 작성하세요.'}</p>
         <div className="ws-decide-actions">
           {editable && row && data.status !== 'CONFIRMED' && <Button size="sm" disabled={!canAccept} onClick={() => void accept()} title="근거를 채택하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />채택 · 다음<kbd aria-hidden="true">A</kbd></Button>}
-          {editable && <Button size="sm" variant="ghost" disabled={busy} onClick={edit}><Pencil size={14} />{row ? '수정' : '작성'}</Button>}
-          {row && <Button size="sm" variant="ghost" aria-expanded={more} aria-label={`상세 분류 근거 ${more ? '접기' : '보기'}`} onClick={() => setMore(value => !value)}>{more ? '접기' : '상세'}</Button>}
+          {editable && <Button size="sm" variant="ghost" disabled={busy || editing} onClick={edit}><Pencil size={14} />{row ? '수정' : '작성'}</Button>}
+          {row && <Button size="sm" variant="ghost" aria-expanded={more} aria-label={`상세 분류 근거 ${more ? '접기' : '보기'}`} disabled={editing} onClick={() => setMore(value => !value)}><StableLabel reserve="상세">{more ? '접기' : '상세'}</StableLabel></Button>}
         </div>
       </div>
       {(data.status === 'STALE' || (row && data.samples.length !== row.content.evidence_ids.length)) && <p className="ws-rationale-warning">{data.status === 'STALE' ? '그룹 구성 또는 이름이 변경되었습니다. 분류 근거를 재검토하세요.' : '대표 로그가 다른 그룹으로 이동했습니다. 근거와 대표 로그를 갱신하세요.'}</p>}
-      {more && row && <div className="ws-decide-more"><p className="ws-rationale-text">{row.content.reason}</p><div className="ws-rationale-meta ws-studio-meta-row"><span>{sources[row.source] || row.source}</span>{row.reviewed_by && <span><Check size={12} />{row.reviewed_by.name} 확인</span>}</div></div>}
+      {editing ? <div className="ws-decide-panel" data-editing>{editor}</div> : more && row && <div className="ws-decide-panel ws-decide-more"><p className="ws-rationale-text">{row.content.reason}</p><div className="ws-rationale-meta ws-studio-meta-row"><span>{sources[row.source] || row.source}</span>{row.reviewed_by && <span><Check size={12} />{row.reviewed_by.name} 확인</span>}</div></div>}
     </section>
   }
   return <section className="ws-rationale ws-studio-rationale" aria-label="그룹별 분류 근거" data-rationale-state={data.status}>
@@ -113,14 +122,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
       {row && <details className="ws-rationale-samples"><summary><FileText size={14} />대표 근거 로그 {row.content.evidence_ids.length}건 보기</summary>{data.samples.slice(0, moreSamples ? 20 : 3).map(sample => <details key={sample.id}><summary>원문 {sample.line_start}–{sample.line_end}행 <code>{sample.id}</code></summary><pre>{sample.raw}</pre>{sample.raw_display_truncated && <small>표시 길이를 초과한 원문은 보고서에서 확인하세요.</small>}</details>)}
         {data.samples.length > 3 && <Button variant="ghost" size="sm" type="button" onClick={() => setMoreSamples(!moreSamples)}>{moreSamples ? '대표 로그 접기' : `대표 로그 ${data.samples.length}건 모두 보기`}</Button>}
       </details>}
-    </> : <div className="ws-rationale-editor ws-studio-rationale-editor">
-      <label htmlFor={`${id}-summary`}>한 줄 요약 (선택)<Input aria-label="한 줄 요약" id={`${id}-summary`} value={summary} maxLength={120} disabled={busy} onChange={e => setSummary(e.target.value)} placeholder="공통 패턴과 구분 기준을 짧게 적어 주세요." /><small className="ws-muted">{Array.from(summary).length} / 120자 · 상세 근거는 아래에 보존합니다.</small></label>
-      <label htmlFor={`${id}-reason`}>분류 기준<Textarea aria-label="분류 기준" id={`${id}-reason`} value={reason} maxLength={2000} disabled={busy} onChange={e => setReason(e.target.value)} placeholder="공통 패턴, 다른 그룹과의 구분 기준 및 예외를 작성하세요." /></label>
-      <div><span className="ws-caption">대표 로그 {evidence.length} / 20건</span><p className="ws-muted">로그 목록에서 선택한 항목을 대표 근거로 지정할 수 있습니다.</p><Button variant="outline" size="sm" disabled={busy || !selected.size || selected.size > 20} onClick={() => setEvidence([...selected])}>선택한 로그를 대표 근거로 지정</Button><div className="ws-rationale-evidence">{evidence.map(key => <Button key={key} variant="secondary" size="sm" type="button" disabled={busy} onClick={() => setEvidence(evidence.filter(value => value !== key))} aria-label={`대표 로그 ${key} 제거`}>{key}<span aria-hidden="true">×</span></Button>)}</div></div>
-      {!!references.length && <div><p className="ws-muted">참고한 과거 그룹 {references.length}건. 만료된 사례를 더 이상 적용하지 않으면 연결을 해제하고 수정 사유를 남기세요.</p><Button variant="outline" size="sm" disabled={busy} onClick={() => setReferences([])}>과거 참고 사례 연결 해제</Button></div>}
-      <label htmlFor={`${id}-change`}>작성·수정 사유<Textarea aria-label="작성·수정 사유" id={`${id}-change`} value={change} maxLength={2000} disabled={busy} onChange={e => setChange(e.target.value)} placeholder="근거를 작성하거나 수정한 사유를 입력하세요." /></label>
-      <div className="ws-rationale-actions ws-studio-rationale-editor-actions"><Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>취소</Button><Button variant="outline" size="sm" disabled={busy || !reason.trim() || !change.trim() || !evidence.length || evidence.length > 20} onClick={() => save(false)}>초안 저장</Button><Button size="sm" disabled={busy || !reason.trim() || !change.trim() || !evidence.length || evidence.length > 20} onClick={() => save(true)}>근거 저장·확인</Button></div>
-    </div>}
+    </> : editor}
     <details className="ws-rationale-more"><summary><History size={14} />원안·참고 사례·이력</summary>
     {row?.proposal && <details className="ws-rationale-disclosure"><summary>{sources[row.proposal.source]} 원안</summary><p className="ws-rationale-text">{row.proposal.content.reason}</p><small>최초 제안 개정 ID: {row.proposal.event_id}</small></details>}
     {!!row?.content.reference_groups.length && <details className="ws-rationale-disclosure"><summary>참고한 공유 확정 그룹 · {row.content.reference_groups.length}건</summary><p className="ws-muted">과거 확정 근거를 참고하며 원문은 기존 조회 권한을 따릅니다.</p>{row.content.reference_groups.map(ref => {

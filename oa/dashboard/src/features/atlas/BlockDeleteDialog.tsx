@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { AlertTriangle, Trash2 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -189,11 +190,11 @@ export default function BlockDeleteDialog({
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>취소</Button>
             {preview?.is_empty ? (
               <Button type="submit" variant="destructive" disabled={busy || !canDeleteEmpty}>
-                {busy ? '삭제 중…' : '빈 블록 완전 삭제'}
+                <StableLabel reserve="빈 블록 완전 삭제">{busy ? '삭제 중…' : '빈 블록 완전 삭제'}</StableLabel>
               </Button>
             ) : (
               <Button type="submit" variant="destructive" disabled={busy || !canForceDelete}>
-                {busy ? '영구 삭제 중…' : '하위 데이터 포함 완전 삭제'}
+                <StableLabel reserve="하위 데이터 포함 완전 삭제">{busy ? '영구 삭제 중…' : '하위 데이터 포함 완전 삭제'}</StableLabel>
               </Button>
             )}
           </DialogFooter>

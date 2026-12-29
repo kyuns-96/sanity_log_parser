@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { PaginationBar } from '@/components/ui/pagination-bar'
 import UnknownBatchRecovery from '@/features/ai/UnknownBatchRecovery'
 import { formatKoNumber as n } from '@/lib/utils'
+import { Toast } from '@/components/ui/toast'
 import EvidenceSharing from './EvidenceSharing'
 import { AnatomySamples, GroupPatternBoard, LazyAnatomySnippets, anatomyIsMixed, type FacetSelection } from './GroupPatternBoard'
 import GroupRationale, { rationaleLabels } from './GroupRationale'
@@ -88,8 +89,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   }
   const [facetState, setFacetState] = useState<{ scope: string; value: FacetSelection | null }>({ scope: '', value: null })
   const [schematicOpen, setSchematicOpen] = useState(false)
-  const [schematicTarget, setSchematicTarget] = useState('')
-  const [schematicRule, setSchematicRule] = useState('')
+  const [schematicFocus, setSchematicFocus] = useState({ groupId: '', target: '', rule: '' })
 
   const selectionGroups = useRef(new Map<string, string>())
   const alive = useRef(true)
@@ -419,11 +419,33 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     : reusable && !criteria.trim() ? '재사용할 분류 기준을 입력하세요.' : ''
 
   function openSchematic(target?: string, rule?: string) {
-    const fallbackTarget = target?.trim() || groupSampleTargets[0] || ''
-    setSchematicTarget(fallbackTarget)
-    setSchematicRule(rule?.trim() || data?.report.rule || '')
+    setSchematicFocus({ groupId, target: target?.trim() || '', rule: rule?.trim() || '' })
     setSchematicOpen(true)
+    // With a classification it opens beside the log source, so nothing above the dock moves.
+    if (data?.current) { setViewMode('detail'); setDock({ tab: 'schematic', open: true }) }
   }
+  function closeSchematic() {
+    setSchematicOpen(false)
+    if (dock.tab === 'schematic') setDock({ tab: 'source', open: true })
+  }
+  const docked = !!data.current && viewMode === 'detail' && !!groupId
+  const schematicActive = docked ? dock.tab === 'schematic' : schematicOpen
+  const schematicFocused = schematicFocus.groupId === groupId ? schematicFocus : null
+  const schematic = (
+    <GcaSchematicDrawer
+      base={base}
+      circuitBase={circuitBase}
+      csrf={session.csrf}
+      groupId={groupId || undefined}
+      groupLabel={chosen?.label || undefined}
+      gcaRule={schematicFocused?.rule || data.report.rule}
+      initialTarget={schematicFocused?.target || groupSampleTargets[0] || ''}
+      groupTargets={groupSampleTargets}
+      connectionId={connectionId || undefined}
+      modelId={modelId || undefined}
+      onClose={closeSchematic}
+    />
+  )
 
   const rationale = groupId && (
     <GroupRationale
@@ -469,6 +491,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       ),
     },
     { id: 'samples', label: <>대표·경계 샘플{anatomy.data && <small>{n(anatomy.data.outlier_samples.length)}</small>}</>, content: <AnatomySamples data={anatomy.data} /> },
+    // Mounted once asked for: it loads the netlist.
+    { id: 'schematic', label: <><CircuitBoard size={13} />회로도</>, content: schematicOpen && (dock.tab === 'schematic' || schematicFocused) && schematic },
     ...(data.report.preserved_sources?.some(file => file.content_available_to_ai)
       ? [{ id: 'snippets', label: '관련 SDC', content: <LazyAnatomySnippets key={`${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} revision={data.revision} eventId={historyEvent} active={dock.open && dock.tab === 'snippets'} /> }]
       : []),
@@ -518,7 +542,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
 
   const records = groupId && (
     <Records
-      dock={{ tabs: dockTabs, tab: dock.tab, open: true, onChange: next => setDock({ tab: next.tab, open: true }) }}
+      dock={{ tabs: dockTabs, tab: dock.tab, open: true, onChange: next => { if (next.tab === 'schematic' && !(schematicOpen && schematicFocused)) openSchematic(); else setDock({ tab: next.tab, open: true }) } }}
       facet={facet}
       onClearFacet={() => selectFacet(null)}
       key={`${groupId}:${data.revision}:${historyEvent}`}
@@ -580,7 +604,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         connectionId={connectionId}
         choice={choice}
         modelId={modelId}
-        schematicOpen={schematicOpen}
+        schematicOpen={schematicActive}
         onConnectionChange={chooseConnection}
         onModelChange={setSelectedModel}
         onBeginMerge={beginMerge}
@@ -593,13 +617,13 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         onRunBulkAdopt={reg => void runBulkAdopt(reg)}
         onRunBulkEvidence={(stage, enabled) => void runBulkEvidence(stage, enabled)}
         onOpenExport={() => setExportOpen(true)}
-        onToggleSchematic={() => schematicOpen ? setSchematicOpen(false) : openSchematic()}
+        onToggleSchematic={() => schematicActive ? closeSchematic() : openSchematic()}
         onReload={() => { resetPoll(); load().catch(fail) }}
       />
       {!(data.current && viewMode === 'detail') && <PreservedSources files={data.report.preserved_sources} base={production ? base : undefined} />}
       {!(data.current && viewMode === 'detail') && <PreservedCitations files={data.report.preserved_sources} citations={data.current?.model_metadata?.preserved_citations} sources={data.current?.model_metadata?.preserved_citation_sources} target={groupId || undefined} />}
-      {error && <p className="ws-error" role="alert">{error}</p>}
-      {notice && <p className="ws-notice" role="status"><Check size={14} />{notice}</p>}
+      <Toast tone="error" message={error} onDismiss={() => setError('')} />
+      <Toast message={notice} onDismiss={() => setNotice('')} />
       {historyEvent && <p className="ws-notice">이전 개정의 구성을 조회 중입니다. 읽기 전용입니다. <button type="button" onClick={() => { setHistoryEvent(null); setGroupId(''); setGroupOffset(0) }}>현재 구성으로 돌아가기</button></p>}
       {data.stale && !isWorkbenchTaskActive(task) && !aiRunning && <p className="ws-error">참고 분류가 변경되었습니다. 새 초안을 받거나 구성을 검토·저장한 뒤 다시 확정하세요.</p>}
       {step === 1 && blockedHint && <p className="ws-step-hint" id={`${inputId}-step-hint`}>{blockedHint}</p>}
@@ -669,21 +693,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       {identityChanged && <p className="ws-notice">분류 필드를 변경했습니다. 새 초안을 생성하거나 필드를 현재 분류 기준으로 되돌린 뒤 진행하세요.</p>}
       {task && isWorkbenchTaskActive(task) && <div className="ws-workbench-task" aria-label="전체 로그 분류 진행"><div><strong>{task.status === 'FAILED' ? '분류 작업 실패' : task.status === 'STALE' ? '참조 변경 · 작업 재검토' : '전체 로그 분류 진행'}</strong><span>{n(task.processed)} / {n(task.record_count)}건</span></div><progress max={Math.max(task.record_count, 1)} value={task.processed} />{task.error && <p>{task.error} · 부분 결과는 확정되지 않았습니다.</p>}{busy && ['PENDING', 'RUNNING'].includes(task.status) ? <Button variant="outline" onClick={() => { run.current++ }}>현재 작업 뒤 일시정지</Button> : !busy && data.can_edit && isWorkbenchTaskActive(task) && <div><Button variant="outline" disabled={task.status === 'STALE'} onClick={() => void propose(true)}>저장한 위치에서 이어서 처리</Button><Button variant="outline" onClick={() => void cancelTask()}>분류 작업 취소</Button></div>}</div>}
       {step === 2 && data.summary.complete && <div className="ws-review-complete" role="status"><Check size={20} /><div><strong>{n(data.summary.total)}개 그룹의 판정을 완료했습니다.</strong><p>판정은 검토 이력으로 저장됩니다. AI 참고에는 등록한 근거만 사용합니다.</p></div><div className="ws-review-complete-actions">{production && <Button variant="outline" onClick={() => setExportOpen(true)}><FileDown size={15} />산출물 내보내기</Button>}<Button onClick={onBack}>보고서 목록으로<ArrowRight size={15} /></Button></div></div>}
-      {schematicOpen && (
-        <GcaSchematicDrawer
-          base={base}
-          circuitBase={circuitBase}
-          csrf={session.csrf}
-          groupId={groupId || undefined}
-          groupLabel={chosen?.label || undefined}
-          gcaRule={schematicRule || data.report.rule}
-          initialTarget={schematicTarget || groupSampleTargets[0] || ''}
-          groupTargets={groupSampleTargets}
-          connectionId={connectionId || undefined}
-          modelId={modelId || undefined}
-          onClose={() => setSchematicOpen(false)}
-        />
-      )}
+      {schematicOpen && !docked && schematic}
       {data.current && viewMode === 'matrix' && (
         <div className="ws-matrix-container">
           <div className="ws-workbench-filter ws-matrix-filter-bar">
@@ -790,7 +800,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
                         onError={fail}
                       />
                     )}
-                    <Button variant={schematicOpen ? 'default' : 'outline'} size="sm" onClick={() => openSchematic()}>
+                    <Button variant={schematicActive ? 'default' : 'outline'} size="sm" onClick={() => openSchematic()}>
                       <CircuitBoard size={14} />회로도 보기
                     </Button>
                     {step === 1 && data.can_edit && chosen && !historyEvent && (
@@ -805,7 +815,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
                   const line = brief?.rationale.summary || brief?.rationale.reason
                   return step === 2 && line ? <p className="ws-group-headline" title={line}><b>분류 근거</b>{line}</p> : null
                 })()}
-                {step === 1 && selectedRecords.size > 0 && (
+                {step === 1 && selectedRecords.size > 0 && !dirtyRationale && (
                   <div className="ws-workbench-edit">
                     <span>로그 {n(selectedRecords.size)}건 선택 · 페이지 간 선택 유지</span>
                     <div>

@@ -491,7 +491,7 @@ body { margin: 0; font-size: var(--text-body); line-height: 1.6; font-family: va
 .ws-studio-dialog-tabs[data-slot='tabs-list'], .ws-studio-dialog-tabs [data-slot='tabs-list'] { width: 100%; min-height: 39px; padding: 0; gap: 22px; background: transparent; border-bottom: 1px solid var(--line); border-radius: 0; justify-content: flex-start; }
 .ws-studio-dialog-tabs [data-slot='tabs-trigger'] { flex: 0 0 auto; padding: 10px 2px; font-size: var(--text-body); border: 0; border-bottom: 2px solid transparent; border-radius: 0; box-shadow: none; background: transparent; color: var(--text-muted); }
 .ws-studio-dialog-tabs [data-slot='tabs-trigger']:hover { color: var(--ink); }
-.ws-studio-dialog-tabs [data-slot='tabs-trigger'][data-state='active'] { border-bottom-color: var(--primary); color: var(--ink); background: transparent; font-weight: 600; }
+.ws-studio-dialog-tabs [data-slot='tabs-trigger'][data-state='active'] { border-bottom-color: var(--primary); color: var(--ink); background: transparent; }
 .studio-system main[tabindex='-1']:focus { outline: none; } .ws-version-comparison { display: grid; gap: 14px; margin-bottom: 16px; }
 .ws-version-comparison > :is(.ws-por-summary, .ws-version-context) { margin-bottom: 0; }
 [data-slot='button'].ws-row-primary { border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
@@ -502,7 +502,7 @@ body { margin: 0; font-size: var(--text-body); line-height: 1.6; font-family: va
 .ws-view-tabs { display: flex; align-items: stretch; gap: 2px; border-bottom: 1px solid var(--line); }
 .ws-view-tabs button { min-height: 32px; padding: 5px 12px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--text-body); font-weight: 550; cursor: pointer; }
 .ws-view-tabs button:hover { color: var(--ink); }
-.ws-view-tabs button[aria-pressed='true'] { color: var(--accent); font-weight: 650; box-shadow: inset 0 -2px var(--accent); }
+.ws-view-tabs button[aria-pressed='true'] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
 .atlas-shell .ws-studio-workspace .ws-heading.ws-heading-inline { align-items: center; margin-bottom: 10px; }
 .atlas-shell .ws-studio-workspace .ws-heading.ws-heading-inline > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 24px; }
 .atlas-shell .ws-studio-workspace .ws-heading.ws-heading-inline h1 { font-size: 22px; }

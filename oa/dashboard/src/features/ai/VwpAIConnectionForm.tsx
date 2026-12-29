@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import type { AccessApi } from '@/features/access/accessApi'
+import { Toast } from '@/components/ui/toast'
 import type { VwpConnectionEntry, VwpConnectionConfig, VwpProfile } from './aiConnectionTypes'
 import AIProcessingLimits from './AIProcessingLimits'
 
@@ -44,8 +45,7 @@ export default function VwpAIConnectionForm({ api, initial, profiles, ready, cre
   }
   return <form className="am-form ai-connection-form vwp-ai-connection-form" aria-label="VWP AI 연결 등록" onSubmit={save}>
     <div className="ai-connection-form-heading"><Badge variant="outline" className="ai-provider-badge">VWP</Badge><p>실행 프로필과 모델을 선택하세요. API 주소와 공통 연결 정보는 VWP에서 관리하고 개인 인증값은 사용자가 등록합니다.</p></div>
-    {error && <p className="am-error ai-form-feedback" role="alert">{error}</p>}
-    {notice && <p className="am-notice ai-form-feedback" role="status">{notice}</p>}
+    <Toast tone="error" message={error} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     {((!ready && credentialsReady) || !profiles.length) && <p className="am-notice ai-form-feedback" role="status">사용 가능한 VWP 실행 프로필이 없습니다. VWP 운영 담당자가 연결을 준비한 뒤 목록을 새로고침해 주세요.</p>}
     <fieldset className="ai-form-section"><legend>VWP 실행 연결</legend>
       <div className="ai-section-content">

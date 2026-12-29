@@ -29,6 +29,7 @@ import {
   Ungroup,
   X,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import type { CellNamePackStore } from './cellNamePack'
@@ -707,7 +708,7 @@ export function DataChainStepWorkbench({
                       title={isTarget ? '담기 모드 종료' : '아래 검색/목록 클릭 시 이 그룹에 바로 추가'}
                       onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
                     >
-                      {isTarget ? '담기 중' : '담기'}
+                      <StableLabel reserve="담기 중">{isTarget ? '담기 중' : '담기'}</StableLabel>
                     </button>
                   )}
 

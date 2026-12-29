@@ -1,3 +1,4 @@
+import { StableLabel } from '@/components/ui/stable-label'
 import { round1 } from '@/lib/math'
 import { VtTargetControl } from '../VtTargetEditor'
 import {
@@ -78,7 +79,7 @@ export function VtTargetAndHeatmapBlock({
             onClick={() => onToggleDensityMap('vt_ratio')}
           >
             <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.vt_ratio.gradientCss }} aria-hidden="true" />
-            {activeDensityMap === 'vt_ratio' ? 'Vth 히트맵 켜짐' : 'Vth 히트맵 보기'}
+            <StableLabel reserve="Vth 히트맵 켜짐">{activeDensityMap === 'vt_ratio' ? 'Vth 히트맵 켜짐' : 'Vth 히트맵 보기'}</StableLabel>
           </button>
         </div>
       )}
@@ -351,7 +352,7 @@ export function DriveStrengthCard({
             onClick={() => onToggleDensityMap('drive_strength')}
           >
             <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.drive_strength.gradientCss }} aria-hidden="true" />
-            {activeDensityMap === 'drive_strength' ? '전력밀도 맵 켜짐' : '전력밀도 맵 보기'}
+            <StableLabel reserve="전력밀도 맵 켜짐">{activeDensityMap === 'drive_strength' ? '전력밀도 맵 켜짐' : '전력밀도 맵 보기'}</StableLabel>
           </button>
         </div>
       )}

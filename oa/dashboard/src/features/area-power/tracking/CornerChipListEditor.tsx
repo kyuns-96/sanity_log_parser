@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '../components/workspace'
 import { cornerSpecId, type CornerSpec } from '../trackingApi'
 
@@ -98,7 +99,7 @@ export function CornerChipListEditor({
           )}
           {allowPvtDetail && (
             <button type="button" className="tracking-link-inline" onClick={() => setShowDetail(v => !v)}>
-              {showDetail ? '세부 조건 숨기기' : '전압·온도 지정'}
+              <StableLabel reserve="세부 조건 숨기기">{showDetail ? '세부 조건 숨기기' : '전압·온도 지정'}</StableLabel>
             </button>
           )}
         </div>

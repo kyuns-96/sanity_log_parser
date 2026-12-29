@@ -8,6 +8,7 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { useWorkspaceNavigation } from '@/features/workspace/useWorkspaceNavigation'
 import { DashboardLogin } from '@/features/auth/DashboardLogin'
+import { Toast } from '@/components/ui/toast'
 import { useAtlas } from './atlasContext'
 import { prefetchDashboardPage } from './routePrefetch'
 
@@ -162,7 +163,8 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
       </div>
     )}
     <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><strong>{pageTitle}</strong></div></header>
-      {(error || atlas.error) && <div className="atlas-message error" role="alert">{error || atlas.error}</div>}
+      <Toast tone="error" message={error} onDismiss={() => setError('')} />
+      {atlas.error && <div className="atlas-message error" role="alert">{atlas.error}</div>}
       {atlas.scope.projectId && atlas.catalog && !atlas.project && <div className="atlas-message error" role="alert">이 프로젝트는 현재 카탈로그에 없거나 접근 권한이 없습니다. 다른 범위를 선택하세요.</div>}
       {atlas.project && atlas.scope.blockId && !atlas.block && <div className="atlas-message error" role="alert">선택한 블록이 이 프로젝트 범위에 없습니다.</div>}
       {atlas.block && atlas.scope.versionId && !atlas.version && <div className="atlas-message error" role="alert">선택한 버전이 이 블록 범위에 없습니다.</div>}

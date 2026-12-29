@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import type { AtlasProject } from './atlasContext'
 import type { AccessRequest, MyAccess } from '@/features/access/accessApi'
 import { accessError, requestStatus, roleLabel } from '@/features/access/accessApi'
@@ -499,7 +500,7 @@ export function PermissionRequestDialog({
                     disabled={busy || !filteredEntries.length}
                     onClick={toggleAllFiltered}
                   >
-                    {allVisibleSelected ? '선택 해제' : '전체 선택'}
+                    <StableLabel reserve="선택 해제">{allVisibleSelected ? '선택 해제' : '전체 선택'}</StableLabel>
                   </button>
                 </div>
 

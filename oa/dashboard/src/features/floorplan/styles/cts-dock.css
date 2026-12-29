@@ -222,7 +222,6 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
-  font-weight: 700;
 }
 .fp-cts-toggle-grid {
   display: grid;
@@ -253,7 +252,6 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--ink);
-  font-weight: 700;
 }
 .fp-cts-macro-row {
   flex: none;
@@ -464,7 +462,6 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
-  font-weight: 700;
 }
 .fp-cts-fchip.is-danger:not(.is-active) { border-color: #fca5a5; color: #b91c1c; background: #fef2f2; }
 .fp-cts-sinks-search-row { display: inline-flex; align-items: center; gap: 6px; }

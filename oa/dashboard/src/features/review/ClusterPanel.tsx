@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import type { Page, Unit } from '@/lib/types'
+import { Toast } from '@/components/ui/toast'
 
 type Api = <T>(path: string, body?: Record<string, unknown>) => Promise<T>
 type Rule = { identity_fields: string[]; where: Record<string, unknown>; reason: string; evidence_ids: string[] }
@@ -88,8 +89,8 @@ export function ClusterPanel({ api, bundle, units, writable }: { api: Api; bundl
     <label>점검 항목 (현재 대장 페이지)<select aria-label="분류 점검 항목" value={unit} disabled={busy} onChange={e => {
       setUnit(e.target.value); setView(null); setJobId(''); setMembers(null); setJobsOffset(0); setOffset(0); setGroup(''); setRules(''); setInstruction(''); setError('')
     }}>{units.filter(u => u.applicable).map(u => <option key={u.review_unit_id} value={u.review_unit_id}>{u.item_id} · {u.review_unit_id}</option>)}</select></label>
-    {error && <div role="alert" className="error-banner">{error}</div>}
-    {notice && <p role="status" className="notice-banner">{notice} · 원문 요청은 해당 실행의 ‘추가 근거’ 탭에서 수신·열람하세요.</p>}
+    <Toast tone="error" message={error} onDismiss={() => setError('')} />
+    <Toast message={notice && `${notice} · 원문 요청은 해당 실행의 ‘추가 근거’ 탭에서 수신·열람하세요.`} onDismiss={() => setNotice('')} />
     <Button variant="outline" disabled={busy} onClick={() => { setError(''); setTick(n => n + 1) }}>분류 새로고침</Button>
     {view && <>
       <p>분류 개정 {view.head.revision} · {view.head.confirmed ? '사람 확정' : '미확정'} · 저장된 규칙 {view.saved_rules.length}개</p>

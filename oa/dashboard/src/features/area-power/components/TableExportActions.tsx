@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy, Download, FileSpreadsheet } from 'lucide-react'
+import { Toast } from '@/components/ui/toast'
 import { Button } from './workspace'
 import {
   copyTableToClipboard,
@@ -32,7 +33,7 @@ export function TableExportActions({
 
   useEffect(() => () => { clearTimeout(timerRef.current) }, [])
 
-  const flash = (kind: FeedbackKind, message: string, durationMs = 2200) => {
+  const flash = (kind: FeedbackKind, message: string, durationMs = 2600) => {
     setFeedback({ kind, message })
     clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => setFeedback(null), durationMs)
@@ -43,9 +44,9 @@ export function TableExportActions({
     if (!table.rows.length) return
     const ok = await copyTableToClipboard(table)
     if (ok) {
-      flash('copy', `복사됨 (${table.rows.length.toLocaleString()}행)`)
+      flash('copy', `표를 복사했습니다 (${table.rows.length.toLocaleString()}행)`)
     } else {
-      flash('error', '클립보드 복사 실패 · CSV/Excel 내려받기를 이용하세요.', 3600)
+      flash('error', '클립보드 복사 실패 · CSV/Excel 내려받기를 이용하세요.', 6000)
     }
   }
 
@@ -53,14 +54,14 @@ export function TableExportActions({
     const table = (buildExportTable || buildCopyTable)()
     if (!table.rows.length) return
     downloadTableCsv(table)
-    flash('csv', `CSV (${table.rows.length.toLocaleString()}행)`)
+    flash('csv', `CSV 파일을 내려받았습니다 (${table.rows.length.toLocaleString()}행)`)
   }
 
   const handleXlsx = () => {
     const table = (buildExportTable || buildCopyTable)()
     if (!table.rows.length) return
     downloadTableXlsx(table)
-    flash('xlsx', `Excel (${table.rows.length.toLocaleString()}행)`)
+    flash('xlsx', `Excel 파일을 내려받았습니다 (${table.rows.length.toLocaleString()}행)`)
   }
 
   const isDisabled = disabled || rowCount === 0
@@ -76,7 +77,7 @@ export function TableExportActions({
         title="현재 표시된 표를 클립보드에 복사합니다 (Excel · 메일 · Confluence 붙여넣기)"
       >
         {feedback?.kind === 'copy' ? <Check size={13} /> : <Copy size={13} />}
-        {feedback?.kind === 'copy' ? feedback.message : '복사'}
+        복사
       </Button>
       <Button
         type="button"
@@ -87,7 +88,7 @@ export function TableExportActions({
         title="현재 표시된 표를 CSV (.csv, UTF-8) 파일로 내려받습니다"
       >
         {feedback?.kind === 'csv' ? <Check size={13} /> : <Download size={13} />}
-        {feedback?.kind === 'csv' ? feedback.message : 'CSV'}
+        CSV
       </Button>
       <Button
         type="button"
@@ -98,11 +99,9 @@ export function TableExportActions({
         title="현재 표시된 표를 Excel (.xlsx) 파일로 내려받습니다"
       >
         {feedback?.kind === 'xlsx' ? <Check size={13} /> : <FileSpreadsheet size={13} />}
-        {feedback?.kind === 'xlsx' ? feedback.message : 'Excel'}
+        Excel
       </Button>
-      {feedback?.kind === 'error' && (
-        <span className="table-export-error" role="alert">{feedback.message}</span>
-      )}
+      <Toast tone={feedback?.kind === 'error' ? 'error' : 'status'} message={feedback?.message} onDismiss={() => setFeedback(null)} />
     </div>
   )
 }

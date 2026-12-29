@@ -366,7 +366,7 @@ export function DensityHudOverlay({
                       title="LVT_LLP · RVT_LLP · HVT_LLP 구분 보기 켜기/끄기"
                       onClick={() => setVtSplitLlp(!vtSplitLlp)}
                     >
-                      {vtSplitLlp ? 'LLP 구분 켜짐' : 'LLP 구분'}
+                      LLP 구분
                     </button>
                   </div>
                   {vtSplitLlp && (

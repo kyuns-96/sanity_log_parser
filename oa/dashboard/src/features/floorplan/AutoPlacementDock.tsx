@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -709,7 +710,7 @@ export function AutoPlacementDock({
                   <span>지식 코퍼스 재사용 스위치 활성화 (`is_corpus_enabled`)</span>
                 </label>
                 <Button size="sm" disabled={savingDecision} onClick={handleSaveDecision}>
-                  <Save size={13} />{savingDecision ? '저장 중…' : '제안안 확정 저장'}
+                  <Save size={13} /><StableLabel reserve="제안안 확정 저장">{savingDecision ? '저장 중…' : '제안안 확정 저장'}</StableLabel>
                 </Button>
               </div>
             )}

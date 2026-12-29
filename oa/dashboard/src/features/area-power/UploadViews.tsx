@@ -68,7 +68,7 @@ function UploadDeleteModal({ auth, upload, onClose, onDeleted }: { auth: Auth; u
   return <Modal title={`CSV 삭제 · ${label}`} onClose={onClose}>
     <p className="muted">Corner: <strong>{formatCornerLabel(upload)}</strong>{isPowerLayerUpload(upload) ? ' · Power 레이어' : ''}</p>
     {error && <p className="notice error" role="alert">{error}</p>}
-    {action.feedback}
+    {action.inlineFeedback}
     {loading || !preview ? <p className="muted" role="status">연관된 Power 레이어 및 비교 결과를 확인하고 있습니다…</p> : <>
       <div className="notice">
         <div>연관 Power 레이어: <strong>{preview.counts.dependent_power_layers}건</strong> · 동일 snapshot 형제: <strong>{preview.counts.snapshot_siblings}건</strong></div>
@@ -137,6 +137,6 @@ function MetadataBuilder({ access, records, filters, onClose }: { access: AreaAc
     <Field label="기존 Snapshot 선택 (선택)" hint="비워두면 Area가 동일할 때 최신 기준에 자동 연결하고, Area가 변경되면 새 snapshot을 생성합니다."><select value={scope.snapshot_id} onChange={event => { setScope({ ...scope, snapshot_id: event.target.value }); setOutput('') }}><option value="">자동 연결 / 새 snapshot 생성</option><RecordOptions records={records.filter(row => row.record_type === 'snapshot' && row.project_id === scope.project_id && row.version_id === scope.version_id && row.block_id === scope.block_id)} /></select></Field>
     <div className="form-grid"><Field label="ECO_NUM"><input required maxLength={100} placeholder="예: eco00 / eco01" value={ecoNum} onChange={event => setEcoNum(event.target.value)} /></Field><Field label="구현 / 분석 실행 이름"><input required value={execution} onChange={event => setExecution(event.target.value)} /></Field><Field label="설계 단계"><input required value={stage} onChange={event => setStage(event.target.value)} /></Field><Field label="Hierarchy 구분자" hint="파일의 실제 경로 구분자 문자열"><input required value={separator} onChange={event => setSeparator(event.target.value)} /></Field>{Object.entries(optional).map(([key, value]) => <Field key={key} label={`${key} (선택)`}><input value={value} onChange={event => setOptional({ ...optional, [key]: event.target.value })} /></Field>)}</div>
     <JsonEditor label="Constraint context JSON" value={context} onChange={setContext} hint="실제 조건만 입력하고 미확인 값은 추측하지 마세요." /><JsonEditor label="Analysis conditions JSON" value={conditions} onChange={setConditions} hint="mode, clocks, activity, 도구 버전 등 실제 분석 조건" /><JsonEditor label="명시적 허용 오차 JSON (선택)" value={tolerances} onChange={setTolerances} hint="pct_tolerance, power_tolerance_mw. 기본 {}는 원본 정밀도 기준 검증입니다." />
-    {action.feedback}{output && <div className="notice"><CopyButton value={output} label="JSON 복사" /></div>}<div className="form-actions"><Button type="button" variant="outline" onClick={onClose}>닫기</Button><Submit busy={action.busy}>JSON 생성</Submit></div>
+    {action.inlineFeedback}{output && <div className="notice"><CopyButton value={output} label="JSON 복사" /></div>}<div className="form-actions"><Button type="button" variant="outline" onClick={onClose}>닫기</Button><Submit busy={action.busy}>JSON 생성</Submit></div>
   </form></Modal>
 }

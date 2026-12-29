@@ -24,6 +24,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -302,7 +303,7 @@ export function CmuBoundWorkbench({
               onClick={() => void copyText('__all__', allCommandsText)}
             >
               {copiedId === '__all__' ? <Check size={11} /> : <Copy size={11} />}
-              {copiedId === '__all__' ? '복사됨' : '전체'}
+              <StableLabel reserve="복사됨">{copiedId === '__all__' ? '복사됨' : '전체'}</StableLabel>
             </button>
           )}
         </div>

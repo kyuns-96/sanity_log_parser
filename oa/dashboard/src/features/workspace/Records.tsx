@@ -9,6 +9,7 @@ import { PaginationBar } from '@/components/ui/pagination-bar'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatKoNumber as n } from '@/lib/utils'
+import { Toast } from '@/components/ui/toast'
 import type { LogMove, useLogDrag } from './useLogDrag'
 import { toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
 import type { GroupRecords, WorkspaceRecord } from './workspaceApi'
@@ -243,9 +244,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
       />
   return <div className={`ws-record-pages${expandedRaw ? ' ws-record-raw-expanded' : ''}${dock ? ` ws-record-docked${dock.open ? ' ws-record-dock-open' : ''}` : ''}`} aria-busy={loading} data-loading={loading}>
     <header>
-      <div><h3>{groupId ? '로그 목록' : '원본 로그'}<span className="ws-log-pane-count">{!loading && data ? n(data.total) : loading ? '…' : '—'}</span></h3>
-        {activeFilters.map(chip => <span key={chip.label} className="ws-record-facet-chip ws-record-filter-chip" title={chip.label}><span>{chip.label}</span><button type="button" aria-label={`${chip.label} 필터 해제`} onClick={() => { setLoading(true); setOffset(0); chip.clear() }}><X size={12} /></button></span>)}
-        {facet && <span className="ws-record-facet-chip" title={facet.label}><b>{FACET_CHIP[facet.kind]}</b><span>{facet.label}</span>{onClearFacet && <button type="button" aria-label="구성 증명서 선택 해제" onClick={onClearFacet}><X size={12} /></button>}</span>}</div>
+      <div><h3>{groupId ? '로그 목록' : '원본 로그'}<span className="ws-log-pane-count">{!loading && data ? n(data.total) : loading ? '…' : '—'}</span></h3></div>
       <div className="ws-record-filter-row">
         <label className="ws-record-search"><Search size={15} aria-hidden="true" /><span className="sr-only">로그 검색</span><Input aria-label={groupId ? '그룹 원문 검색' : '전체 원문 검색'} value={search} maxLength={100} placeholder="대상 · 모드 · 로그 검색" onChange={event => { setLoading(true); setSearch(event.target.value); setOffset(0) }} /></label>
         <Input className="ws-record-mini-filter" aria-label="룰 코드 필터" value={codeFilter} maxLength={100} placeholder="룰 코드" onChange={event => { setLoading(true); setCodeFilter(event.target.value); setOffset(0) }} />
@@ -262,6 +261,10 @@ export default function Records({ base, revision, groupId, eventId, selected, se
           <option value="NEW">신규 위반만</option>
           <option value="CARRIED_OVER">기존 유지</option>
         </select>}
+      </div>
+      <div className="ws-record-active-filters">
+        {activeFilters.map(chip => <span key={chip.label} className="ws-record-facet-chip ws-record-filter-chip" title={chip.label}><span>{chip.label}</span><button type="button" aria-label={`${chip.label} 필터 해제`} onClick={() => { setLoading(true); setOffset(0); chip.clear() }}><X size={12} /></button></span>)}
+        {facet && <span className="ws-record-facet-chip" title={facet.label}><b>{FACET_CHIP[facet.kind]}</b><span>{facet.label}</span>{onClearFacet && <button type="button" aria-label="구성 증명서 선택 해제" onClick={onClearFacet}><X size={12} /></button>}</span>}
       </div>
     </header>
       <div className="ws-record-table-caption">
@@ -325,7 +328,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
       <section hidden={!!dock && (!dock.open || dockTab !== 'source')} className="ws-record-original" aria-label="선택 로그 원문" data-loading={loading}>
         <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><div className="ws-record-original-btns">{onOpenSchematic && record && !loading && <Button variant="outline" size="sm" onClick={() => onOpenSchematic(extractRecordTarget(record.fields, record.id), extractRecordCode(record.fields))}><CircuitBoard size={13} />이 로그 회로도</Button>}{!dock && <Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '원문 축소' : '원문 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button>}<Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></div></header>
         {record ? <><code className="ws-record-original-id">{record.id}</code><pre tabIndex={loading ? -1 : 0} className="ws-record-numbered">{record.raw.split('\n').map((line, index, lines) => <span key={index} data-n={record.line_start + index}>{line}{index < lines.length - 1 ? '\n' : ''}</span>)}</pre>{record.raw_display_truncated && <p className="ws-record-truncation" role="note">화면 표시 한도를 초과했습니다. 생략된 부분은 원본 보고서에서 확인하세요. AI의 전체 입력 처리 범위와 별개입니다.</p>}<div className="ws-record-original-meta" aria-label="파싱된 필드와 도구 근거"><h4>파싱된 필드</h4><dl>{Object.entries(record.fields).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{fieldText(value)}</dd></div>)}</dl>{record.reasons?.map((reason, index) => <p key={index}>{reason}</p>)}</div></> : <p className="ws-muted">{loading ? '로그 목록과 함께 원문을 불러오고 있습니다.' : loadFailed ? '로그 조회를 다시 시도하세요.' : '목록에서 로그를 선택하면 해당 원문을 확인할 수 있습니다.'}</p>}
-        {copyNotice && <p role="status" className="ws-muted">{copyNotice}</p>}
+        <Toast message={copyNotice} onDismiss={() => setCopyNotice('')} />
       </section>
   </div>
 }

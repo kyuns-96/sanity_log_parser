@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Activity, FileCode2, GitBranch, Search } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -356,7 +357,7 @@ export function TimingEndpointsAndTrace({
               <div className="tm-sdc-head">
                 <span className="tm-section-title"><FileCode2 size={14} /> SDC 제약 교차 확인</span>
                 <Button variant="outline" size="sm" onClick={triggerSdcLookup} disabled={sdcState.loading}>
-                  {sdcState.loading ? '검색 중…' : '관련 SDC 스니펫 조회'}
+                  <StableLabel reserve="관련 SDC 스니펫 조회">{sdcState.loading ? '검색 중…' : '관련 SDC 스니펫 조회'}</StableLabel>
                 </Button>
               </div>
               {sdcState.error && <p className="tm-val-crit tm-xs">{sdcState.error}</p>}

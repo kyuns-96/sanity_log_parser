@@ -101,7 +101,7 @@
 .ws-sanity-summary b { color: var(--ink); font: 600 var(--text-caption) var(--font-mono); margin-left: 2px; }
 .ws-sanity-filter-pills { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft, var(--surface)); }
 .ws-sanity-filter-pills button { padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: var(--text-caption); font-weight: 500; cursor: pointer; white-space: nowrap; }
-.ws-sanity-filter-pills button[aria-pressed='true'] { background: var(--surface); color: var(--ink); font-weight: 650; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.ws-sanity-filter-pills button[aria-pressed='true'] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
 .ws-sanity-item-search { position: relative; display: flex; align-items: center; }
 .ws-sanity-item-search svg { position: absolute; left: 9px; color: var(--text-muted); pointer-events: none; }
 .ws-sanity-item-search input { height: 30px; width: 170px; padding-left: 28px; font-size: var(--text-caption); }
@@ -173,7 +173,7 @@
 .ws-view-mode-wrap { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
 .ws-view-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft, var(--surface)); }
 .ws-view-mode-toggle button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: var(--text-caption); font-weight: 500; cursor: pointer; }
-.ws-view-mode-toggle button[aria-pressed='true'] { background: var(--surface); color: var(--ink); font-weight: 650; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.ws-view-mode-toggle button[aria-pressed='true'] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
 .ws-shortcut-hint { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-muted); white-space: nowrap; }
 .ws-studio-workbench .ws-workbench-group-list > .ws-rule-tree-bucket { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 4px 0; border: 0; margin-bottom: 4px; }
 .ws-studio-workbench .ws-workbench-group-list > .ws-rule-tree-bucket:hover { background: transparent; }

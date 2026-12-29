@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Copy, Check } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -84,7 +85,7 @@ export function TimingSpecDialog({
         {err && <p className="tm-val-crit tm-xs">{err}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>취소</Button>
-          <Button onClick={submit} disabled={saving}>{saving ? '저장 중…' : 'Spec 저장'}</Button>
+          <Button onClick={submit} disabled={saving}><StableLabel reserve="Spec 저장">{saving ? '저장 중…' : 'Spec 저장'}</StableLabel></Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -225,7 +226,7 @@ export function TimingUploadDialog({
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>닫기</Button>
           <Button onClick={submitWeb} disabled={busy || !canWebUpload || (!qorCsv.trim() && !timingText.trim())}>
-            {busy ? '업로드 중…' : '웹 빠른 업로드'}
+            <StableLabel reserve="웹 빠른 업로드">{busy ? '업로드 중…' : '웹 빠른 업로드'}</StableLabel>
           </Button>
         </DialogFooter>
       </DialogContent>

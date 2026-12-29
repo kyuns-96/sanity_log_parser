@@ -1,0 +1,21 @@
+/* Nothing a click triggers may move the controls around it. */
+
+/* The page scrollbar keeps its place, so content does not jump sideways when the page grows or a dialog locks scrolling. */
+html { scrollbar-gutter: stable; }
+html.fp-fullscreen-open { scrollbar-gutter: auto; }
+/* The gutter already keeps the width when a dialog locks scrolling; drop the lock's own compensation. */
+html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !important; }
+
+.stable-label { display: inline-grid; justify-items: center; }
+.stable-label > span, .stable-label::after { grid-area: 1 / 1; white-space: nowrap; }
+.stable-label::after { content: attr(data-reserve); height: 0; overflow: hidden; visibility: hidden; }
+
+.app-toasts { position: fixed; z-index: 10000; bottom: 24px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; max-width: min(680px, calc(100vw - 48px)); }
+.app-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 11px 10px 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 32px rgb(15 23 42 / 20%), 0 2px 6px rgb(15 23 42 / 10%); font-size: var(--text-body); line-height: 1.5; }
+.app-toast > svg { flex: none; margin-top: 3px; color: var(--success); }
+.app-toast.is-error { border-color: var(--danger-line); }
+.app-toast.is-error > svg { color: var(--danger); }
+.app-toast p { margin: 0; min-width: 0; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line; }
+.app-toast button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.app-toast button:hover { background: var(--surface-soft); color: var(--ink); }
+:root[data-theme='dark'] .app-toast { box-shadow: 0 14px 36px rgb(0 0 0 / 56%); }

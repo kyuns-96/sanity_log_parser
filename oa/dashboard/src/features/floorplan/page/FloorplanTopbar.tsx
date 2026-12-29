@@ -443,8 +443,9 @@ export function FloorplanTopbar({
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
             )}
-            {detail && !showTopPlannerWorkspace && (
-              <Button size="sm" onClick={openPublishDialog} title="Confluence 게시 · HTML 내보내기">
+            {/* Stays in place (disabled) in TOP planning, so the mode toggle beside it does not slide when pressed. */}
+            {(detail || showTopPlannerWorkspace) && (
+              <Button size="sm" disabled={!detail || showTopPlannerWorkspace} onClick={openPublishDialog} title={showTopPlannerWorkspace ? '도면 · CTS · 체크리스트 화면에서 게시할 수 있습니다' : 'Confluence 게시 · HTML 내보내기'}>
                 <Share2 size={14} />Confluence 게시
               </Button>
             )}

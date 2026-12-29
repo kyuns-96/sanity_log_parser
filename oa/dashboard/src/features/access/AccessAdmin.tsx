@@ -13,6 +13,7 @@ import { BlockCreateFields, ProjectCreateFields, formatCatalogAreaNotice } from 
 import BlockDeleteDialog from '@/features/atlas/BlockDeleteDialog'
 import ProjectManageDialog from '@/features/atlas/ProjectManageDialog'
 import { isExplicitTopBlock, isProjectTopBlock } from '@/features/atlas/topBlock'
+import { Toast } from '@/components/ui/toast'
 import type { AccessScreenProps } from './AccessWelcome'
 import { accessError, requestStatus, roleLabel, scopeName } from './accessApi'
 import type { AccessBlock, AccessCatalog, AccessGrant, AccessProject, AccessRequest, AdminAccess } from './accessApi'
@@ -106,7 +107,7 @@ export default function AccessAdmin(props: AccessScreenProps) {
     </nav>
     <div id={`${viewId}-ai`} hidden={tab !== 'ai'}>{tab === 'ai' && <AIConnectionsAdmin api={api} />}</div>
     <div id={`${viewId}-tracking`} hidden={tab !== 'tracking'}>{tab === 'tracking' && <AreaTrackingAdmin />}</div>
-    {error && !decision && <p className="am-error" role="alert">{error}</p>}{notice && <p className="am-notice" role="status">{notice}</p>}
+    <Toast tone="error" message={decision ? '' : error} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     <div id={`${viewId}-access`} hidden={tab !== 'access'}>
     <p className="am-admin-note"><ShieldCheck size={17} />관리자는 등록과 권한을 관리합니다. 검토·수정이 필요하면 본인의 프로젝트 멤버 권한도 승인해 주세요.</p>
     <div className="am-section-heading"><h2>승인 대기 <span>{pending.length}건</span></h2><Button variant="outline" size="sm" disabled={busy || loading} onClick={() => void command(refresh)}><RefreshCw size={15} />관리 상태 새로고침</Button></div>

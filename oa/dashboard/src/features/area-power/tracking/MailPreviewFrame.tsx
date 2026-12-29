@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Code2, Copy, FileText, Mail } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { Button } from '../components/workspace'
 
@@ -51,11 +52,11 @@ export function MailPreviewFrame({
         )}
         <div className="mail-preview-actions">
           <Button variant="outline" size="xs" onClick={() => copyContent('text')}>
-            <Copy size={12} />{copiedMode === 'text' ? '복사됨' : '텍스트 복사'}
+            <Copy size={12} /><StableLabel reserve="텍스트 복사">{copiedMode === 'text' ? '복사됨' : '텍스트 복사'}</StableLabel>
           </Button>
           {hasHtml && (
             <Button variant="outline" size="xs" onClick={() => copyContent('html')}>
-              <Code2 size={12} />{copiedMode === 'html' ? 'HTML 복사됨' : 'HTML 복사'}
+              <Code2 size={12} /><StableLabel reserve="HTML 복사됨">{copiedMode === 'html' ? 'HTML 복사됨' : 'HTML 복사'}</StableLabel>
             </Button>
           )}
         </div>

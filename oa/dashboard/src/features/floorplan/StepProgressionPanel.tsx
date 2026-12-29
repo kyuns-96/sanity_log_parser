@@ -1,4 +1,5 @@
 import { ArrowLeftRight, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { getStageSpec, type DesignStep } from './designSteps'
 import type { SiblingStepSummary } from './floorplanApi'
@@ -97,7 +98,7 @@ export function StepProgressionPanel({
                       title={`${spec.titleKo} 단계로 이동`}
                     >
                       <span>{spec.label}</span>
-                      {isActive && <em className="fp-prog-cur">현재</em>}
+                      <em className="fp-prog-cur" style={isActive ? undefined : { visibility: 'hidden' }} aria-hidden={!isActive}>현재</em>
                     </button>
                   </td>
                   <td><Badge variant={verdictVariant}>{row.overall_verdict}</Badge></td>
@@ -147,7 +148,7 @@ export function StepProgressionPanel({
                         title={isCompare ? '비교 해제' : `${spec?.label || row.step} 단계와 현재 단계 비교`}
                       >
                         <ArrowLeftRight size={12} aria-hidden="true" />
-                        <span>{isCompare ? '비교 중' : '비교'}</span>
+                        <StableLabel reserve="비교 중">{isCompare ? '비교 중' : '비교'}</StableLabel>
                       </button>
                     ) : (
                       <span className="fp-prog-muted">기준</span>

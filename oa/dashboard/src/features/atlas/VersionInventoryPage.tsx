@@ -14,6 +14,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { formatProjectOptionLabel, useAtlasScopedProject } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
@@ -28,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { extractErrorMessage } from '@/lib/apiErrors'
 import { downloadBlob } from '@/lib/download'
 import { formatKoDateTime } from '@/lib/utils'
+import { Toast } from '@/components/ui/toast'
 
 type InventoryUpload = {
   id: string
@@ -288,8 +290,9 @@ export default function VersionInventoryPage() {
         </div>
       </section>
 
-      {error && <p className="atlas-message error" role="alert">{error}</p>}
-      {notice && <p className="atlas-message" role="status">{notice}</p>}
+      {error && !data && <p className="atlas-message error" role="alert">{error}</p>}
+      <Toast tone="error" message={data ? error : ''} onDismiss={() => setError('')} />
+      <Toast message={notice} onDismiss={() => setNotice('')} />
 
       <section className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2" aria-label="필터">
         <select
@@ -769,7 +772,7 @@ function CsvDeleteDialog({ upload, api, onClose, onDeleted }: {
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>취소</Button>
           <Button variant="destructive" disabled={busy || !canSubmit} onClick={() => void confirmDelete()}>
-            {busy ? '삭제 중…' : preview && !preview.is_standalone_unused ? '연관 데이터 포함 삭제' : 'CSV 삭제'}
+            <StableLabel reserve="연관 데이터 포함 삭제">{busy ? '삭제 중…' : preview && !preview.is_standalone_unused ? '연관 데이터 포함 삭제' : 'CSV 삭제'}</StableLabel>
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -824,7 +827,7 @@ function QuickPorDialog({ projectId, item, api, onClose, onAssigned }: {
           </label>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>취소</Button>
-            <Button type="submit" disabled={busy || !reason.trim()}>{busy ? '저장 중…' : 'PoR 지정 확정'}</Button>
+            <Button type="submit" disabled={busy || !reason.trim()}><StableLabel reserve="PoR 지정 확정">{busy ? '저장 중…' : 'PoR 지정 확정'}</StableLabel></Button>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DashboardRequestError } from '@/features/auth/useDashboardAuth'
 import type { AccessApi } from '@/features/access/accessApi'
+import { Toast } from '@/components/ui/toast'
 import AIProcessingLimits from './AIProcessingLimits'
 import VwpAIConnectionForm from './VwpAIConnectionForm'
 import AITaskDefaults from './AITaskDefaults'
@@ -130,7 +131,7 @@ export default function AIConnectionsAdmin({ api }: { api: AccessApi }) {
 
   return <section className="am-panel ai-connections-admin" aria-label="AI 연결·모델 관리">
     <div className="am-panel-heading"><div><h2><Settings2 size={17} />{editing ? editorTitle : '등록된 AI 연결'}</h2><p>{editing ? '연결과 기본 모델을 설정하세요. 처리 한도는 고급 설정에서 조정할 수 있습니다.' : 'OA와 VWP의 연결별 모델과 사용 상태를 관리합니다.'}</p></div><div className="am-row-actions"><Button variant="outline" disabled={busy || loading || refreshing} onClick={() => { setError(''); void refresh() }}><RefreshCw size={14} />{refreshing ? '새로고침 중…' : '새로고침'}</Button>{editing ? <Button variant="outline" disabled={busy} onClick={closeEditor}>목록으로</Button> : <><Button variant="outline" disabled={!ready || busy || loading || !loaded} onClick={() => edit()}><Plus size={15} />OA AI 연결 추가</Button><Button disabled={!ready || !vwpReady || busy || loading || !loaded} onClick={addVwp}><Plus size={15} />VWP AI 연결 추가</Button></>}</div></div>
-    {error && <p role="alert" className="am-error">{error}</p>}{notice && <p role="status" className="am-notice">{notice}</p>}
+    <Toast tone="error" message={error} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     {loadError && <p role="alert" className="am-error">{loadError}{loaded && ' 목록은 마지막으로 조회한 내용입니다.'}</p>}
     {!loading && loaded && !ready && <p className="ai-availability-note">OA와 VWP의 개인 인증값을 저장하려면 운영 담당자가 암호화 저장 설정을 준비해야 합니다.</p>}
     {!loading && loaded && !vwpReady && !editing && <p className="ai-availability-note">VWP 실행 프로필이 준비되지 않았습니다. 운영 담당자에게 확인해 주세요.</p>}

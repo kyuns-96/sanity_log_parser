@@ -15,7 +15,7 @@
 .ws-studio-workbench .ws-workbench-toolbar { min-height: 43px; padding-bottom: 9px; gap: 14px; }
 .ws-studio-workbench .ws-pipeline-steps { gap: 12px; padding: 0; }
 .ws-studio-workbench .ws-pipeline-steps > button { min-height: 32px; padding: 5px 9px; gap: 7px; font-size: var(--text-body); border-radius: 6px; }
-.ws-studio-workbench .ws-pipeline-steps > button[aria-current='step'] { color: var(--ink); background: transparent; font-weight: 600; }
+.ws-studio-workbench .ws-pipeline-steps > button[aria-current='step'] { color: var(--ink); background: transparent; }
 .ws-studio-workbench .ws-pipeline-steps b { width: 20px; height: 20px; font-size: var(--text-data); border: 0; background: var(--surface-recessed); }
 .ws-studio-workbench .ws-pipeline-steps > button[aria-current='step'] b { color: var(--primary-foreground); background: var(--primary); }
 .ws-studio-workbench .ws-pipeline-steps small { font-size: var(--text-data); color: var(--text-muted); margin-left: 3px; }
@@ -190,7 +190,7 @@
 .ws-studio-workbench .ws-judgment-options .ws-studio-decision-choice { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 5px; min-height: 36px; border: 1px solid var(--line); border-radius: 7px; color: var(--text-secondary); font-size: var(--text-data); cursor: pointer; }
 .ws-studio-decision-choice [data-slot='radio-group-item'] { width: 14px; height: 14px; min-height: 14px; border: 1px solid var(--accent-line); background: var(--surface); }
 .ws-studio-decision-choice [data-slot='radio-group-item'] [data-slot='radio-group-indicator'] svg { width: 8px; height: 8px; }
-.ws-studio-workbench .ws-judgment-options .ws-studio-decision-choice[data-state='checked'] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); font-weight: 600; }
+.ws-studio-workbench .ws-judgment-options .ws-studio-decision-choice[data-state='checked'] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
 .ws-studio-workbench .ws-judgment-options .ws-studio-decision-choice[data-state='checked'][data-verdict='pass'] { background: var(--success-soft); border-color: var(--success-line); color: var(--success); }
 .ws-studio-workbench .ws-judgment-options .ws-studio-decision-choice[data-state='checked'][data-verdict='fail'] { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger); }
 .ws-studio-workbench .ws-judgment-options .ws-studio-decision-choice[data-state='checked'][data-verdict='defer'] { background: var(--warning-soft); border-color: var(--warning-line); color: var(--warning); }
@@ -509,7 +509,7 @@
 .ws-pattern-fields code.is-fixed { color: var(--text-secondary); background: var(--surface); }
 .ws-pattern-kinds { display: inline-flex; gap: 2px; margin-left: auto; }
 .ws-pattern-kinds button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text-secondary); font-size: var(--text-caption); cursor: pointer; }
-.ws-pattern-kinds button[aria-selected='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ws-pattern-kinds button[aria-selected='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .ws-pattern-kinds small { font: var(--text-micro) var(--font-mono); color: var(--text-muted); }
 .ws-pattern-rows { max-height: 214px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .ws-pattern-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px minmax(90px, 160px) 42px 70px; align-items: center; gap: 10px; min-height: 30px; padding: 0 14px; border-bottom: 1px solid var(--line-soft); cursor: pointer; font-size: var(--text-data); }
@@ -627,7 +627,7 @@
 .ws-oneclick-actions kbd { margin-left: 6px; padding: 0 5px; border: 1px solid rgb(255 255 255 / .45); border-radius: 4px; font: 600 10.5px var(--font-mono); line-height: 16px; opacity: .9; }
 @media (min-width: 1101px) {
   .ws-studio-workbench .ws-step-hint { margin: 0 0 6px; padding: 3px 10px; font-size: 12px; line-height: 18px; }
-  .ws-panel.ws-studio-workbench[data-step='2'] .ws-workbench-topline { display: flex !important; }
+  .ws-panel.ws-studio-workbench[data-step='2'] .ws-workbench-topline { display: flex !important; gap: 6px 14px; }
   .ws-studio-workbench .ws-bulk-review-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 6px; padding: 0; border: 0; background: none; }
   .ws-studio-workbench .ws-bulk-review-bar button { height: 26px; min-height: 26px; padding: 0 8px; font-size: 12px; }
   .ws-studio-workbench .ws-decision-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--accent-line); border-radius: 6px; background: var(--accent-soft); }
@@ -644,7 +644,7 @@
 .ws-studio-workbench .ws-record-table th.ws-record-table-field { font-family: var(--font-mono); text-transform: none; }
 .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 24%; }
 .ws-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-cell-filter { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); display: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: pointer; }
+.ws-cell-filter { position: absolute; inset-block: 0; right: 3px; margin-block: auto; display: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: pointer; }
 .ws-paged-record:hover .ws-cell-filter, .ws-paged-record:focus-within .ws-cell-filter, .ws-paged-record.ws-record-active .ws-cell-filter { display: grid; }
 .ws-cell-filter:hover { color: var(--accent); border-color: var(--accent); }
 .ws-record-filter-chip > span { font-family: var(--font-mono); }
@@ -732,7 +732,7 @@
   .ws-gca-layout .ws-tree-columns { display: flex; align-items: center; height: 20px; padding: 0 6px 0 22px; border-bottom: 1px solid var(--line); background: #f3f5f7; color: var(--text-muted); font-size: 10.5px; }
   .ws-gca-layout .ws-tree-columns > span:first-child { flex: 1; }
   .ws-gca-layout .ws-tree-columns > button { width: 60px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: right; cursor: pointer; }
-  .ws-gca-layout .ws-tree-columns > button[aria-pressed='true'] { color: var(--ink); font-weight: 600; }
+  .ws-gca-layout .ws-tree-columns > button[aria-pressed='true'] { color: var(--ink); }
   .ws-gca-layout .ws-tree-columns > span:last-child { width: 34px; text-align: center; }
   .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section, .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket { display: block; padding: 0; margin: 0; border: 0; border-radius: 0; }
   .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section:hover, .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket:hover { background: transparent; }
@@ -809,3 +809,58 @@
   .ws-gca-layout .ws-decide-more .ws-studio-form-heading, .ws-gca-layout .ws-decide-more .ws-studio-memory-note { display: none; }
 
 }
+
+/* Clicking inside the workbench must not move the log list: panels and the selection bar float over it. */
+.ws-stage-primary { display: flex; }
+@media (min-width: 1101px) {
+  .ws-stage-primary { min-width: 172px; }
+  .ws-stage-primary > [data-slot='button'] { flex: 1; }
+  .ws-bulk-menu[inert] { opacity: .45; }
+
+  .ws-gca-layout > .ws-workbench-detail > .ws-workbench-edit { grid-area: logs; align-self: end; justify-self: center; z-index: 6; flex-wrap: nowrap; gap: 16px; margin-bottom: 14px; padding: 6px 8px 6px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 28px rgb(15 23 42 / 18%); white-space: nowrap; }
+  .ws-gca-layout > .ws-workbench-detail > .ws-workbench-edit > div { flex-wrap: nowrap; }
+  /* Room to scroll the last rows clear of the floating bar. */
+  .ws-gca-layout > .ws-workbench-detail > .ws-workbench-edit ~ .ws-record-pages .ws-paged-record-list { padding-bottom: 64px; }
+
+  .ws-gca-layout > .ws-workbench-detail > .ws-decide-slot { position: relative; z-index: 7; }
+  .ws-gca-layout .ws-decide-panel { position: absolute; top: 100%; right: 0; width: min(760px, 62%); max-height: 56vh; overflow: auto; overscroll-behavior: contain; padding: 10px 14px 14px; border: 1px solid var(--gca-line); border-top: 0; border-radius: 0 0 0 10px; background: var(--surface); box-shadow: 0 16px 36px rgb(15 23 42 / 18%); }
+
+  .ws-gca-layout .ws-merge-selection { flex: none; margin: 0; padding: 8px 10px; border-width: 1px 0 0; border-radius: 0; font-size: 12px; }
+
+  /* The caption's text and buttons come and go; the filters before it hold still. */
+  .ws-studio-workbench .ws-gca-layout .ws-record-pages > header { flex-wrap: nowrap; justify-content: flex-start; gap: 12px; }
+  .ws-gca-layout .ws-record-pages > header > div:first-child, .ws-gca-layout .ws-record-pages > header > .ws-record-filter-row { flex: none; }
+  .ws-gca-layout .ws-log-pane-count { display: inline-block; min-width: 4.5ch; }
+  .ws-gca-layout .ws-record-active-filters { display: flex; flex: 1 1 0; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+  .ws-studio-workbench .ws-gca-layout .ws-record-active-filters > .ws-record-facet-chip { flex: 0 1 auto; min-width: 40px; max-width: 200px; margin: 0; }
+  .ws-gca-layout .ws-log-dock-tabs > button[data-dock-tab='source'] > small { min-width: 5ch; text-align: center; }
+
+  .ws-studio-workbench .ws-gca-layout .ws-record-caption-actions > [data-slot='button'] { height: 28px; min-height: 28px; }
+
+  .ws-studio-workbench .ws-workbench-topline .ws-workbench-heading-line { flex-wrap: nowrap; }
+  .ws-studio-workbench .ws-workbench-topline .ws-source-download { justify-content: center; width: 28px; gap: 0; font-size: 0; }
+  /* What does not fit after the version drops out whole instead of being cut mid-word. */
+  .ws-studio-workbench .ws-workbench-topline .ws-workbench-context-line { flex-wrap: wrap; height: 21px; overflow: hidden; }
+  .ws-studio-workbench .ws-workbench-topline .ws-workbench-context-line > .ws-caption { flex: none; max-width: 100%; line-height: 21px; }
+  .ws-studio-workbench .ws-workbench-heading-line .ws-workbench-item-badge { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .ws-studio-workbench .ws-current-progress { min-width: 186px; }
+  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench { position: relative; }
+  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-step-hint[id] { position: absolute; right: 0; bottom: 0; border-top: 1px solid var(--gca-line); }
+
+  /* Merge checkboxes sit in the row's indent, so names stay where they were. */
+  .ws-gca-layout .ws-rule-tree-bucket > div > [data-slot='checkbox'] { flex: none; width: 14px; height: 14px; margin: 0 6px 0 -20px; }
+  .ws-studio-workbench .ws-gca-layout .ws-rule-tree-bucket > div > button:not([data-slot='checkbox']) { flex: 1 1 0; }
+  .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > [data-slot='checkbox']:not([data-state='checked']) { background: var(--surface) !important; }
+
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) { height: 100%; min-height: 300px; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) .sch-subtitle { display: none; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) > .sch-header { padding: 4px 10px; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) > .sch-toolbar { padding: 4px 10px; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) > :is(.sch-header, .sch-toolbar) :is([data-slot='button'], select, input:not([type='checkbox'])) { height: 28px; min-height: 28px; padding-block: 0; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) > .sch-body { flex: 1 1 0; min-height: 0; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) .sch-canvas-wrap { flex: 1 1 0; min-height: 0; }
+  .ws-gca-layout .ws-log-dock-panel > .sch-drawer:not(.sch-drawer-expanded) :is(.sch-canvas-col, .sch-ai-col) { min-height: 0; max-height: none; }
+}
+:root[data-theme='dark'] .ws-gca-layout :is(.ws-workbench-edit, .ws-decide-panel) { box-shadow: 0 12px 32px rgb(0 0 0 / 50%); }
+/* '전체 항목 보고서 보기' joins this header once an item is picked; keep its height from the start. */
+.ws-sanity-status > .ws-sanity-status-head { min-height: 57px; }

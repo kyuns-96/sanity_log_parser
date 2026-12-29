@@ -1,5 +1,6 @@
 import { useDeferredValue, useMemo, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronRight, Crosshair, Gauge, LoaderCircle, Search, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import type { CellTreeNode } from '../cellPack'
 import type { EffectiveMacroBox } from '../floorplanApi'
 import { InstanceUtilPanel } from '../InstanceUtilPanel'
@@ -352,8 +353,6 @@ export function InspectorLayoutHierarchySection({
           {!isTop ? (
             <>
               Instance · Module 선택 및 색칠
-              {selectedModules.length > 0 && <span className="fp-mod-count is-sel">{selectedModules.length}개 선택</span>}
-              {moduleLayers.length > 0 && <span className="fp-mod-count">{moduleLayers.length}개 색칠</span>}
             </>
           ) : (
             <>
@@ -366,10 +365,10 @@ export function InspectorLayoutHierarchySection({
           {!isTop ? (
             <>
               {topLevelModulePaths.length > 0 && onModuleLayersChange && onSelectedModulesChange ? (
-                !topLevelModulePaths.every(p => moduleLayerByPath.has(p)) && (
                   <button
                     type="button"
                     className="fp-link-btn"
+                    disabled={topLevelModulePaths.every(p => moduleLayerByPath.has(p))}
                     onClick={() => {
                       const res = selectModulesDistinctAutoColor(moduleLayers, topLevelModulePaths)
                       onModuleLayersChange(res.nextLayers)
@@ -379,24 +378,23 @@ export function InspectorLayoutHierarchySection({
                   >
                     최상위 전체 색칠
                   </button>
-                )
               ) : cellPackStore && onToggleAllInstances ? (
                 <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제">
                   전체 색칠
                 </button>
               ) : null}
-              {moduleLayers.length > 0 && (
-                <button
-                  type="button"
-                  className="fp-link-btn"
-                  onClick={() => {
-                    onClearModuleLayers()
-                    onInspectInstanceUtil?.(null)
-                  }}
-                >
-                  모두 해제
-                </button>
-              )}
+              <button
+                type="button"
+                className="fp-link-btn"
+                disabled={!moduleLayers.length}
+                title={moduleLayers.length ? `색칠한 모듈 ${moduleLayers.length}개를 모두 해제합니다` : undefined}
+                onClick={() => {
+                  onClearModuleLayers()
+                  onInspectInstanceUtil?.(null)
+                }}
+              >
+                모두 해제
+              </button>
             </>
           ) : (
             <>
@@ -416,7 +414,7 @@ export function InspectorLayoutHierarchySection({
                   aria-pressed={pmkState.enabled}
                   onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
                 >
-                  {pmkState.enabled ? '표시 중' : '표시'}
+                  <StableLabel reserve="표시 중">{pmkState.enabled ? '표시 중' : '표시'}</StableLabel>
                 </button>
               )}
             </>
@@ -486,18 +484,6 @@ export function InspectorLayoutHierarchySection({
             value={treeQuery}
             onChange={e => onTreeQueryChange(e.target.value)}
           />
-
-          {selectedModules.length > 0 && onModuleLayersChange && (
-            <SelectedModulesPaintBar
-              selectedModules={selectedModules}
-              moduleLayers={moduleLayers}
-              anyPainted={selectedModPaintStats.anyPainted}
-              uniformColor={selectedModPaintStats.uniformColor}
-              allowExtendedControls
-              onModuleLayersChange={onModuleLayersChange}
-              onSelectedModulesChange={onSelectedModulesChange}
-            />
-          )}
 
           <div className="fp-compact-list fp-tree-list">
             {(() => {
@@ -988,6 +974,17 @@ export function InspectorLayoutHierarchySection({
                 : <small className="text-muted">일치하는 계층이 없습니다.</small>
             })()}
           </div>
+          {selectedModules.length > 0 && onModuleLayersChange && (
+            <SelectedModulesPaintBar
+              selectedModules={selectedModules}
+              moduleLayers={moduleLayers}
+              anyPainted={selectedModPaintStats.anyPainted}
+              uniformColor={selectedModPaintStats.uniformColor}
+              allowExtendedControls
+              onModuleLayersChange={onModuleLayersChange}
+              onSelectedModulesChange={onSelectedModulesChange}
+            />
+          )}
         </>
       ) : cellPackLoading ? (
         <div className="fp-inline-loading" role="status">
@@ -996,17 +993,6 @@ export function InspectorLayoutHierarchySection({
         </div>
       ) : (
         <>
-          {selectedModules.length > 0 && onModuleLayersChange && (
-            <SelectedModulesPaintBar
-              selectedModules={selectedModules}
-              moduleLayers={moduleLayers}
-              anyPainted={selectedModPaintStats.anyPainted}
-              uniformColor={selectedModPaintStats.uniformColor}
-              allowExtendedControls={false}
-              onModuleLayersChange={onModuleLayersChange}
-              onSelectedModulesChange={onSelectedModulesChange}
-            />
-          )}
           <div className="fp-compact-list">
             {(scene?.module_regions || []).slice(0, treeSearchLimit).map(mr => {
               const layer = moduleLayerByPath.get(mr.hier_path)
@@ -1071,6 +1057,17 @@ export function InspectorLayoutHierarchySection({
             )}
             {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
           </div>
+          {selectedModules.length > 0 && onModuleLayersChange && (
+            <SelectedModulesPaintBar
+              selectedModules={selectedModules}
+              moduleLayers={moduleLayers}
+              anyPainted={selectedModPaintStats.anyPainted}
+              uniformColor={selectedModPaintStats.uniformColor}
+              allowExtendedControls={false}
+              onModuleLayersChange={onModuleLayersChange}
+              onSelectedModulesChange={onSelectedModulesChange}
+            />
+          )}
         </>
       ))}
 
@@ -1116,7 +1113,7 @@ export function InspectorLayoutHierarchySection({
                   aria-pressed={pmkState.enabled}
                   onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
                 >
-                  {pmkState.enabled ? '표시 중' : '표시'}
+                  <StableLabel reserve="표시 중">{pmkState.enabled ? '표시 중' : '표시'}</StableLabel>
                 </button>
               </div>
             </div>
