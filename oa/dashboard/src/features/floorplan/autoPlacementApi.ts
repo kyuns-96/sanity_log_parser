@@ -199,10 +199,6 @@ export function fetchAutoPlacementJob(authRequest: AuthReq, jobId: string) {
   return floorplanRequest<AutoPlacementJobRecord>(authRequest, `/auto-placement/jobs/${jobId}`)
 }
 
-export function cancelAutoPlacementJob(authRequest: AuthReq, jobId: string) {
-  return floorplanRequest<{ job_id: string; status: string }>(authRequest, `/auto-placement/jobs/${jobId}/cancel`, {})
-}
-
 export function saveAutoPlacementDecision(
   authRequest: AuthReq,
   fpVersionId: string,

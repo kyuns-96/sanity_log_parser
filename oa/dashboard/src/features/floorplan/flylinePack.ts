@@ -1,5 +1,5 @@
 /**
- * Client loader and macro-orient-aware coordinate helpers for `DAFPCON1` Data Flylines.
+ * Client loader and macro-orient-aware coordinate helpers for `DAFPNETL` v2 Data Flylines.
  */
 import {
   orientedSize,

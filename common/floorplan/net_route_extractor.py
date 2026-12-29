@@ -2,10 +2,11 @@
 
 Runs strictly locally on VWP:
 - Reads DEF header (`UNITS`, `TRACKS`, `VIAS`, `NONDEFAULTRULES`) once.
-- Streams DEF `NETS` once (supports both uncompressed `.def` and `.def.gz`, skips `SPECIALNETS`):
+- Streams DEF `NETS` once via native Rust `RsNetRouteStore` (supports both uncompressed `.def`
+  and `.def.gz`, skips `SPECIALNETS`):
   - Produces canonical CDC-chunked `DAFPNET1` v1 data routes (collinear-merged, net-level NDR,
     implicit adjacent-layer default corner vias + lossless via exceptions, rare taper exceptions).
-  - Simultaneously accumulates `DAFPRTG1` v1 512x512 routing utilization grids in the SAME pass
+  - Simultaneously accumulates `DAFPRTG1` v1 routing utilization grids in the SAME pass
     so large DEFs (~1.7 GB) are never scanned twice.
 """
 from __future__ import annotations
@@ -15,7 +16,6 @@ from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 import logging
-import multiprocessing as mp
 import os
 from pathlib import Path
 import re
@@ -23,8 +23,7 @@ import sys
 import time
 from typing import Any, Callable, Literal, Sequence
 
-from ._rust_accel import get_rust_accel
-from .def_mbist_extractor import _split_semicolon_ranges
+from ._rust_accel import require_rust_accel
 from .lef_parser import _iter_raw_chunks
 from .models import FloorplanScene
 from .net_route_pack import (
@@ -41,25 +40,14 @@ from .net_route_pack import (
     NetRouteNdrRule,
     NetRouteOverlayRef,
     _build_width_lookup_tables,
-    _can_use_fork_pool,
     _compress_payload,
     _fold_calibration_frequencies,
-    build_net_route_pack_from_shards,
-    calibrate_default_via_map_from_shards,
     finalize_net_route_pack,
     pack_net_route_frame,
-)
-from .net_route_worker import (
-    _METAL_LAYER_NAME_RE,
-    _VIA_PAIR_HINT_RE,
-    _VIA_SINGLE_LAYER_HINT_RE,
-    build_metal_name_by_num,
-    parse_def_nets_into_shards,
 )
 from .routing_extractor import (
     ROUTING_CHUNK_BYTES,
     _END_NETS_B_RE,
-    _NETS_START_B_RE,
     _TRACKS_B_RE,
     _UNITS_B_RE,
     _append_def_header_piece_until_nets,
@@ -70,15 +58,16 @@ from .routing_extractor import (
 )
 from .routing_pack import (
     BuiltRoutingPack,
-    DEFAULT_ROUTING_GRID_SIZE,
-    MAX_ROUTING_GRID_SIZE,
-    MIN_ROUTING_GRID_SIZE,
     compute_adaptive_routing_dims,
 )
 from .via_resolver import ViaLayerResolver, normalize_via_resolution
 
 logger = logging.getLogger(__name__)
 ViaResolutionSource = Literal["resolver", "def_vias", "context", "hint", "cur_layer"]
+
+_METAL_LAYER_NAME_RE = re.compile(r"^(?:M|MET|METAL|ML)\s*(\d+)$", re.IGNORECASE)
+_VIA_PAIR_HINT_RE = re.compile(r"(?:VIA|V|M)(\d+)[_-]?(?:M)?(\d+)", re.IGNORECASE)
+_VIA_SINGLE_LAYER_HINT_RE = re.compile(r"^(?:VIA|V)(\d+)(?:[^0-9]|$)", re.IGNORECASE)
 
 _NDR_SECTION_RE = re.compile(rb"(?ims)^[ \t]*NONDEFAULTRULES\b[^;]*;(.*?)^[ \t]*END[ \t]+NONDEFAULTRULES\b")
 _VIAS_SECTION_RE = re.compile(rb"(?ims)^[ \t]*VIAS\b[^;]*;(.*?)^[ \t]*END[ \t]+VIAS\b")
@@ -94,7 +83,16 @@ _VIA_RECT_LAYER_RE = re.compile(
     rb"\+\s*(?:RECT|POLYGON)\s+([A-Za-z0-9_./\\-]+)\b",
     re.IGNORECASE,
 )
-_GZ_NETS_BLOCK_BYTES = 4 * 1024 * 1024
+
+
+def build_metal_name_by_num(layer_names: Any) -> dict[int, str]:
+    """Map metal numbers to canonical layer names (first in natural stack order wins)."""
+    out: dict[int, str] = {}
+    for nm in sorted(set(layer_names), key=_natural_metal_sort_key):
+        mm = _METAL_LAYER_NAME_RE.match(nm)
+        if mm:
+            out.setdefault(int(mm.group(1)), nm)
+    return out
 
 
 def _unescape_def_name(raw: bytes) -> str:
@@ -410,7 +408,7 @@ def _resolve_via_entries(
     if cur_layer_idx + 1 < metal_count:
         return ((cur_layer_idx, cur_layer_idx + 1, None, None),), "cur_layer"
     if cur_layer_idx > 0:
-        return ((cur_layer_idx - 1, cur_layer_idx, None, None),), "cur_layer"
+        return ((cur_layer_idx - 1, cur_layer_idx),), "cur_layer"  # type: ignore[return-value]
     return ((cur_layer_idx, cur_layer_idx, None, None),), "cur_layer"
 
 
@@ -442,6 +440,17 @@ def format_via_resolution_log(stats: dict[str, int]) -> str:
     if cont_sw or cont_un:
         msg += f" | via_continuation layer_switched={cont_sw:,}, unresolved={cont_un:,}"
     return msg
+
+
+@dataclass(slots=True)
+class _RsShardMeta:
+    metals: list[str]
+    ndrs: list[str]
+    ndr_first_seq: dict[str, tuple[int, int]]
+    tapers: list[float]
+    taper_first_seq: dict[float, tuple[int, int]]
+    vias: list[str]
+    via_ctx_counts: dict[tuple[int, int, int], int]
 
 
 def extract_def_net_routes_and_routing_pack(
@@ -481,6 +490,8 @@ def extract_def_net_routes_and_routing_pack(
     if not def_path.is_file():
         return None, None
 
+    rs_mod = require_rust_accel()
+
     t_hdr0 = time.perf_counter()
     default_dbu = float(scene.stats.get("dbu") or 1000.0)
     is_gz = def_path.name.lower().endswith(".gz")
@@ -513,13 +524,11 @@ def extract_def_net_routes_and_routing_pack(
         return def_widths_upper.get(lname.upper())
 
     extra_ndr_exact: dict[str, dict[str, float]] = {}
-    extra_ndr_upper: dict[str, dict[str, float]] = {}
     if extra_ndr_widths_by_rule_um:
         for rname, lmap in extra_ndr_widths_by_rule_um.items():
             clean_map = {lk: float(lv) for lk, lv in lmap.items() if lv and lv > 0}
             if clean_map:
                 extra_ndr_exact[rname] = clean_map
-                extra_ndr_upper[rname] = {lk.upper(): lv for lk, lv in clean_map.items()}
                 if rname in ndr_widths_um:
                     def_lmap = ndr_widths_um[rname]
                     def_upper_keys = {k.upper() for k in def_lmap}
@@ -527,12 +536,9 @@ def extract_def_net_routes_and_routing_pack(
                         if lk not in def_lmap and lk.upper() not in def_upper_keys:
                             def_lmap[lk] = lv
 
-    # Seed metal layer order from TRACKS (canonical stack order) so layer indices stay consistent
     seed_metals: list[str] = sorted(set(tracks_h.keys()) | set(tracks_v.keys()), key=_natural_metal_sort_key)
     seed_ndrs: list[str] = sorted(ndr_widths_um.keys())
 
-    # DEF: a via inside a routing path switches the following points to the via's other layer.
-    # Parsers resolve it from DEF `VIAS` (wins) + Tech LEF `VIA` definitions, then the built-in name hint.
     parse_via_pairs: dict[str, tuple[str, str]] = {
         **{k: (v[0], v[1]) for k, v in (lef_via_layer_pairs or {}).items()},
         **via_layer_pairs,
@@ -543,7 +549,6 @@ def extract_def_net_routes_and_routing_pack(
         hint_layer_names.add(pb)
     metal_name_by_num = build_metal_name_by_num(hint_layer_names)
 
-    # Routing grid & spatial bucket parameters
     cols, rows = compute_adaptive_routing_dims(scene.die_bbox, grid_size)
     n_bins = cols * rows
     die_x0, die_y0, die_x1, die_y1 = scene.die_bbox
@@ -559,182 +564,83 @@ def extract_def_net_routes_and_routing_pack(
     y0_dbu = die_y0 * dbu
     x1_dbu = die_x1 * dbu
     y1_dbu = die_y1 * dbu
-
     die_w_q = max(1.0, (die_x1 - die_x0) * dbu)
     die_h_q = max(1.0, (die_y1 - die_y0) * dbu)
-    max_abs_dbu = max(abs(x0_dbu), abs(y0_dbu), abs(x1_dbu), abs(y1_dbu))
-    coord_typecode = "i" if max_abs_dbu < 1_000_000_000 else "q"
 
     eff_workers = (
         max(1, int(compress_workers))
         if compress_workers is not None
         else min(16, max(2, os.cpu_count() or 4))
     )
-    can_fork = _can_use_fork_pool()
-
-    worker_ctx = {
-        "include_clock_nets": include_clock_nets,
-        "build_routing_pack": build_routing_pack,
-        "collect_clock_nets": clock_stmts_out is not None,
-        "tracks_h": tracks_h,
-        "tracks_v": tracks_v,
-        "def_widths_exact": def_widths_exact,
-        "def_widths_upper": def_widths_upper,
-        "ndr_widths_um": ndr_widths_um,
-        "extra_ndr_exact": extra_ndr_exact,
-        "extra_ndr_upper": extra_ndr_upper,
-        "cols": cols,
-        "rows": rows,
-        "x0_dbu": x0_dbu,
-        "y0_dbu": y0_dbu,
-        "x1_dbu": x1_dbu,
-        "y1_dbu": y1_dbu,
-        "bin_w_dbu": bin_w_dbu,
-        "bin_h_dbu": bin_h_dbu,
-        "inv_bin_w": inv_bin_w,
-        "inv_bin_h": inv_bin_h,
-        "int_bin_w": int_bin_w,
-        "int_bin_h": int_bin_h,
-        "die_x0_q": x0_dbu,
-        "die_y0_q": y0_dbu,
-        "die_w_q": die_w_q,
-        "die_h_q": die_h_q,
-        "seed_metals": seed_metals,
-        "seed_ndrs": seed_ndrs,
-        "coord_typecode": coord_typecode,
-        "via_layer_pairs": parse_via_pairs,
-        "metal_name_by_num": metal_name_by_num,
-    }
 
     t_parse0 = time.perf_counter()
-    rs_mod = get_rust_accel()
-    rs_store: Any = None
-    shards: list[Any]
     layer_grids: dict[str, array] = {}
     layer_stats: dict[str, list[int]] = {}
 
-    if rs_mod is not None:
-        @dataclass(slots=True)
-        class _RsShardMeta:
-            metals: list[str]
-            ndrs: list[str]
-            ndr_first_seq: dict[str, tuple[int, int]]
-            tapers: list[float]
-            taper_first_seq: dict[float, tuple[int, int]]
-            vias: list[str]
-            via_ctx_counts: dict[tuple[int, int, int], int]
+    rs_store, rs_meta = rs_mod.RsNetRouteStore.parse_def_nets(
+        str(def_path),
+        net_ranges,
+        include_clock_nets,
+        build_routing_pack,
+        clock_stmts_out is not None,
+        tracks_h,
+        tracks_v,
+        def_widths_exact,
+        ndr_widths_um,
+        extra_ndr_exact,
+        cols,
+        rows,
+        x0_dbu,
+        y0_dbu,
+        x1_dbu,
+        y1_dbu,
+        bin_w_dbu,
+        bin_h_dbu,
+        inv_bin_w,
+        inv_bin_h,
+        int_bin_w,
+        int_bin_h,
+        x0_dbu,
+        y0_dbu,
+        die_w_q,
+        die_h_q,
+        seed_metals,
+        seed_ndrs,
+        eff_workers,
+        parse_via_pairs,
+        metal_name_by_num,
+    )
+    t_parse_sec = time.perf_counter() - t_parse0
+    via_cont_switched = sum(int(sm.get("via_cont_switched", 0)) for sm in rs_meta["shards"])
+    via_cont_unresolved = sum(int(sm.get("via_cont_unresolved", 0)) for sm in rs_meta["shards"])
 
-        rs_store, rs_meta = rs_mod.RsNetRouteStore.parse_def_nets(
-            str(def_path),
-            net_ranges,
-            include_clock_nets,
-            build_routing_pack,
-            clock_stmts_out is not None,
-            tracks_h,
-            tracks_v,
-            def_widths_exact,
-            ndr_widths_um,
-            extra_ndr_exact,
-            cols,
-            rows,
-            x0_dbu,
-            y0_dbu,
-            x1_dbu,
-            y1_dbu,
-            bin_w_dbu,
-            bin_h_dbu,
-            inv_bin_w,
-            inv_bin_h,
-            int_bin_w,
-            int_bin_h,
-            x0_dbu,
-            y0_dbu,
-            die_w_q,
-            die_h_q,
-            seed_metals,
-            seed_ndrs,
-            eff_workers,
-            parse_via_pairs,
-            metal_name_by_num,
+    if clock_stmts_out is not None and rs_meta["clock_stmts"]:
+        clock_stmts_out.extend(rs_meta["clock_stmts"])
+
+    t_rtg0 = time.perf_counter()
+    if build_routing_pack:
+        need_swap = sys.byteorder != "little"
+        for lname, raw_g in rs_meta["layer_grids"].items():
+            arr = array("I") if len(raw_g) == n_bins * 4 else array("Q")
+            arr.frombytes(raw_g)
+            if need_swap:
+                arr.byteswap()
+            layer_grids[lname] = arr
+            layer_stats[lname] = list(rs_meta["layer_stats"][lname])
+
+    shards = [
+        _RsShardMeta(
+            metals=sm["metals"],
+            ndrs=sm["ndrs"],
+            ndr_first_seq=sm["ndr_first_seq"],
+            tapers=sm["tapers"],
+            taper_first_seq=dict(sm["taper_first_seq"]),
+            vias=sm["vias"],
+            via_ctx_counts=dict(sm["via_ctx_counts"]),
         )
-        t_parse_sec = time.perf_counter() - t_parse0
-        via_cont_switched = sum(int(sm.get("via_cont_switched", 0)) for sm in rs_meta["shards"])
-        via_cont_unresolved = sum(int(sm.get("via_cont_unresolved", 0)) for sm in rs_meta["shards"])
-
-        if clock_stmts_out is not None and rs_meta["clock_stmts"]:
-            clock_stmts_out.extend(rs_meta["clock_stmts"])
-
-        t_rtg0 = time.perf_counter()
-        if build_routing_pack:
-            need_swap = sys.byteorder != "little"
-            for lname, raw_g in rs_meta["layer_grids"].items():
-                if len(raw_g) == n_bins * 4:
-                    arr = array("I")
-                else:
-                    arr = array("Q")
-                arr.frombytes(raw_g)
-                if need_swap:
-                    arr.byteswap()
-                layer_grids[lname] = arr
-                layer_stats[lname] = list(rs_meta["layer_stats"][lname])
-
-        shards = [
-            _RsShardMeta(
-                metals=sm["metals"],
-                ndrs=sm["ndrs"],
-                ndr_first_seq=sm["ndr_first_seq"],
-                tapers=sm["tapers"],
-                taper_first_seq=dict(sm["taper_first_seq"]),
-                vias=sm["vias"],
-                via_ctx_counts=dict(sm["via_ctx_counts"]),
-            )
-            for sm in rs_meta["shards"]
-        ]
-        total_nets = int(rs_meta["total_nets"])
-    else:
-        shards = parse_def_nets_into_shards(
-            def_path,
-            ctx=worker_ctx,
-            net_ranges=net_ranges,
-            n_workers=eff_workers,
-            can_fork=can_fork,
-        )
-        t_parse_sec = time.perf_counter() - t_parse0
-        via_cont_switched = sum(sh.via_cont_switched for sh in shards)
-        via_cont_unresolved = sum(sh.via_cont_unresolved for sh in shards)
-
-        # Export captured `+ USE CLOCK` raw statements in exact DEF file order for CTS
-        if clock_stmts_out is not None:
-            all_clk: list[tuple[int, bytes]] = []
-            for sh in shards:
-                if sh.clock_stmts:
-                    all_clk.extend(sh.clock_stmts)
-                    sh.clock_stmts = []
-            all_clk.sort(key=lambda item: item[0])
-            clock_stmts_out.extend(stmt for _, stmt in all_clk)
-
-        # 1. Merge routing grids across workers & finalize DAFPRTG1 (if requested)
-        t_rtg0 = time.perf_counter()
-        if build_routing_pack:
-            for sh in shards:
-                for lname, g in sh.layer_grids.items():
-                    dst = layer_grids.get(lname)
-                    st_src = sh.layer_stats[lname]
-                    if dst is None:
-                        layer_grids[lname] = g
-                        layer_stats[lname] = list(st_src)
-                    else:
-                        st_dst = layer_stats[lname]
-                        st_dst[0] += st_src[0]
-                        st_dst[1] += st_src[1]
-                        st_dst[2] += st_src[2]
-                        for bi in range(len(dst)):
-                            v = g[bi]
-                            if v:
-                                dst[bi] += v
-                sh.layer_grids = {}
-                sh.layer_stats = {}
-        total_nets = sum(len(sh.ndr_ids) for sh in shards)
+        for sm in rs_meta["shards"]
+    ]
+    total_nets = int(rs_meta["total_nets"])
 
     built_routing: BuiltRoutingPack | None = None
     if build_routing_pack and layer_grids:
@@ -996,7 +902,6 @@ def extract_def_net_routes_and_routing_pack(
             via_masters.append(vm_s)
     via_id_by_name = {nm: i for i, nm in enumerate(via_masters)}
 
-    # Build tiny per-shard remap tables for parallel calibration & chunk encoding
     shard_remaps = []
     for sh, lremap in zip(shards, shard_layer_remaps):
         l_ident = all(lremap[i] == i for i in range(len(lremap)))
@@ -1050,179 +955,151 @@ def extract_def_net_routes_and_routing_pack(
             )
         )
 
-    # 5. Parallel shard-backed default via calibration (zero parent tuple graph)
+    # 5. Native Rust default via calibration + ECO overlay diff
     t_cal0 = time.perf_counter()
     fallback_pair_freq: dict[tuple[int, int], Counter[int]] = {
         pair: Counter({via_id_by_name[nm]: cnt for nm, cnt in ctr.items()})
         for pair, ctr in pair_via_freq_names.items()
     }
-    if rs_store is not None:
-        enable_width_classes = bool(
-            (layer_default_widths_um and (ndr_rules or taper_widths_um))
-            or (ndr_rules and any(r.layer_widths_um or r.default_width_um for r in ndr_rules))
-            or taper_widths_um
+    enable_width_classes = bool(
+        (layer_default_widths_um and (ndr_rules or taper_widths_um))
+        or (ndr_rules and any(r.layer_widths_um or r.default_width_um for r in ndr_rules))
+        or taper_widths_um
+    )
+    dw_tbl: list[float] = []
+    ndr_rank_tbl: dict[int, list[int]] = {}
+    if enable_width_classes:
+        dw_tbl, ndr_rank_tuples, _ = _build_width_lookup_tables(
+            metal_layers=sorted_metals,
+            layer_default_widths_um=layer_default_widths_um,
+            ndr_rules=ndr_rules,
         )
-        dw_tbl: list[float] = []
-        ndr_rank_tbl: dict[int, list[int]] = {}
-        if enable_width_classes:
-            dw_tbl, ndr_rank_tuples, _ = _build_width_lookup_tables(
-                metal_layers=sorted_metals,
-                layer_default_widths_um=layer_default_widths_um,
-                ndr_rules=ndr_rules,
-            )
-            ndr_rank_tbl = {rid: list(ranks) for rid, ranks in ndr_rank_tuples.items()}
-        rs_remaps = [
-            (
-                list(lremap),
-                l_ident,
-                list(nremap),
-                list(tremap),
-                t_ident,
-                need_resort,
-                {k: list(v) for k, v in vmap.items()},
-            )
-            for lremap, l_ident, nremap, tremap, t_ident, need_resort, vmap in shard_remaps
-        ]
-        ndr_name_by_id = {r.id: r.name for r in ndr_rules}
-        scale_to_um = 1.0 / dbu
+        ndr_rank_tbl = {rid: list(ranks) for rid, ranks in ndr_rank_tuples.items()}
+    rs_remaps = [
+        (
+            list(lremap),
+            l_ident,
+            list(nremap),
+            list(tremap),
+            t_ident,
+            need_resort,
+            {k: list(v) for k, v in vmap.items()},
+        )
+        for lremap, l_ident, nremap, tremap, t_ident, need_resort, vmap in shard_remaps
+    ]
+    ndr_name_by_id = {r.id: r.name for r in ndr_rules}
+    scale_to_um = 1.0 / dbu
 
-        # 4.5 Smart bounded-depth ECO overlay anchor selection & Rust canonical diff
-        t_ov0 = time.perf_counter()
-        best_anchor: dict[str, Any] | None = None
-        best_plan: Any | None = None
-        overlay_mode = "base"
-        overlay_reason = "no_anchors"
-        has_rs_overlay = hasattr(rs_store, "compute_canonical_hashes") and hasattr(
-            rs_store, "diff_against_digest_shards"
-        )
-        eff_max_depth = max(0, min(8, int(max_overlay_depth)))
-        if (
-            has_rs_overlay
-            and eff_max_depth > 0
-            and overlay_anchors
-            and fetch_digest_shards is not None
-        ):
-            sx0, sy0, sx1, sy1 = scene.die_bbox
-            eligible: list[dict[str, Any]] = []
-            for anc in overlay_anchors:
-                if not isinstance(anc, dict):
-                    continue
-                try:
-                    adepth = int(anc.get("depth", 0))
-                    dshas = anc.get("digest_shas") or []
-                    idx_sha = str(anc.get("index_sha256") or "")
-                    base_sha = str(anc.get("base_index_sha256") or idx_sha)
-                    anc_counts = anc.get("ancestor_layer_net_counts")
-                    own_cnt = int(anc.get("own_net_count", -1))
-                    adbu = float(anc.get("dbu_per_micron", 0.0))
-                    abbox = anc.get("die_bbox_um")
-                    aclk = bool(anc.get("includes_clock_nets", False))
-                except (TypeError, ValueError):
-                    continue
-                if adepth < 0 or adepth >= eff_max_depth:
-                    continue
-                if not dshas or len(idx_sha) != 64 or len(base_sha) != 64 or own_cnt < 0:
-                    continue
-                if not isinstance(anc_counts, list) or len(anc_counts) != adepth:
-                    continue
-                if aclk != bool(include_clock_nets):
-                    continue
-                if abs(adbu - float(dbu)) > 1e-6:
-                    continue
-                if not (isinstance(abbox, (list, tuple)) and len(abbox) == 4):
-                    continue
+    t_ov0 = time.perf_counter()
+    best_anchor: dict[str, Any] | None = None
+    best_plan: Any | None = None
+    overlay_mode = "base"
+    overlay_reason = "no_anchors"
+    eff_max_depth = max(0, min(8, int(max_overlay_depth)))
+    if (
+        eff_max_depth > 0
+        and overlay_anchors
+        and fetch_digest_shards is not None
+    ):
+        sx0, sy0, sx1, sy1 = scene.die_bbox
+        eligible: list[dict[str, Any]] = []
+        for anc in overlay_anchors:
+            if not isinstance(anc, dict):
+                continue
+            try:
+                adepth = int(anc.get("depth", 0))
+                dshas = anc.get("digest_shas") or []
+                idx_sha = str(anc.get("index_sha256") or "")
+                base_sha = str(anc.get("base_index_sha256") or idx_sha)
+                anc_counts = anc.get("ancestor_layer_net_counts")
+                own_cnt = int(anc.get("own_net_count", -1))
+                adbu = float(anc.get("dbu_per_micron", 0.0))
+                abbox = anc.get("die_bbox_um")
+                aclk = bool(anc.get("includes_clock_nets", False))
+            except (TypeError, ValueError):
+                continue
+            if adepth < 0 or adepth >= eff_max_depth:
+                continue
+            if not dshas or len(idx_sha) != 64 or len(base_sha) != 64 or own_cnt < 0:
+                continue
+            if not isinstance(anc_counts, list) or len(anc_counts) != adepth:
+                continue
+            if aclk != bool(include_clock_nets):
+                continue
+            if abs(adbu - float(dbu)) > 1e-6:
+                continue
+            if not (isinstance(abbox, (list, tuple)) and len(abbox) == 4):
+                continue
+            if (
+                abs(float(abbox[0]) - sx0) > 0.02
+                or abs(float(abbox[1]) - sy0) > 0.02
+                or abs(float(abbox[2]) - sx1) > 0.02
+                or abs(float(abbox[3]) - sy1) > 0.02
+            ):
+                continue
+            eligible.append(
+                {
+                    **anc,
+                    "depth": adepth,
+                    "index_sha256": idx_sha,
+                    "base_index_sha256": base_sha,
+                    "ancestor_layer_net_counts": [int(x) for x in anc_counts],
+                    "own_net_count": own_cnt,
+                    "digest_shas": [str(s) for s in dshas],
+                }
+            )
+
+        if eligible:
+            eligible.sort(key=lambda a: (int(a["depth"]), int(a.get("order_rank", 0))), reverse=True)
+            rs_store.compute_canonical_hashes(
+                rs_remaps,
+                sorted_metals,
+                ndr_name_by_id,
+                via_masters,
+                taper_widths_um,
+                eff_workers,
+            )
+
+            def _eval_anchor(cand: dict[str, Any]) -> Any | None:
+                dframes = fetch_digest_shards(cand["digest_shas"])
+                if not dframes or len(dframes) != len(cand["digest_shas"]):
+                    return None
+                child_anc_counts = list(cand["ancestor_layer_net_counts"]) + [int(cand["own_net_count"])]
+                return rs_store.diff_against_digest_shards(dframes, child_anc_counts, eff_workers)
+
+            a1 = eligible[0]
+            plan1 = _eval_anchor(a1)
+            if plan1 is not None:
+                best_anchor, best_plan = a1, plan1
+                overlay_reason = "deepest_anchor"
                 if (
-                    abs(float(abbox[0]) - sx0) > 0.02
-                    or abs(float(abbox[1]) - sy0) > 0.02
-                    or abs(float(abbox[2]) - sx1) > 0.02
-                    or abs(float(abbox[3]) - sy1) > 0.02
+                    int(a1["depth"]) == eff_max_depth - 1
+                    and eff_max_depth >= 3
+                    and float(plan1.changed_ratio) > NET_ROUTE_LEAF_REANCHOR_RATIO
                 ):
-                    continue
-                eligible.append(
-                    {
-                        **anc,
-                        "depth": adepth,
-                        "index_sha256": idx_sha,
-                        "base_index_sha256": base_sha,
-                        "ancestor_layer_net_counts": [int(x) for x in anc_counts],
-                        "own_net_count": own_cnt,
-                        "digest_shas": [str(s) for s in dshas],
-                    }
-                )
+                    shallow_cands = [a for a in eligible[1:] if int(a["depth"]) <= eff_max_depth - 2]
+                    if shallow_cands:
+                        a2 = shallow_cands[0]
+                        plan2 = _eval_anchor(a2)
+                        if (
+                            plan2 is not None
+                            and float(plan2.changed_ratio) < NET_ROUTE_CHECKPOINT_MAX_RATIO
+                            and float(plan2.changed_ratio) <= float(plan1.changed_ratio) + 0.25
+                        ):
+                            best_anchor, best_plan = a2, plan2
+                            overlay_reason = "checkpoint_promote"
 
-            if eligible:
-                eligible.sort(key=lambda a: (int(a["depth"]), int(a.get("order_rank", 0))), reverse=True)
-                rs_store.compute_canonical_hashes(
-                    rs_remaps,
-                    sorted_metals,
-                    ndr_name_by_id,
-                    via_masters,
-                    taper_widths_um,
-                    eff_workers,
-                )
+                if float(best_plan.changed_ratio) > float(l0_promote_ratio):
+                    overlay_reason = f"l0_promote_ratio_{best_plan.changed_ratio:.3f}"
+                    best_anchor, best_plan = None, None
+                else:
+                    overlay_mode = "overlay"
+    t_ov_sec = time.perf_counter() - t_ov0
 
-                def _eval_anchor(cand: dict[str, Any]) -> Any | None:
-                    dframes = fetch_digest_shards(cand["digest_shas"])
-                    if not dframes or len(dframes) != len(cand["digest_shas"]):
-                        return None
-                    child_anc_counts = list(cand["ancestor_layer_net_counts"]) + [int(cand["own_net_count"])]
-                    return rs_store.diff_against_digest_shards(dframes, child_anc_counts, eff_workers)
-
-                a1 = eligible[0]
-                plan1 = _eval_anchor(a1)
-                if plan1 is not None:
-                    best_anchor, best_plan = a1, plan1
-                    overlay_reason = "deepest_anchor"
-                    # If attaching to a1 creates a leaf at max_depth and drift exceeds threshold,
-                    # check the deepest eligible ancestor with depth <= max_depth - 2 for checkpoint promotion.
-                    if (
-                        int(a1["depth"]) == eff_max_depth - 1
-                        and eff_max_depth >= 3
-                        and float(plan1.changed_ratio) > NET_ROUTE_LEAF_REANCHOR_RATIO
-                    ):
-                        shallow_cands = [a for a in eligible[1:] if int(a["depth"]) <= eff_max_depth - 2]
-                        if shallow_cands:
-                            a2 = shallow_cands[0]
-                            plan2 = _eval_anchor(a2)
-                            if (
-                                plan2 is not None
-                                and float(plan2.changed_ratio) < NET_ROUTE_CHECKPOINT_MAX_RATIO
-                                and float(plan2.changed_ratio) <= float(plan1.changed_ratio) + 0.25
-                            ):
-                                best_anchor, best_plan = a2, plan2
-                                overlay_reason = "checkpoint_promote"
-
-                    if float(best_plan.changed_ratio) > float(l0_promote_ratio):
-                        overlay_reason = f"l0_promote_ratio_{best_plan.changed_ratio:.3f}"
-                        best_anchor, best_plan = None, None
-                    else:
-                        overlay_mode = "overlay"
-        t_ov_sec = time.perf_counter() - t_ov0
-
-        if best_plan is not None and best_anchor is not None:
-            new_layer_depth = int(best_anchor["depth"]) + 1
-            want_build_digest = bool(build_digest) and (new_layer_depth < eff_max_depth)
-            if best_plan.changed_count > 0:
-                any_pair_freq, junc_freq = rs_store.calibrate_vias(
-                    rs_remaps,
-                    enable_width_classes,
-                    dw_tbl,
-                    ndr_rank_tbl,
-                    taper_widths_um,
-                    eff_workers,
-                    best_plan,
-                )
-                default_via_by_layer_pair = _fold_calibration_frequencies(
-                    any_pair_freq=any_pair_freq,
-                    junc_freq=junc_freq,
-                    fallback_pair_freq=fallback_pair_freq,
-                    enable_width_classes=enable_width_classes,
-                )
-            else:
-                default_via_by_layer_pair = {}
-        else:
-            new_layer_depth = 0
-            want_build_digest = bool(build_digest) and has_rs_overlay
+    if best_plan is not None and best_anchor is not None:
+        new_layer_depth = int(best_anchor["depth"]) + 1
+        want_build_digest = bool(build_digest) and (new_layer_depth < eff_max_depth)
+        if best_plan.changed_count > 0:
             any_pair_freq, junc_freq = rs_store.calibrate_vias(
                 rs_remaps,
                 enable_width_classes,
@@ -1230,6 +1107,7 @@ def extract_def_net_routes_and_routing_pack(
                 ndr_rank_tbl,
                 taper_widths_um,
                 eff_workers,
+                best_plan,
             )
             default_via_by_layer_pair = _fold_calibration_frequencies(
                 any_pair_freq=any_pair_freq,
@@ -1237,220 +1115,177 @@ def extract_def_net_routes_and_routing_pack(
                 fallback_pair_freq=fallback_pair_freq,
                 enable_width_classes=enable_width_classes,
             )
-        t_cal_sec = time.perf_counter() - t_cal0
-
-        # 6. Parallel Rust CDC chunking & DAFPNET1 v1 encoding (overlay encodes changed nets only!)
-        t_enc0 = time.perf_counter()
-        dvia_flat: list[tuple[int, int, str, str, int]] = []
-        for k, vm in default_via_by_layer_pair.items():
-            if isinstance(k[0], tuple):
-                pair = k[0]
-                if len(k) == 3:
-                    dvia_flat.append((pair[0], pair[1], k[1], k[2], vm))
-                else:
-                    dvia_flat.append((pair[0], pair[1], k[1], "", vm))
-            else:
-                dvia_flat.append((k[0], k[1], "", "", vm))
-        if has_rs_overlay:
-            rs_enc = rs_store.encode_chunks(
-                rs_remaps,
-                dvia_flat,
-                sorted_metals,
-                ndr_name_by_id,
-                via_masters,
-                taper_widths_um,
-                dw_tbl,
-                ndr_rank_tbl,
-                scene.die_bbox,
-                scale_to_um,
-                codec,
-                chunk_order,
-                cdc_min_raw_bytes,
-                cdc_avg_raw_bytes,
-                cdc_max_raw_bytes,
-                eff_workers,
-                best_plan,
-                want_build_digest,
-                new_layer_depth,
-            )
         else:
-            rs_enc = rs_store.encode_chunks(
-                rs_remaps,
-                dvia_flat,
-                sorted_metals,
-                ndr_name_by_id,
-                via_masters,
-                taper_widths_um,
-                dw_tbl,
-                ndr_rank_tbl,
-                scene.die_bbox,
-                scale_to_um,
-                codec,
-                chunk_order,
-                cdc_min_raw_bytes,
-                cdc_avg_raw_bytes,
-                cdc_max_raw_bytes,
-                eff_workers,
-            )
-        built_chunks: list[BuiltNetRouteChunk] = []
-        for cd in rs_enc["chunks"]:
-            framed = cd["framed_bytes"]
-            digest = cd["sha256"]
-            if codec == "lzma" and not digest:
-                comp = _compress_payload(framed, "lzma", lzma_preset=lzma_preset)
-                framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec="lzma")
-                digest = sha256(framed).hexdigest()
-            tmask16_hex = cd["tile_mask_16_hex"]
-            built_chunks.append(
-                BuiltNetRouteChunk(
-                    chunk_no=cd["chunk_no"],
-                    sha256=digest,
-                    framed_bytes=framed,
-                    raw_byte_length=cd["raw_byte_length"],
-                    codec=codec,
-                    net_count=cd["net_count"],
-                    seg_count=cd["seg_count"],
-                    via_exception_count=cd["via_exception_count"],
-                    first_net=cd["first_net"],
-                    last_net=cd["last_net"],
-                    bbox_um=tuple(cd["bbox_um"]),
-                    layer_mask=cd["layer_mask"],
-                    tile_mask=cd["tile_mask"],
-                    tile_mask_16=int(tmask16_hex, 16) if tmask16_hex else 0,
-                    spatial_bucket=cd["spatial_bucket"],
-                    net_bloom_b64=cd["net_bloom_b64"],
-                    prefix_bloom_b64=cd["prefix_bloom_b64"],
-                )
-            )
-        via_filter_stats = dict(rs_enc["via_filter_stats"])
-        digest_shards_out = list(rs_enc.get("digest_shards") or ())
-
-        overlay_ref: NetRouteOverlayRef | None = None
-        tomb_bytes_out: bytes | None = None
-        overlay_stats_out: dict[str, Any] | None = None
-        if best_plan is not None and best_anchor is not None:
-            child_anc_counts = list(best_anchor["ancestor_layer_net_counts"]) + [int(best_anchor["own_net_count"])]
-            has_tomb = bool(best_plan.has_tombstones)
-            tomb_sha = str(best_plan.tombstone_sha256) if has_tomb else None
-            tomb_bytes_out = bytes(best_plan.tombstone_bytes()) if has_tomb else None
-            own_cnt = sum(c.net_count for c in built_chunks)
-            overlay_ref = NetRouteOverlayRef(
-                parent_index_sha256=str(best_anchor["index_sha256"]),
-                base_index_sha256=str(best_anchor["base_index_sha256"]),
-                depth=new_layer_depth,
-                ancestor_layer_net_counts=child_anc_counts,
-                tombstone_sha256=tomb_sha,
-                tombstone_byte_length=len(tomb_bytes_out) if tomb_bytes_out else 0,
-                own_net_count=own_cnt,
-                unchanged_net_count=int(best_plan.unchanged_count),
-                modified_net_count=int(best_plan.modified_count),
-                added_net_count=int(best_plan.added_count),
-                deleted_net_count=int(best_plan.deleted_count),
-                parent_fp_ver=str(best_anchor.get("fp_ver") or "")[:160] or None,
-            )
-            overlay_stats_out = {
-                "mode": overlay_mode,
-                "reason": overlay_reason,
-                "depth": new_layer_depth,
-                "parent_fp_ver": overlay_ref.parent_fp_ver,
-                "total_nets": int(best_plan.total_nets),
-                "unchanged_nets": int(best_plan.unchanged_count),
-                "modified_nets": int(best_plan.modified_count),
-                "added_nets": int(best_plan.added_count),
-                "deleted_nets": int(best_plan.deleted_count),
-                "changed_ratio": round(float(best_plan.changed_ratio), 5),
-                "tombstone_bytes": overlay_ref.tombstone_byte_length,
-                "digest_shard_count": len(digest_shards_out),
-                "overlay_diff_sec": round(t_ov_sec, 3),
-            }
-        elif digest_shards_out:
-            overlay_stats_out = {
-                "mode": "base",
-                "reason": overlay_reason,
-                "depth": 0,
-                "total_nets": int(rs_enc["total_nets"]),
-                "digest_shard_count": len(digest_shards_out),
-                "digest_total_bytes": sum(len(b) for _, b, _ in digest_shards_out),
-                "overlay_diff_sec": round(t_ov_sec, 3),
-            }
-
-        built_net_pack = finalize_net_route_pack(
-            fp_ver=fp_ver,
-            design_stage=design_stage,
-            design_name=scene.design_name,
-            source_tool="def",
-            includes_clock_nets=include_clock_nets,
-            die_bbox_um=scene.die_bbox,
-            dbu_per_micron=dbu,
-            coord_gcd_dbu=1,
-            metal_layers=sorted_metals,
-            layer_default_widths_um=layer_default_widths_um,
-            ndr_rules=ndr_rules,
-            taper_widths_um=taper_widths_um,
-            via_masters=via_masters,
-            default_via_by_layer_pair=default_via_by_layer_pair,
-            chunk_order=chunk_order,
-            built_chunks=built_chunks,
-            net_count=int(rs_enc["total_nets"]),
-            h_total=int(rs_enc["h_total"]),
-            v_total=int(rs_enc["v_total"]),
-            d_total=int(rs_enc["d_total"]),
-            via_total=int(rs_enc["via_total"]),
-            via_exc_total=int(rs_enc["via_exc_total"]),
-            ndr_net_total=int(rs_enc["ndr_net_total"]),
-            taper_total=int(rs_enc["taper_total"]),
-            total_wirelength_um=round(float(rs_enc["wirelen_q"]) * scale_to_um, 2),
-            via_resolution_stats=via_resolution_stats,
-            via_filter_stats=via_filter_stats,
-            overlay=overlay_ref,
-            tombstone_bytes=tomb_bytes_out,
-            digest_shards=digest_shards_out,
-            overlay_stats=overlay_stats_out,
-        )
-        t_enc_sec = time.perf_counter() - t_enc0
+            default_via_by_layer_pair = {}
     else:
-        default_via_by_layer_pair, dedup_via_counts_by_shard = calibrate_default_via_map_from_shards(
-            shards,
-            shard_remaps,
+        new_layer_depth = 0
+        want_build_digest = bool(build_digest)
+        any_pair_freq, junc_freq = rs_store.calibrate_vias(
+            rs_remaps,
+            enable_width_classes,
+            dw_tbl,
+            ndr_rank_tbl,
+            taper_widths_um,
+            eff_workers,
+        )
+        default_via_by_layer_pair = _fold_calibration_frequencies(
+            any_pair_freq=any_pair_freq,
+            junc_freq=junc_freq,
             fallback_pair_freq=fallback_pair_freq,
-            metal_layers=sorted_metals,
-            layer_default_widths_um=layer_default_widths_um,
-            ndr_rules=ndr_rules,
-            taper_widths_um=taper_widths_um,
-            workers=eff_workers,
+            enable_width_classes=enable_width_classes,
         )
-        t_cal_sec = time.perf_counter() - t_cal0
+    t_cal_sec = time.perf_counter() - t_cal0
 
-        # 6. Parallel shard-backed CDC chunking & encoding
-        t_enc0 = time.perf_counter()
-        built_net_pack = build_net_route_pack_from_shards(
-            fp_ver=fp_ver,
-            design_name=scene.design_name,
-            die_bbox_um=scene.die_bbox,
-            dbu_per_micron=dbu,
-            coord_gcd_dbu=1,
-            metal_layers=sorted_metals,
-            layer_default_widths_um=layer_default_widths_um,
-            ndr_rules=ndr_rules,
-            taper_widths_um=taper_widths_um,
-            via_masters=via_masters,
-            default_via_by_layer_pair=default_via_by_layer_pair,
-            shards=shards,
-            remaps=shard_remaps,
-            dedup_via_counts_by_shard=dedup_via_counts_by_shard,
-            source_tool="def",
-            design_stage=design_stage,
-            includes_clock_nets=include_clock_nets,
-            codec=codec,
-            chunk_order=chunk_order,
-            lzma_preset=lzma_preset,
-            cdc_min_raw_bytes=cdc_min_raw_bytes,
-            cdc_avg_raw_bytes=cdc_avg_raw_bytes,
-            cdc_max_raw_bytes=cdc_max_raw_bytes,
-            compress_workers=eff_workers,
-            via_resolution_stats=via_resolution_stats,
+    # 6. Parallel Rust CDC chunking & DAFPNET1 v1 encoding
+    t_enc0 = time.perf_counter()
+    dvia_flat: list[tuple[int, int, str, str, int]] = []
+    for k, vm in default_via_by_layer_pair.items():
+        if isinstance(k[0], tuple):
+            pair = k[0]
+            if len(k) == 3:
+                dvia_flat.append((pair[0], pair[1], k[1], k[2], vm))
+            else:
+                dvia_flat.append((pair[0], pair[1], k[1], "", vm))
+        else:
+            dvia_flat.append((k[0], k[1], "", "", vm))
+
+    rs_enc = rs_store.encode_chunks(
+        rs_remaps,
+        dvia_flat,
+        sorted_metals,
+        ndr_name_by_id,
+        via_masters,
+        taper_widths_um,
+        dw_tbl,
+        ndr_rank_tbl,
+        scene.die_bbox,
+        scale_to_um,
+        codec,
+        chunk_order,
+        cdc_min_raw_bytes,
+        cdc_avg_raw_bytes,
+        cdc_max_raw_bytes,
+        eff_workers,
+        best_plan,
+        want_build_digest,
+        new_layer_depth,
+    )
+    built_chunks: list[BuiltNetRouteChunk] = []
+    for cd in rs_enc["chunks"]:
+        framed = cd["framed_bytes"]
+        digest = cd["sha256"]
+        if codec == "lzma" and not digest:
+            comp = _compress_payload(framed, "lzma", lzma_preset=lzma_preset)
+            framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec="lzma")
+            digest = sha256(framed).hexdigest()
+        tmask16_hex = cd["tile_mask_16_hex"]
+        built_chunks.append(
+            BuiltNetRouteChunk(
+                chunk_no=cd["chunk_no"],
+                sha256=digest,
+                framed_bytes=framed,
+                raw_byte_length=cd["raw_byte_length"],
+                codec=codec,
+                net_count=cd["net_count"],
+                seg_count=cd["seg_count"],
+                via_exception_count=cd["via_exception_count"],
+                first_net=cd["first_net"],
+                last_net=cd["last_net"],
+                bbox_um=tuple(cd["bbox_um"]),
+                layer_mask=cd["layer_mask"],
+                tile_mask=cd["tile_mask"],
+                tile_mask_16=int(tmask16_hex, 16) if tmask16_hex else 0,
+                spatial_bucket=cd["spatial_bucket"],
+                net_bloom_b64=cd["net_bloom_b64"],
+                prefix_bloom_b64=cd["prefix_bloom_b64"],
+            )
         )
-        t_enc_sec = time.perf_counter() - t_enc0
+    via_filter_stats = dict(rs_enc["via_filter_stats"])
+    digest_shards_out = list(rs_enc.get("digest_shards") or ())
+
+    overlay_ref: NetRouteOverlayRef | None = None
+    tomb_bytes_out: bytes | None = None
+    overlay_stats_out: dict[str, Any] | None = None
+    if best_plan is not None and best_anchor is not None:
+        child_anc_counts = list(best_anchor["ancestor_layer_net_counts"]) + [int(best_anchor["own_net_count"])]
+        has_tomb = bool(best_plan.has_tombstones)
+        tomb_sha = str(best_plan.tombstone_sha256) if has_tomb else None
+        tomb_bytes_out = bytes(best_plan.tombstone_bytes()) if has_tomb else None
+        own_cnt = sum(c.net_count for c in built_chunks)
+        overlay_ref = NetRouteOverlayRef(
+            parent_index_sha256=str(best_anchor["index_sha256"]),
+            base_index_sha256=str(best_anchor["base_index_sha256"]),
+            depth=new_layer_depth,
+            ancestor_layer_net_counts=child_anc_counts,
+            tombstone_sha256=tomb_sha,
+            tombstone_byte_length=len(tomb_bytes_out) if tomb_bytes_out else 0,
+            own_net_count=own_cnt,
+            unchanged_net_count=int(best_plan.unchanged_count),
+            modified_net_count=int(best_plan.modified_count),
+            added_net_count=int(best_plan.added_count),
+            deleted_net_count=int(best_plan.deleted_count),
+            parent_fp_ver=str(best_anchor.get("fp_ver") or "")[:160] or None,
+        )
+        overlay_stats_out = {
+            "mode": overlay_mode,
+            "reason": overlay_reason,
+            "depth": new_layer_depth,
+            "parent_fp_ver": overlay_ref.parent_fp_ver,
+            "total_nets": int(best_plan.total_nets),
+            "unchanged_nets": int(best_plan.unchanged_count),
+            "modified_nets": int(best_plan.modified_count),
+            "added_nets": int(best_plan.added_count),
+            "deleted_nets": int(best_plan.deleted_count),
+            "changed_ratio": round(float(best_plan.changed_ratio), 5),
+            "tombstone_bytes": overlay_ref.tombstone_byte_length,
+            "digest_shard_count": len(digest_shards_out),
+            "overlay_diff_sec": round(t_ov_sec, 3),
+        }
+    elif digest_shards_out:
+        overlay_stats_out = {
+            "mode": "base",
+            "reason": overlay_reason,
+            "depth": 0,
+            "total_nets": int(rs_enc["total_nets"]),
+            "digest_shard_count": len(digest_shards_out),
+            "digest_total_bytes": sum(len(b) for _, b, _ in digest_shards_out),
+            "overlay_diff_sec": round(t_ov_sec, 3),
+        }
+
+    built_net_pack = finalize_net_route_pack(
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=scene.design_name,
+        source_tool="def",
+        includes_clock_nets=include_clock_nets,
+        die_bbox_um=scene.die_bbox,
+        dbu_per_micron=dbu,
+        coord_gcd_dbu=1,
+        metal_layers=sorted_metals,
+        layer_default_widths_um=layer_default_widths_um,
+        ndr_rules=ndr_rules,
+        taper_widths_um=taper_widths_um,
+        via_masters=via_masters,
+        default_via_by_layer_pair=default_via_by_layer_pair,
+        chunk_order=chunk_order,
+        built_chunks=built_chunks,
+        net_count=int(rs_enc["total_nets"]),
+        h_total=int(rs_enc["h_total"]),
+        v_total=int(rs_enc["v_total"]),
+        d_total=int(rs_enc["d_total"]),
+        via_total=int(rs_enc["via_total"]),
+        via_exc_total=int(rs_enc["via_exc_total"]),
+        ndr_net_total=int(rs_enc["ndr_net_total"]),
+        taper_total=int(rs_enc["taper_total"]),
+        total_wirelength_um=round(float(rs_enc["wirelen_q"]) * scale_to_um, 2),
+        via_resolution_stats=via_resolution_stats,
+        via_filter_stats=via_filter_stats,
+        overlay=overlay_ref,
+        tombstone_bytes=tomb_bytes_out,
+        digest_shards=digest_shards_out,
+        overlay_stats=overlay_stats_out,
+    )
+    t_enc_sec = time.perf_counter() - t_enc0
 
     if timing_out is not None:
         timing_out.update(

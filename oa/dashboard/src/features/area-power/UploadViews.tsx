@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { date, formatCornerLabel, isPowerLayerUpload, jsonObject, nameOf, object, pretty, request, text, unknownSchema, type AreaAccess, type Auth, type Filters, type TrackingRecord, type Upload } from './api'
 import { Badge, Button, CopyButton, Empty, Field, Json, JsonEditor, Modal, RecordOptions, Submit, prevent, useAction } from './components/workspace'
 import { useAtlas } from '@/features/atlas/atlasContext'
+import { extractErrorMessage } from '@/lib/apiErrors'
+import { downloadBlob } from '@/lib/download'
 
 const uploadDeletePreviewSchema = z.object({
   upload_id: z.string(),
@@ -37,8 +39,7 @@ export function Uploads({ auth, access, uploads, records, filters, canWrite = fa
   const allowDelete = (canWrite || Boolean(atlas.catalog?.can_manage_catalog)) 
   async function download(upload: Upload) {
     const blob = await auth.request<Blob>(`/api/area-power/uploads/${encodeURIComponent(upload.id)}/download`, undefined, 'blob')
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${upload.id}.csv.gz`; anchor.click(); URL.revokeObjectURL(url)
+    downloadBlob(blob, `${upload.id}.csv.gz`)
   }
   return <div className="upload-history-content"><div className="section-heading"><p className="muted">프로젝트의 원본과 실행 이력입니다. 비교 입력은 위에서 따로 선택하며 업로드 시각으로 자동 교체하지 않습니다.</p><Button variant="outline" onClick={() => setMetadata(true)}><FileJson size={16} />PC CLI 메타데이터</Button></div>{action.feedback}
     {scoped.length ? <div className="table-scroll"><table><thead><tr><th>실행 / 원본</th><th>ECO_NUM</th><th>Corner</th><th>상태 / 등록</th><th>원본 / 메타데이터</th></tr></thead><tbody>{scoped.map(upload => { const ecoVal = text(object(object(upload.input_contract).metadata).eco_num).trim(); return <tr key={upload.id}><td><strong>{upload.execution_name || upload.original_filename || '이름 미확인'}</strong></td><td>{ecoVal ? <span className="tracking-eco-pill">{ecoVal}</span> : <span className="text-muted">—</span>}</td><td>{formatCornerLabel(upload)}{isPowerLayerUpload(upload) && <span className="tracking-eco-pill" style={{ marginLeft: '0.4rem' }}>Power 레이어</span>}</td><td><Badge value={upload.state} /><small>{date(upload.created_at)}</small></td><td><div className="actions"><Button variant="ghost" size="sm" onClick={() => setDetail(upload)}>메타데이터</Button><Button variant="ghost" size="icon-sm" aria-label={`${upload.execution_name || upload.id} 원본 gzip 다운로드`} disabled={action.busy} onClick={() => action.run(() => download(upload), '원본 다운로드를 요청했습니다.')}><Download size={16} /></Button>{allowDelete && <Button variant="ghost" size="icon-sm" aria-label={`${upload.execution_name || upload.id} CSV 삭제`} disabled={action.busy} onClick={() => setDeleting(upload)}><Trash2 size={15} /></Button>}</div></td></tr> })}</tbody></table></div> : <Empty title="이 프로젝트에 업로드가 없습니다">비교할 Block·버전의 수치 연결을 준비한 뒤 PC CLI용 메타데이터를 만드세요. 브라우저에서 VWP 서버로 직접 업로드하지 않습니다.</Empty>}
@@ -58,7 +59,7 @@ function UploadDeleteModal({ auth, upload, onClose, onDeleted }: { auth: Auth; u
     setLoading(true); setError(''); setForce(false)
     request(auth, `/uploads/${encodeURIComponent(upload.id)}/delete-preview`, uploadDeletePreviewSchema)
       .then(data => { if (active) setPreview(data) })
-      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : String(cause)) })
+      .catch(cause => { if (active) setError(extractErrorMessage(cause, String(cause))) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [auth, upload.id])

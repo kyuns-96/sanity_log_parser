@@ -12,31 +12,28 @@ DATA & SECURITY BOUNDARY:
 """
 from __future__ import annotations
 
-from array import array
-from collections import deque
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-import math
 import os
 import struct
 from typing import Literal, Sequence
 from uuid import UUID
-import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 from ._pack_common import (
     PACK_FRAME_HEADER as SCAN_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as SCAN_PACK_HEADER_SIZE,
     PackFrameSpec,
     compress_zlib_deterministic,
+    dequantize_coord_u16,
     is_printable_ascii as _is_printable,
     pack_blocks_into_cdc_parts,
+    quantize_coord_u16,
 )
-from .cts_pack import dequantize_coord_u16, quantize_coord_u16
 from .scan_resolver import ScanElementKind, ScanSourceTool
 
 SCAN_PACK_MAGIC = b"DAFPSCAN"
@@ -303,75 +300,18 @@ def encode_scan_chain_polyline(
     flags: Sequence[int],
     die_bbox_um: tuple[float, float, float, float],
 ) -> bytes:
-    """Encode a chain polyline into compact zlib-compressed quantized `u16` arrays."""
+    """Encode a chain polyline into compact zlib-compressed quantized `u16` arrays via Rust."""
     n = len(coords_um)
     if len(flags) != n:
         raise ValueError("flags length must equal coords_um length.")
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "encode_scan_chain_polyline_rs"):
-        return bytes(
-            rs_mod.encode_scan_chain_polyline_rs(
-                [(float(cx), float(cy)) for cx, cy in coords_um],
-                [int(f) & 0xFF for f in flags],
-                (float(die_bbox_um[0]), float(die_bbox_um[1]), float(die_bbox_um[2]), float(die_bbox_um[3])),
-            )
+    rs_mod = require_rust_accel()
+    return bytes(
+        rs_mod.encode_scan_chain_polyline_rs(
+            [(float(cx), float(cy)) for cx, cy in coords_um],
+            [int(f) & 0xFF for f in flags],
+            (float(die_bbox_um[0]), float(die_bbox_um[1]), float(die_bbox_um[2]), float(die_bbox_um[3])),
         )
-    x0, y0, x1, y1 = die_bbox_um
-    xs = array("H")
-    ys = array("H")
-    fs = bytearray(n)
-    for i, (cx, cy) in enumerate(coords_um):
-        xs.append(quantize_coord_u16(cx, x0, x1))
-        ys.append(quantize_coord_u16(cy, y0, y1))
-        fs[i] = int(flags[i]) & 0xFF
-    if struct.pack("<H", 1) != array("H", [1]).tobytes():
-        xs.byteswap()
-        ys.byteswap()
-    raw = SCAN_CHAIN_POLY_HEADER.pack(n, 1) + xs.tobytes() + ys.tobytes() + bytes(fs)
-    return compress_zlib_deterministic(raw, 6)
-
-
-def decode_scan_chain_polyline(
-    comp_bytes: bytes,
-    die_bbox_um: tuple[float, float, float, float],
-) -> tuple[list[tuple[float, float]], list[int]]:
-    """Decode a compressed chain polyline back to `(coords_um, flags)`."""
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "decode_scan_chain_polyline_rs"):
-        try:
-            coords, fs = rs_mod.decode_scan_chain_polyline_rs(
-                bytes(comp_bytes),
-                (float(die_bbox_um[0]), float(die_bbox_um[1]), float(die_bbox_um[2]), float(die_bbox_um[3])),
-            )
-            return list(coords), list(fs)
-        except ValueError as exc:
-            raise DomainError(str(exc), code="invalid_scan_pack", status_code=422) from exc
-    raw = zlib.decompress(comp_bytes)
-    if len(raw) < SCAN_CHAIN_POLY_HEADER.size:
-        raise DomainError("Truncated scan chain polyline payload.", code="invalid_scan_pack", status_code=422)
-    n, ver = SCAN_CHAIN_POLY_HEADER.unpack_from(raw, 0)
-    if ver != 1:
-        raise DomainError(f"Unsupported scan chain polyline version {ver}.", code="invalid_scan_pack", status_code=422)
-    expected = SCAN_CHAIN_POLY_HEADER.size + n * 5
-    if len(raw) != expected:
-        raise DomainError("Scan chain polyline length mismatch.", code="invalid_scan_pack", status_code=422)
-    off = SCAN_CHAIN_POLY_HEADER.size
-    xs = array("H")
-    xs.frombytes(raw[off : off + n * 2])
-    off += n * 2
-    ys = array("H")
-    ys.frombytes(raw[off : off + n * 2])
-    off += n * 2
-    if struct.pack("<H", 1) != array("H", [1]).tobytes():
-        xs.byteswap()
-        ys.byteswap()
-    fs = list(raw[off : off + n])
-    x0, y0, x1, y1 = die_bbox_um
-    coords = [
-        (round(dequantize_coord_u16(xs[i], x0, x1), 2), round(dequantize_coord_u16(ys[i], y0, y1), 2))
-        for i in range(n)
-    ]
-    return coords, fs
+    )
 
 
 def compute_occ_clustering(
@@ -380,208 +320,62 @@ def compute_occ_clustering(
     *,
     threshold_um: float | None = None,
 ) -> tuple[list[ScanElementEntry], OccClusterSummary]:
-    """Compute inter-OCC spatial clustering (single-linkage Euclidean center distance) and pairwise metrics."""
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "compute_occ_clustering_rs"):
-        rs_in = [
-            (
-                int(el.id),
-                float(el.cx_um),
-                float(el.cy_um),
-                (float(el.bbox_um[0]), float(el.bbox_um[1]), float(el.bbox_um[2]), float(el.bbox_um[3])),
-                el.clock_domain,
-            )
-            for el in occ_elements
-        ]
-        rs_out = rs_mod.compute_occ_clustering_rs(
-            rs_in,
-            (float(die_bbox_um[0]), float(die_bbox_um[1]), float(die_bbox_um[2]), float(die_bbox_um[3])),
-            float(threshold_um) if threshold_um is not None else None,
+    """Compute inter-OCC spatial clustering (single-linkage Euclidean center distance) and pairwise metrics via Rust."""
+    rs_mod = require_rust_accel()
+    rs_in = [
+        (
+            int(el.id),
+            float(el.cx_um),
+            float(el.cy_um),
+            (float(el.bbox_um[0]), float(el.bbox_um[1]), float(el.bbox_um[2]), float(el.bbox_um[3])),
+            el.clock_domain,
         )
-        thresh_rs = float(rs_out["threshold_um"])
-        if not occ_elements:
-            return [], OccClusterSummary(occ_count=0, default_threshold_um=thresh_rs)
-        updated_occs = [
-            el.model_copy(
-                update={
-                    "nearest_peer_um": nv,
-                    "nearest_peer_id": np_id,
-                    "cluster_id": cid,
-                }
-            )
-            for el, (nv, np_id, cid) in zip(occ_elements, rs_out["per_occ"])
-        ]
-        clusters = [
-            OccClusterEntry(
-                cluster_id=c[0],
-                occ_ids=list(c[1]),
-                size=c[2],
-                bbox_um=tuple(c[3]),
-                cx_um=c[4],
-                cy_um=c[5],
-                span_um=c[6],
-                mean_pair_um=c[7],
-                min_pair_um=c[8],
-                clock_domains=list(c[9]),
-            )
-            for c in rs_out["clusters"]
-        ]
-        summary = OccClusterSummary(
-            occ_count=len(occ_elements),
-            default_threshold_um=thresh_rs,
-            clustered_occ_count=int(rs_out["clustered_occ_count"]),
-            cluster_count=len(clusters),
-            max_cluster_size=int(rs_out["max_cluster_size"]),
-            min_pair_um=rs_out["min_pair_um"],
-            median_nnd_um=rs_out["median_nnd_um"],
-            max_pair_um=rs_out["max_pair_um"],
-            hull_bbox_um=tuple(rs_out["hull_bbox_um"]) if rs_out["hull_bbox_um"] is not None else None,
-            spread_area_ratio=float(rs_out["spread_area_ratio"]),
-            clusters=clusters,
+        for el in occ_elements
+    ]
+    rs_out = rs_mod.compute_occ_clustering_rs(
+        rs_in,
+        (float(die_bbox_um[0]), float(die_bbox_um[1]), float(die_bbox_um[2]), float(die_bbox_um[3])),
+        float(threshold_um) if threshold_um is not None else None,
+    )
+    thresh_rs = float(rs_out["threshold_um"])
+    if not occ_elements:
+        return [], OccClusterSummary(occ_count=0, default_threshold_um=thresh_rs)
+    updated_occs = [
+        el.model_copy(
+            update={
+                "nearest_peer_um": nv,
+                "nearest_peer_id": np_id,
+                "cluster_id": cid,
+            }
         )
-        return updated_occs, summary
-    x0, y0, x1, y1 = die_bbox_um
-    die_w = max(1e-6, x1 - x0)
-    die_h = max(1e-6, y1 - y0)
-    die_diag = math.hypot(die_w, die_h)
-    die_area = die_w * die_h
-    thresh = round(max(20.0, die_diag * 0.05), 1) if threshold_um is None else max(1.0, float(threshold_um))
-
-    n = len(occ_elements)
-    if n == 0:
-        return [], OccClusterSummary(occ_count=0, default_threshold_um=thresh)
-
-    # Pairwise Euclidean center distances & nearest neighbor per OCC
-    adj: list[list[int]] = [[] for _ in range(n)]
-    nnd_list: list[float] = []
-    nnd_peer: list[int | None] = [None] * n
-    nnd_val: list[float | None] = [None] * n
-    min_pair: float | None = None
-    max_pair: float | None = None
-
-    for i in range(n):
-        best_d = float("inf")
-        best_j: int | None = None
-        xi, yi = occ_elements[i].cx_um, occ_elements[i].cy_um
-        for j in range(n):
-            if i == j:
-                continue
-            d = math.hypot(xi - occ_elements[j].cx_um, yi - occ_elements[j].cy_um)
-            if d < best_d:
-                best_d = d
-                best_j = occ_elements[j].id
-            if j > i:
-                if min_pair is None or d < min_pair:
-                    min_pair = d
-                if max_pair is None or d > max_pair:
-                    max_pair = d
-                if d <= thresh:
-                    adj[i].append(j)
-                    adj[j].append(i)
-        if best_j is not None:
-            nnd_val[i] = round(best_d, 2)
-            nnd_peer[i] = best_j
-            nnd_list.append(best_d)
-
-    # Connected components (size >= 2 are clusters)
-    visited = [False] * n
-    raw_clusters: list[list[int]] = []
-    for i in range(n):
-        if visited[i]:
-            continue
-        comp: list[int] = []
-        q: deque[int] = deque([i])
-        visited[i] = True
-        while q:
-            u = q.popleft()
-            comp.append(u)
-            for v in adj[u]:
-                if not visited[v]:
-                    visited[v] = True
-                    q.append(v)
-        if len(comp) >= 2:
-            raw_clusters.append(sorted(comp))
-
-    # Build OccClusterEntry list sorted by (-size, span_um, min_occ_id)
-    cluster_rows: list[tuple[tuple[int, float, int], list[int], OccClusterEntry]] = []
-    for comp in raw_clusters:
-        bx0 = min(occ_elements[i].bbox_um[0] for i in comp)
-        by0 = min(occ_elements[i].bbox_um[1] for i in comp)
-        bx1 = max(occ_elements[i].bbox_um[2] for i in comp)
-        by1 = max(occ_elements[i].bbox_um[3] for i in comp)
-        cx = sum(occ_elements[i].cx_um for i in comp) / len(comp)
-        cy = sum(occ_elements[i].cy_um for i in comp) / len(comp)
-        span = math.hypot(bx1 - bx0, by1 - by0)
-        pair_dists: list[float] = []
-        for idx_a in range(len(comp)):
-            ia = comp[idx_a]
-            for idx_b in range(idx_a + 1, len(comp)):
-                ib = comp[idx_b]
-                pair_dists.append(
-                    math.hypot(occ_elements[ia].cx_um - occ_elements[ib].cx_um, occ_elements[ia].cy_um - occ_elements[ib].cy_um)
-                )
-        mean_p = sum(pair_dists) / len(pair_dists) if pair_dists else 0.0
-        min_p = min(pair_dists) if pair_dists else 0.0
-        domains = sorted({occ_elements[i].clock_domain for i in comp if occ_elements[i].clock_domain})[:64]
-        occ_ids = [occ_elements[i].id for i in comp]
-        entry = OccClusterEntry(
-            cluster_id=0,
-            occ_ids=occ_ids,
-            size=len(comp),
-            bbox_um=(round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)),
-            cx_um=round(cx, 2),
-            cy_um=round(cy, 2),
-            span_um=round(span, 2),
-            mean_pair_um=round(mean_p, 2),
-            min_pair_um=round(min_p, 2),
-            clock_domains=domains,
+        for el, (nv, np_id, cid) in zip(occ_elements, rs_out["per_occ"])
+    ]
+    clusters = [
+        OccClusterEntry(
+            cluster_id=c[0],
+            occ_ids=list(c[1]),
+            size=c[2],
+            bbox_um=tuple(c[3]),
+            cx_um=c[4],
+            cy_um=c[5],
+            span_um=c[6],
+            mean_pair_um=c[7],
+            min_pair_um=c[8],
+            clock_domains=list(c[9]),
         )
-        cluster_rows.append(((-len(comp), span, occ_ids[0]), comp, entry))
-
-    cluster_rows.sort(key=lambda r: r[0])
-    idx_to_cluster: dict[int, int] = {}
-    clusters: list[OccClusterEntry] = []
-    for cid, (_, comp, entry) in enumerate(cluster_rows):
-        clusters.append(entry.model_copy(update={"cluster_id": cid}))
-        for idx_i in comp:
-            idx_to_cluster[idx_i] = cid
-
-    updated_occs: list[ScanElementEntry] = []
-    for i, el in enumerate(occ_elements):
-        updated_occs.append(
-            el.model_copy(
-                update={
-                    "nearest_peer_um": nnd_val[i],
-                    "nearest_peer_id": nnd_peer[i],
-                    "cluster_id": idx_to_cluster.get(i),
-                }
-            )
-        )
-
-    hx0 = min(el.bbox_um[0] for el in occ_elements)
-    hy0 = min(el.bbox_um[1] for el in occ_elements)
-    hx1 = max(el.bbox_um[2] for el in occ_elements)
-    hy1 = max(el.bbox_um[3] for el in occ_elements)
-    hull_area = max(0.0, hx1 - hx0) * max(0.0, hy1 - hy0)
-    spread_ratio = min(1.0, max(0.0, hull_area / die_area)) if die_area > 0 else 0.0
-
-    median_nnd: float | None = None
-    if nnd_list:
-        s_nnd = sorted(nnd_list)
-        mid = len(s_nnd) // 2
-        median_nnd = round(s_nnd[mid] if len(s_nnd) % 2 == 1 else 0.5 * (s_nnd[mid - 1] + s_nnd[mid]), 2)
-
+        for c in rs_out["clusters"]
+    ]
     summary = OccClusterSummary(
-        occ_count=n,
-        default_threshold_um=thresh,
-        clustered_occ_count=len(idx_to_cluster),
+        occ_count=len(occ_elements),
+        default_threshold_um=thresh_rs,
+        clustered_occ_count=int(rs_out["clustered_occ_count"]),
         cluster_count=len(clusters),
-        max_cluster_size=max((c.size for c in clusters), default=0),
-        min_pair_um=round(min_pair, 2) if min_pair is not None else None,
-        median_nnd_um=median_nnd,
-        max_pair_um=round(max_pair, 2) if max_pair is not None else None,
-        hull_bbox_um=(round(hx0, 2), round(hy0, 2), round(hx1, 2), round(hy1, 2)),
-        spread_area_ratio=round(spread_ratio, 4),
+        max_cluster_size=int(rs_out["max_cluster_size"]),
+        min_pair_um=rs_out["min_pair_um"],
+        median_nnd_um=rs_out["median_nnd_um"],
+        max_pair_um=rs_out["max_pair_um"],
+        hull_bbox_um=tuple(rs_out["hull_bbox_um"]) if rs_out["hull_bbox_um"] is not None else None,
+        spread_area_ratio=float(rs_out["spread_area_ratio"]),
         clusters=clusters,
     )
     return updated_occs, summary

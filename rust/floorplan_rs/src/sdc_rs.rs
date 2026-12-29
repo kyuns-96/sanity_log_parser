@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::util::maybe_gunzip_bytes;
+use crate::util::{maybe_gunzip_bytes, push_json_str};
 
 // ---------------------------------------------------------------------------
 // Exact Python `fnmatch.fnmatchcase` glob matcher (ASCII fast-path + UTF-8)
@@ -1135,25 +1135,6 @@ fn parse_sdc_into(
 // ---------------------------------------------------------------------------
 // Zero-dependency UTF-8 JSON serializer for SdcData -> Pydantic model_validate_json
 // ---------------------------------------------------------------------------
-
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
 
 fn push_json_opt_f64(out: &mut String, v: Option<f64>) {
     match v {

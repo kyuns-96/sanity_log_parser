@@ -2,7 +2,13 @@
  * Pure browser-side `DATIM1` v1 binary pack decoder using native `DecompressionStream('gzip')`.
  * Keeps OA server CPU/RAM at ~0% while decoding 50k+ violating endpoints in milliseconds on client.
  */
-import { inflateGzip } from '../floorplan/binaryPackCommon'
+import {
+  decodeFrontCodedStrings,
+  inflateGzip,
+  readSvarints,
+  readUvarint,
+  readUvarints,
+} from '../floorplan/binaryPackCommon'
 import type {
   DecodedTimingEndpoint,
   DecodedTimingPack,
@@ -15,82 +21,25 @@ const DATIM_MAGIC = [0x44, 0x41, 0x54, 0x49, 0x4d, 0x31, 0x00, 0x01] // "DATIM1\
 const DATIM_HEADER_SIZE = 16
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
 
-function readUvar(bytes: Uint8Array, pos: number): [number, number] {
-  let shift = 0
-  let val = 0
-  const n = bytes.length
-  while (pos < n) {
-    const b = bytes[pos++]
-    // Use multiplication for >31-bit values safely within IEEE-754 safe int range
-    val += (b & 0x7f) * (shift < 28 ? 1 << shift : Math.pow(2, shift))
-    if (b < 0x80) return [val, pos]
-    shift += 7
-    if (shift > 56) throw new Error('Corrupt DATIM1 varint')
-  }
-  throw new Error('Truncated DATIM1 varint')
-}
-
-function zzDec(v: number): number {
-  const half = Math.floor(v / 2)
-  return (v % 2) === 0 ? half : -(half + 1)
-}
-
 function readBytes(bytes: Uint8Array, pos: number): [Uint8Array, number] {
-  const [len, next] = readUvar(bytes, pos)
+  const [len, next] = readUvarint(bytes, pos)
   const end = next + len
   if (end > bytes.length) throw new Error('Truncated DATIM1 byte slice')
   return [bytes.subarray(next, end), end]
 }
 
 function decodeFrontCoded(slice: Uint8Array, count: number): string[] {
-  const out: string[] = new Array(count)
-  let pos = 0
-  let prev = new Uint8Array(0)
-  for (let i = 0; i < count; i++) {
-    let lcp: number
-    let slen: number
-    ;[lcp, pos] = readUvar(slice, pos)
-    ;[slen, pos] = readUvar(slice, pos)
-    const end = pos + slen
-    if (lcp > prev.length || end > slice.length) {
-      throw new Error('Corrupt DATIM1 front-coded string column')
-    }
-    const cur = new Uint8Array(lcp + slen)
-    if (lcp > 0) cur.set(prev.subarray(0, lcp), 0)
-    if (slen > 0) cur.set(slice.subarray(pos, end), lcp)
-    pos = end
-    prev = cur
-    out[i] = textDecoder.decode(cur)
-  }
-  return out
+  return decodeFrontCodedStrings(slice, 0, count, 'varint')[0]
 }
 
 function readUvarCol(bytes: Uint8Array, pos: number, count: number): [number[], number] {
   const [slice, next] = readBytes(bytes, pos)
-  const out: number[] = new Array(count)
-  let cp = 0
-  for (let i = 0; i < count; i++) {
-    ;[out[i], cp] = readUvar(slice, cp)
-  }
-  return [out, next]
+  return [readUvarints(slice, 0, count)[0], next]
 }
 
 function readSvarCol(bytes: Uint8Array, pos: number, count: number, delta = false): [number[], number] {
   const [slice, next] = readBytes(bytes, pos)
-  const out: number[] = new Array(count)
-  let cp = 0
-  let prev = 0
-  for (let i = 0; i < count; i++) {
-    let z: number
-    ;[z, cp] = readUvar(slice, cp)
-    let v = zzDec(z)
-    if (delta) {
-      v = prev + v
-      prev = v
-    }
-    out[i] = v
-  }
-  return [out, next]
+  return [readSvarints(slice, 0, count, delta)[0], next]
 }
 
 const iToPs = (v: number): number => Math.round(v) / 10

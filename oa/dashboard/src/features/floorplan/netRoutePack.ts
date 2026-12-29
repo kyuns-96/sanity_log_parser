@@ -20,7 +20,6 @@ export const NET_ROUTE_TAG_ADDED = 1
 export const NET_ROUTE_TAG_REMOVED = 2
 export const NET_ROUTE_TAG_MODIFIED_NEW = 3
 export const NET_ROUTE_TAG_MODIFIED_OLD = 4
-export const NET_ROUTE_TAG_NDR = 5
 
 export type NetRouteOverlayMode = 'viewport' | 'search' | 'diff'
 

@@ -1,3 +1,4 @@
+import { clamp, round1, round2 } from '@/lib/math'
 import {
   ensureCcw,
   orientedSize,
@@ -19,14 +20,6 @@ export type CornerKey = 'nw' | 'ne' | 'se' | 'sw'
 export type ResizeHandleKey = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
 const EPS = 0.05
-
-function round1(v: number): number {
-  return Math.round(v * 10) / 10
-}
-
-function round2(v: number): number {
-  return Math.round(v * 100) / 100
-}
 
 function snapCoord(v: number, grid: number): number {
   if (grid <= 0) return round1(v)
@@ -522,8 +515,8 @@ export function applyNormalizedPolygonToSubblock(
   const newW = Math.max(20, round1(maxU - minU))
   const newH = Math.max(20, round1(maxV - minV))
   const shifted: [number, number][] = cleaned.map(([u, v]) => [
-    Math.max(0, Math.min(newW, round2(u - minU))),
-    Math.max(0, Math.min(newH, round2(v - minV))),
+    clamp(round2(u - minU), 0, newW),
+    clamp(round2(v - minV), 0, newH),
   ])
 
   const [worldAnchorX, worldAnchorY] = transformLocalToWorld(minU, minV, sb.width, sb.height, sb.orient, sb.llx, sb.lly)
@@ -534,8 +527,8 @@ export function applyNormalizedPolygonToSubblock(
   const storePoly = !keepCollinear && isSimpleBoundingRectangle(shifted, newW, newH) ? null : shifted
   const shiftedPins = (sb.custom_pins || []).map(p => ({
     ...p,
-    x: Math.max(0, Math.min(newW, round2(p.x - minU))),
-    y: Math.max(0, Math.min(newH, round2(p.y - minV))),
+    x: clamp(round2(p.x - minU), 0, newW),
+    y: clamp(round2(p.y - minV), 0, newH),
   }))
 
   return {
@@ -592,13 +585,13 @@ export function insertPolygonEdgeVertex(
     const lo = Math.min(a[1], b[1]) + pad
     const hi = Math.max(a[1], b[1]) - pad
     const rawY = snapCoord(clickLocalV, snapGrid)
-    const clampedY = round2(Math.max(lo, Math.min(hi, rawY)))
+    const clampedY = round2(clamp(rawY, lo, hi))
     newPt = [round2(a[0]), clampedY]
   } else {
     const lo = Math.min(a[0], b[0]) + pad
     const hi = Math.max(a[0], b[0]) - pad
     const rawX = snapCoord(clickLocalU, snapGrid)
-    const clampedX = round2(Math.max(lo, Math.min(hi, rawX)))
+    const clampedX = round2(clamp(rawX, lo, hi))
     newPt = [clampedX, round2(a[1])]
   }
 

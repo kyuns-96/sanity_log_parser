@@ -73,7 +73,7 @@
 .fp-top-workspace {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 14px var(--fp-inspector-width, 430px);
+  grid-template-columns: minmax(0, 1fr) 14px var(--fp-inspector-width, var(--fp-top-inspector-default, 430px));
   column-gap: 0;
   row-gap: 12px;
   min-height: 580px;
@@ -97,7 +97,7 @@
   height: 56px;
 }
 @media (min-width: 2560px) {
-  .fp-top-workspace { --fp-inspector-width: 540px; }
+  body { --fp-top-inspector-default: 540px; }
 }
 
 .fp-top-canvas-shell {

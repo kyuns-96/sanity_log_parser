@@ -31,14 +31,6 @@ export type ProjectAccessEntry = {
   latestRequest?: AccessRequest
 }
 
-export function sanitizeAccessReason(raw: string): string {
-  return raw
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\x00-\x1f\x7f]/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-}
-
 function compareRequestsNewest(a: AccessRequest, b: AccessRequest): number {
   const ta = Date.parse(a.created_at || '') || 0
   const tb = Date.parse(b.created_at || '') || 0

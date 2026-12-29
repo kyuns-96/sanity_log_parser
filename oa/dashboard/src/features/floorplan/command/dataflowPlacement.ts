@@ -4,6 +4,7 @@
  * fixed macros and each other. Current locations of the moved macros and of std cells are not read, so
  * the same netlist always yields the same placement. Search is deterministic.
  */
+import { round2 } from '@/lib/math'
 import {
   evaluateSandboxState,
   orientedSize,
@@ -120,7 +121,6 @@ export type DataflowPlacementResult =
       anchored: boolean
     }
 
-const round2 = (n: number) => Math.round(n * 100) / 100
 const EDGES: AutoPlaceEdge[] = ['left', 'right', 'bottom', 'top']
 /** Side order used by `Sides`. */
 const SIDE: Record<AutoPlaceEdge, number> = { left: 0, bottom: 1, right: 2, top: 3 }

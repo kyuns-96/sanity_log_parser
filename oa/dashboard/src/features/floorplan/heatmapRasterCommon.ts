@@ -1,12 +1,269 @@
 /**
- * Shared heatmap rasterization primitives across `densityMap.ts` and `driveMapEngine.ts`:
+ * Shared heatmap rasterization primitives, Drive bin constants, CSV hierarchy lookup indexing,
+ * and coverage/SAT raster sum helpers across `densityMap.ts`, `driveMapEngine.ts`, and `heatmap/*`:
  * - Perceptual color ramp interpolation (`sampleColorRamp`, `sampleColorRampInto`)
  * - Density-weighted coarse `g x g` bilinear grid sampling (`sampleCoarseBilinear`, `sampleCoarseBilinearChannels`)
  * - Offscreen `<canvas>` masked die rasterizer (`maxOutLong = 2048`, Y-flipped CAD world coords -> `ImageData` -> PNG `dataUrl`)
  * - 4x upsampled coarse bin grid fallback rasterizer
+ * - Canonical Drive strength bin keys/weights & DEF/CSV hierarchy path reconciliation
+ *   (`normalizeHierPath`, `stripHierRootPrefix`, `buildCsvHierarchyIndex`, `buildCsvVtSixLookup`)
+ * - High-res `CellPackStore` coverage/attribute raster sum & integral image (`buildRasterSum`, `buildSat`, `rasterToBins`, `sampleCoarseUtil`)
  */
 
+import type { CellPackStore } from './cellPack'
+import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
+
 export type ColorRampStop = readonly [t: number, r: number, g: number, b: number]
+
+export const DRIVE_SUB1X_BIN_KEYS = ['D0P5', 'D0P7'] as const
+export const DRIVE_D1_D3_BIN_KEYS = ['D1', 'D2', 'D3'] as const
+export const DRIVE_D4_PLUS_BIN_KEYS = ['D4', 'D5', 'D6', 'D7', 'D8', 'D10', 'D12', 'D14', 'D16'] as const
+export const DRIVE_D8_PLUS_BIN_KEYS = ['D8', 'D10', 'D12', 'D14', 'D16'] as const
+
+export const DRIVE_BIN_WEIGHTS: Readonly<Record<string, number>> = {
+  D0P5: 0.5,
+  D0P7: 0.7,
+  D1: 1.0,
+  D2: 2.0,
+  D3: 3.0,
+  D4: 4.0,
+  D5: 5.0,
+  D6: 6.0,
+  D7: 7.0,
+  D8: 8.0,
+  D10: 10.0,
+  D12: 12.0,
+  D14: 14.0,
+  D16: 16.0,
+}
+
+export function parseFinitePct(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return null
+  return Math.max(0, Math.min(100, n))
+}
+
+export function sumDriveBinsPct(
+  bins: Record<string, string | number> | null | undefined,
+  keys: readonly string[],
+  parsePct: (raw: unknown) => number | null = parseFinitePct,
+): number | null {
+  if (!bins) return null
+  let total = 0
+  let found = false
+  for (const k of keys) {
+    const v = parsePct(bins[k])
+    if (v !== null) {
+      total += v
+      found = true
+    }
+  }
+  return found ? Math.max(0, Math.min(100, total)) : null
+}
+
+export type VtDetailBinKey = 'lvt' | 'lvt_llp' | 'rvt' | 'rvt_llp' | 'hvt' | 'hvt_llp'
+
+// [lvtReg, rvtReg, hvtReg, lvtLlp, rvtLlp, hvtLlp] mutually-exclusive fractions in [0, 1] (std-cell only area basis)
+export type VtSixTuple = readonly [number, number, number, number, number, number]
+
+export function pickVthDetailPct(
+  vth: Record<string, string | number | null | undefined> | null | undefined,
+  vtKey: VtDetailBinKey,
+): number | null {
+  if (!vth) return null
+  if (vtKey === 'lvt') return parseFinitePct(vth.vt_lvt_pct)
+  if (vtKey === 'lvt_llp') return parseFinitePct(vth.vt_lvt_llp_pct)
+  if (vtKey === 'rvt') return parseFinitePct(vth.vt_rvt_pct)
+  if (vtKey === 'rvt_llp') return parseFinitePct(vth.vt_rvt_llp_pct)
+  if (vtKey === 'hvt') return parseFinitePct(vth.vt_hvt_pct)
+  return parseFinitePct(vth.vt_hvt_llp_pct)
+}
+
+export function pickVthSix(
+  vth: Record<string, string | number | null | undefined> | null | undefined,
+): VtSixTuple | null {
+  if (!vth) return null
+  const l = pickVthDetailPct(vth, 'lvt')
+  const r = pickVthDetailPct(vth, 'rvt')
+  const h = pickVthDetailPct(vth, 'hvt')
+  const ll = pickVthDetailPct(vth, 'lvt_llp')
+  const rl = pickVthDetailPct(vth, 'rvt_llp')
+  const hl = pickVthDetailPct(vth, 'hvt_llp')
+  if (l === null && r === null && h === null && ll === null && rl === null && hl === null) return null
+  return [(l ?? 0) / 100, (r ?? 0) / 100, (h ?? 0) / 100, (ll ?? 0) / 100, (rl ?? 0) / 100, (hl ?? 0) / 100]
+}
+
+export function normalizeHierPath(raw: string | null | undefined): string {
+  return String(raw || '').replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+}
+
+export function stripHierRootPrefix(rawPath: string | null | undefined, rootPrefix: string): string {
+  const clean = normalizeHierPath(rawPath)
+  const cleanRoot = normalizeHierPath(rootPrefix)
+  if (cleanRoot && clean.startsWith(`${cleanRoot}/`)) {
+    return clean.slice(cleanRoot.length + 1)
+  }
+  return clean
+}
+
+export interface CsvHierarchyIndex<T> {
+  lookup: (rawPath: string) => T | null
+  lookupStrict: (rawPath: string) => T | null
+  hasAny: boolean
+  mapSize: number
+}
+
+export function buildCsvHierarchyIndex<T>(
+  metrics: FloorplanMetricsData | null | undefined,
+  extractValue: (inst: FloorplanMetricsData['instances'][number]) => T | null,
+  rootValue: T | null,
+  samplePaths?: readonly string[],
+  designName?: string,
+): CsvHierarchyIndex<T> {
+  const exactMap = new Map<string, T>()
+  const lowerMap = new Map<string, T>()
+  const instances = metrics?.instances || []
+
+  let rootPrefix = normalizeHierPath(metrics?.root_path)
+  if (!rootPrefix) {
+    const rootInst = instances.find(inst => inst.depth === 0 && normalizeHierPath(inst.path))
+    if (rootInst) rootPrefix = normalizeHierPath(rootInst.path)
+  }
+
+  const register = (key: string, val: T) => {
+    if (!key) return
+    if (!exactMap.has(key)) exactMap.set(key, val)
+    const lower = key.toLowerCase()
+    if (!lowerMap.has(lower)) lowerMap.set(lower, val)
+  }
+
+  for (const inst of instances) {
+    const val = extractValue(inst)
+    if (!val) continue
+    const clean = normalizeHierPath(inst.path)
+    if (!clean) continue
+    if (inst.depth === 0 && clean === rootPrefix) continue
+    if (rootPrefix && clean.startsWith(`${rootPrefix}/`)) {
+      const stripped = clean.slice(rootPrefix.length + 1)
+      if (stripped) register(stripped, val)
+    }
+    register(clean, val)
+  }
+
+  const lookupInMaps = (rawPath: string, prefix = ''): T | null => {
+    const clean = normalizeHierPath(rawPath)
+    if (!clean || clean === '(top)') return null
+    const target = prefix ? `${prefix}/${clean}` : clean
+    const minLen = prefix ? prefix.length + 1 : 0
+
+    const exact = exactMap.get(target)
+    if (exact !== undefined) return exact
+    let cur = target
+    while (cur.includes('/')) {
+      const idx = cur.lastIndexOf('/')
+      if (idx <= minLen) break
+      cur = cur.slice(0, idx)
+      const hit = exactMap.get(cur)
+      if (hit !== undefined) return hit
+    }
+
+    const lowerTarget = target.toLowerCase()
+    const lowerExact = lowerMap.get(lowerTarget)
+    if (lowerExact !== undefined) return lowerExact
+    let lowerCur = lowerTarget
+    while (lowerCur.includes('/')) {
+      const idx = lowerCur.lastIndexOf('/')
+      if (idx <= minLen) break
+      lowerCur = lowerCur.slice(0, idx)
+      const hit = lowerMap.get(lowerCur)
+      if (hit !== undefined) return hit
+    }
+    return null
+  }
+
+  let activePrefix = ''
+  if (exactMap.size > 0 && samplePaths && samplePaths.length > 0) {
+    const validSamples: string[] = []
+    const seenSamples = new Set<string>()
+    for (const raw of samplePaths) {
+      const clean = normalizeHierPath(raw)
+      if (!clean || clean === '(top)' || seenSamples.has(clean)) continue
+      seenSamples.add(clean)
+      validSamples.push(clean)
+      if (validSamples.length >= 256) break
+    }
+    if (validSamples.length > 0) {
+      let directHits = 0
+      for (const s of validSamples) {
+        if (lookupInMaps(s) !== null) directHits += 1
+      }
+      if (directHits === 0) {
+        const candidatePrefixes = new Set<string>()
+        for (const k of exactMap.keys()) {
+          const s1 = k.indexOf('/')
+          if (s1 > 0) {
+            candidatePrefixes.add(k.slice(0, s1))
+            const s2 = k.indexOf('/', s1 + 1)
+            if (s2 > s1 + 1) candidatePrefixes.add(k.slice(0, s2))
+          }
+        }
+        const designLower = normalizeHierPath(designName).toLowerCase()
+        let bestPrefix = ''
+        let bestHits = 0
+        let bestMatchesDesign = false
+        let tieCount = 0
+        for (const pref of candidatePrefixes) {
+          let hits = 0
+          for (const s of validSamples) {
+            if (lookupInMaps(s, pref) !== null) hits += 1
+          }
+          if (hits === 0) continue
+          const leafLower = (pref.includes('/') ? pref.slice(pref.lastIndexOf('/') + 1) : pref).toLowerCase()
+          const matchesDesign = Boolean(designLower && leafLower === designLower)
+          if (hits > bestHits || (hits === bestHits && matchesDesign && !bestMatchesDesign)) {
+            bestPrefix = pref
+            bestHits = hits
+            bestMatchesDesign = matchesDesign
+            tieCount = 1
+          } else if (hits === bestHits && matchesDesign === bestMatchesDesign) {
+            tieCount += 1
+          }
+        }
+        const minNeeded = bestMatchesDesign ? 1 : Math.min(2, validSamples.length)
+        if (bestPrefix && bestHits >= minNeeded && (bestMatchesDesign || tieCount === 1)) {
+          activePrefix = bestPrefix
+        }
+      }
+    }
+  }
+
+  const hasAny = rootValue !== null || exactMap.size > 0
+  const lookupStrict = (rawPath: string): T | null => lookupInMaps(rawPath, activePrefix)
+  const lookup = (rawPath: string): T | null => lookupStrict(rawPath) ?? rootValue
+  return { lookup, lookupStrict, hasAny, mapSize: exactMap.size }
+}
+
+export function buildCsvVtSixLookup(
+  metrics: FloorplanMetricsData | null | undefined,
+  samplePaths?: readonly string[],
+  designName?: string,
+): { lookup: (rawPath: string) => VtSixTuple | null; rootSix: VtSixTuple | null; hasAny: boolean; hasLlp: boolean } {
+  const rootSix = pickVthSix(metrics?.root?.vth)
+  let hasLlp = Boolean(rootSix && (rootSix[3] > 0 || rootSix[4] > 0 || rootSix[5] > 0))
+  const idx = buildCsvHierarchyIndex(
+    metrics,
+    inst => {
+      const six = pickVthSix(inst.vth)
+      if (six && (six[3] > 0 || six[4] > 0 || six[5] > 0)) hasLlp = true
+      return six
+    },
+    rootSix,
+    samplePaths,
+    designName,
+  )
+  return { lookup: idx.lookup, rootSix, hasAny: idx.hasAny, hasLlp }
+}
 
 export function sampleColorRampInto(
   t: number,
@@ -147,8 +404,6 @@ export function computeHeatmapGridDims(
   const safeW = Math.max(1, dw)
   const safeH = Math.max(1, dh)
   const longUm = Math.max(safeW, safeH)
-  // Scale bin count with die size so large dies (5-10mm+) keep ~33 µm readout/KPI windows
-  // instead of collapsing to 167 µm coarse blocks, while small blocks (<= 2.4mm) keep 60 bins.
   const targetLong = Math.max(60, Math.min(300, Math.round(longUm / 33)))
   const cols = safeW >= safeH ? targetLong : Math.max(24, Math.round((safeW / safeH) * targetLong))
   const rows = safeH > safeW ? targetLong : Math.max(24, Math.round((safeH / safeW) * targetLong))
@@ -190,8 +445,6 @@ export function computeMaskedRasterDims(
   if (longSide > maxOutLong) {
     scale = maxOutLong / longSide
   } else if (longSide < minOutLong) {
-    // Upsample low-res legacy rasters (e.g. 256px / 512px) to >=1024px so 1x initial overview
-    // renders smooth contours with bilinear mask sampling instead of chunky mosaic blocks.
     scale = minOutLong / longSide
   }
   return {
@@ -378,4 +631,236 @@ export function rasterizeUpsampledCoarseToDataUrl(
       upsample,
     )
   })
+}
+
+export interface RasterSumBuffer {
+  buf: Float32Array
+  rw: number
+  rh: number
+  x0: number
+  y0: number
+  w: number
+  h: number
+}
+
+interface CachedRasterSum {
+  store: CellPackStore
+  covRev: number
+  vtLoadedCount: number
+  drvLoadedCount: number
+  nodeIdsRef: readonly number[]
+  nodeIdsLen: number
+  result: RasterSumBuffer | null
+}
+
+const rasterSumCache: CachedRasterSum[] = []
+
+export function buildRasterSum(
+  store: CellPackStore | null,
+  nodeIds: number[],
+): RasterSumBuffer | null {
+  if (!store || !nodeIds.length) return null
+  const covRev = store.coverageRev
+  const vtLoadedCount = store.loadedVtRasterCount
+  const drvLoadedCount = store.loadedDriveRasterCount
+  for (let i = 0; i < rasterSumCache.length; i++) {
+    const entry = rasterSumCache[i]
+    if (
+      entry.store === store
+      && entry.covRev === covRev
+      && entry.vtLoadedCount === vtLoadedCount
+      && entry.drvLoadedCount === drvLoadedCount
+      && entry.nodeIdsRef === nodeIds
+      && entry.nodeIdsLen === nodeIds.length
+    ) {
+      if (i > 0) {
+        rasterSumCache.splice(i, 1)
+        rasterSumCache.unshift(entry)
+      }
+      return entry.result
+    }
+  }
+  const idx = store.index
+  const [cw, ch] = idx.coverage.raster
+  const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+  const invDbu = 1 / idx.dbu
+  const covLong = Math.max(cw, ch)
+  const isFullDieNodes = nodeIds.length >= store.coverageMetaByNode.size
+
+  let result: RasterSumBuffer | null = null
+  if (isFullDieNodes) {
+    const vtIdx = store.isVtRasterReady ? idx.vt_raster : null
+    const drvIdx = store.isDriveRasterReady ? idx.drive_raster : null
+    const vtLong = vtIdx ? Math.max(vtIdx.raster[0], vtIdx.raster[1]) : 0
+    const drvLong = drvIdx ? Math.max(drvIdx.raster[0], drvIdx.raster[1]) : 0
+    if (vtIdx && vtLong > covLong && vtLong >= drvLong) {
+      const [rw, rh] = vtIdx.raster
+      const buf = new Float32Array(rw * rh)
+      let anyNonZero = false
+      for (const chName of vtIdx.channels) {
+        const blk = store.getVtRasterChannel(chName)
+        if (!blk) continue
+        for (let py = 0; py < blk.bh; py++) {
+          const gy = blk.by + py
+          if (gy < 0 || gy >= rh) continue
+          const srcRow = py * blk.bw
+          const dstRow = gy * rw
+          for (let px = 0; px < blk.bw; px++) {
+            const gx = blk.bx + px
+            if (gx < 0 || gx >= rw) continue
+            const v = blk.data[srcRow + px]
+            if (v > 0) {
+              anyNonZero = true
+              buf[dstRow + gx] += v / 255
+            }
+          }
+        }
+      }
+      if (anyNonZero) {
+        result = {
+          buf,
+          rw,
+          rh,
+          x0: dx0 * invDbu,
+          y0: dy0 * invDbu,
+          w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+          h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+        }
+      }
+    } else if (drvIdx && drvLong > covLong) {
+      const [rw, rh] = drvIdx.raster
+      const buf = new Float32Array(rw * rh)
+      let anyNonZero = false
+      for (const chName of drvIdx.channels) {
+        const blk = store.getDriveRasterChannel(chName)
+        if (!blk) continue
+        for (let py = 0; py < blk.bh; py++) {
+          const gy = blk.by + py
+          if (gy < 0 || gy >= rh) continue
+          const srcRow = py * blk.bw
+          const dstRow = gy * rw
+          for (let px = 0; px < blk.bw; px++) {
+            const gx = blk.bx + px
+            if (gx < 0 || gx >= rw) continue
+            const v = blk.data[srcRow + px]
+            if (v > 0) {
+              anyNonZero = true
+              buf[dstRow + gx] += v / 255
+            }
+          }
+        }
+      }
+      if (anyNonZero) {
+        result = {
+          buf,
+          rw,
+          rh,
+          x0: dx0 * invDbu,
+          y0: dy0 * invDbu,
+          w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+          h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+        }
+      }
+    }
+  }
+
+  if (!result) {
+    const rw = cw
+    const rh = ch
+    const buf = new Float32Array(rw * rh)
+    let anyCov = false
+    for (const nid of nodeIds) {
+      const cov = store.getCoverage(nid)
+      if (!cov) continue
+      anyCov = true
+      for (let py = 0; py < cov.bh; py++) {
+        const gy = cov.by + py
+        if (gy < 0 || gy >= rh) continue
+        const srcRow = py * cov.bw
+        const dstRow = gy * rw
+        for (let px = 0; px < cov.bw; px++) {
+          const gx = cov.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const v = cov.data[srcRow + px]
+          if (v > 0) buf[dstRow + gx] += v / 255
+        }
+      }
+    }
+    result = anyCov
+      ? {
+          buf,
+          rw,
+          rh,
+          x0: dx0 * invDbu,
+          y0: dy0 * invDbu,
+          w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+          h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+        }
+      : null
+  }
+  rasterSumCache.unshift({ store, covRev, vtLoadedCount, drvLoadedCount, nodeIdsRef: nodeIds, nodeIdsLen: nodeIds.length, result })
+  if (rasterSumCache.length > 3) rasterSumCache.length = 3
+  return result
+}
+
+export function buildSat(buf: Float32Array, rw: number, rh: number): Float64Array {
+  const satW = rw + 1
+  const sat = new Float64Array(satW * (rh + 1))
+  for (let ry = 0; ry < rh; ry++) {
+    let rowAcc = 0
+    const srcRow = ry * rw
+    const curRow = (ry + 1) * satW
+    const prevRow = ry * satW
+    for (let rx = 0; rx < rw; rx++) {
+      rowAcc += Math.min(1.0, buf[srcRow + rx])
+      sat[curRow + rx + 1] = sat[prevRow + rx + 1] + rowAcc
+    }
+  }
+  return sat
+}
+
+export function sampleCoarseUtil(scene: FloorplanScene, cols: number, rows: number): Float32Array | null {
+  const g = scene.density_grid_size
+  if (!(g > 0 && scene.density_grid.length === g * g)) return null
+  const out = new Float32Array(cols * rows)
+  for (let by = 0; by < rows; by++) {
+    const gy = Math.max(0, Math.min(g - 1, Math.floor(((by + 0.5) / rows) * g)))
+    for (let bx = 0; bx < cols; bx++) {
+      const gx = Math.max(0, Math.min(g - 1, Math.floor(((bx + 0.5) / cols) * g)))
+      out[by * cols + bx] = Math.max(0, Math.min(1, (Number(scene.density_grid[gy * g + gx]) || 0) / 100))
+    }
+  }
+  return out
+}
+
+export function rasterToBins(
+  r: RasterSumBuffer,
+  dieBbox: [number, number, number, number],
+  cols: number,
+  rows: number,
+): Float32Array {
+  const [x0, y0, x1, y1] = dieBbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+  const out = new Float32Array(cols * rows)
+  const cnt = new Uint32Array(cols * rows)
+  for (let ry = 0; ry < r.rh; ry++) {
+    const wy = r.y0 + ((ry + 0.5) / r.rh) * r.h
+    const by = Math.floor(((wy - y0) / dh) * rows)
+    if (by < 0 || by >= rows) continue
+    const rRow = ry * r.rw
+    const bRow = by * cols
+    for (let rx = 0; rx < r.rw; rx++) {
+      const wx = r.x0 + ((rx + 0.5) / r.rw) * r.w
+      const bx = Math.floor(((wx - x0) / dw) * cols)
+      if (bx < 0 || bx >= cols) continue
+      const bi = bRow + bx
+      out[bi] += Math.min(1.15, r.buf[rRow + rx])
+      cnt[bi] += 1
+    }
+  }
+  for (let i = 0; i < out.length; i++) {
+    if (cnt[i] > 0) out[i] = Math.min(1.0, out[i] / cnt[i])
+  }
+  return out
 }

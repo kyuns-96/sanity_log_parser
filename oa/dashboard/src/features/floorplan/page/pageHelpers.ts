@@ -1,14 +1,24 @@
 import { useLayoutEffect, useState, type RefObject } from 'react'
+import { clamp } from '@/lib/math'
+import type { CanvasHandle } from '../FloorplanCanvas'
 import type { InspectorTab } from '../FloorplanInspector'
+import type { PaneInitialViewConfig } from '../FloorplanSplitPane'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
+import type { DensityMapMode } from '../densityMap'
+import type { CtsColorMode, CtsPackStore } from '../ctsPack'
+import type { RoutingPackStore } from '../routingPack'
 import {
   BIST_CHECKLIST_ITEM_ID,
   type ChecklistViewConfig,
+  type ColorBy,
+  type FloorplanVersionDetail,
   type MacroOverride,
 } from '../floorplanApi'
 
 export const EMPTY_SELECTED_SET = new Set<string>()
 export const EMPTY_OVERRIDES_MAP = new Map<string, MacroOverride>()
+export const EMPTY_DATAPATHS: never[] = []
+export const EMPTY_REVIEW_PINS: never[] = []
 export const NOOP = () => {}
 export const NOOP_ASYNC = async () => {}
 
@@ -33,7 +43,7 @@ export function readStoredInspectorWidth(): number | null {
     if (raw === null || raw.trim() === '') return null
     const parsed = Number(raw)
     if (!Number.isFinite(parsed)) return null
-    return Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, parsed)))
+    return Math.round(clamp(parsed, INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH))
   } catch {
     return null
   }
@@ -147,5 +157,69 @@ export function useMeasuredStageBounds(
     }
   }, [enabled, isSplit, containerRef, splitHostRef, ...deps])
   return bounds
+}
+
+export function applyPaneInitialViewToCanvas(params: {
+  view: PaneInitialViewConfig
+  detail: FloorplanVersionDetail
+  expectedFpId?: string
+  canvasHandle: CanvasHandle | null
+  routingPackStore: RoutingPackStore | null
+  ctsPackStore: CtsPackStore | null
+  setRoutingPackRequested: (requested: boolean) => void
+  setColorBy: (next: ColorBy) => void
+  setActiveDensityMap: (next: DensityMapMode) => void
+  onEnableCts: (ctsColorBy?: CtsColorMode) => void
+  onDisableOverlaysForDensity: () => void
+}): boolean {
+  const {
+    view,
+    detail,
+    expectedFpId,
+    canvasHandle,
+    routingPackStore,
+    ctsPackStore,
+    setRoutingPackRequested,
+    setColorBy,
+    setActiveDensityMap,
+    onEnableCts,
+    onDisableOverlaysForDensity,
+  } = params
+  if (!detail.scene || !canvasHandle) return false
+  if (expectedFpId && detail.fp_version.id !== expectedFpId) return false
+  if (view.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) {
+    setRoutingPackRequested(true)
+    return false
+  }
+  if (view.ctsEnabled && detail.cts_pack && !ctsPackStore) return false
+
+  if (view.colorBy) setColorBy(view.colorBy)
+  if (view.ctsEnabled && ctsPackStore) {
+    setActiveDensityMap('off')
+    canvasHandle.applyViewState({ densityMap: 'off' })
+    onEnableCts(view.ctsColorBy)
+  } else if (view.densityMap !== undefined) {
+    const dm = view.densityMap
+    if (dm !== 'off') onDisableOverlaysForDensity()
+    setActiveDensityMap(dm)
+    canvasHandle.applyViewState({ densityMap: dm })
+    let rLayerId: number | undefined
+    if (dm === 'routing_density' && routingPackStore && view.routingLayer !== undefined) {
+      if (typeof view.routingLayer === 'number') {
+        rLayerId = view.routingLayer
+      } else {
+        const s = view.routingLayer.trim().toLowerCase()
+        const hit = routingPackStore.index.layers.find(l => l.name.toLowerCase() === s || l.kind === s)
+          || routingPackStore.index.layers.find(l => l.name.toLowerCase().includes(s))
+        if (hit) rLayerId = hit.id
+      }
+    }
+    canvasHandle.setHeatmapOptions({
+      ...(view.vtMinLvtPct !== undefined ? { vtMinLvtPct: view.vtMinLvtPct } : {}),
+      ...(rLayerId !== undefined ? { routingLayerId: rLayerId } : {}),
+      ...(view.routingMinPct !== undefined ? { routingMinPct: view.routingMinPct } : {}),
+    })
+  }
+  return true
 }
 

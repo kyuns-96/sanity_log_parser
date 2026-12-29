@@ -2,6 +2,7 @@ import { ArrowRight, Download } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { downloadText } from '@/lib/download'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { formatKoNumber as n } from '@/lib/utils'
 import PreservedSources from './PreservedSources'
@@ -48,12 +49,7 @@ export function WorkspaceReportDialog({
 }: WorkspaceReportDialogProps) {
   function downloadReport() {
     if (!report?.raw_report) return
-    const url = URL.createObjectURL(new Blob([report.raw_report], { type: 'text/plain;charset=utf-8' }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `${report.id}.rpt`
-    anchor.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    downloadText(report.raw_report, `${report.id}.rpt`, 'text/plain;charset=utf-8')
   }
 
   return (

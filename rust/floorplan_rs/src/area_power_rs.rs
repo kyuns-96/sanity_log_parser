@@ -3,17 +3,16 @@
 //! Supports both Mode 1 (`DAAP_MODE_STANDALONE`: 85/81/61/57-col) and Mode 2 (`DAAP_MODE_POWER_LAYER`:
 //! 26-col base-indexed layer) with exact RFC-4180 CSV byte-for-byte round-trip verification.
 
-use flate2::read::ZlibDecoder;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::io::Read;
 
 use crate::util::{
-    build_pool, encode_front_coded_uvar, gzip_compress_deterministic, push_bytes_prefixed,
-    push_svarint, zlib_compress,
+    build_pool, decode_front_coded_uvar, encode_front_coded_uvar, gzip_compress_deterministic,
+    push_bytes_prefixed, push_json_str_list, push_svarint, read_bytes_prefixed,
+    read_svarint, zlib_compress, zlib_decompress_bounded_strict,
 };
 
 const DAAP_MAGIC: &[u8; 8] = b"DAAP1\x00\x01\x00";
@@ -124,77 +123,18 @@ fn is_indep_power(name: &str) -> bool {
 }
 
 #[inline]
-fn read_uvar(data: &[u8], pos: &mut usize) -> Result<u64, String> {
-    let mut val = 0u64;
-    let mut shift = 0u32;
-    let len = data.len();
-    loop {
-        if *pos >= len {
-            return Err("Truncated varint (DAAP1).".to_string());
-        }
-        let b = data[*pos];
-        *pos += 1;
-        if shift == 63 && b > 1 {
-            return Err("Varint overflow (DAAP1).".to_string());
-        }
-        val |= ((b & 0x7F) as u64) << shift;
-        if (b & 0x80) == 0 {
-            return Ok(val);
-        }
-        shift += 7;
-        if shift > 63 {
-            return Err("Varint overflow (DAAP1).".to_string());
-        }
-    }
+fn read_bytes_slice<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String> {
+    read_bytes_prefixed(data, pos)
 }
 
 #[inline]
 fn read_svar(data: &[u8], pos: &mut usize) -> Result<i64, String> {
-    let z = read_uvar(data, pos)?;
-    Ok(((z >> 1) as i64) ^ (-((z & 1) as i64)))
-}
-
-#[inline]
-fn read_bytes_slice<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String> {
-    let len_u64 = read_uvar(data, pos)?;
-    let len = usize::try_from(len_u64).map_err(|_| "Truncated byte slice (DAAP1).".to_string())?;
-    if len > data.len().saturating_sub(*pos) {
-        return Err("Truncated byte slice (DAAP1).".to_string());
-    }
-    let end = *pos + len;
-    let sl = &data[*pos..end];
-    *pos = end;
-    Ok(sl)
+    read_svarint(data, pos)
 }
 
 #[inline]
 fn decode_front_coded_vec(data: &[u8], count: usize) -> Result<Vec<String>, String> {
-    if count > data.len() / 2 {
-        return Err("Corrupt front-coded string column (DAAP1).".to_string());
-    }
-    let mut out = Vec::with_capacity(count);
-    let mut pos = 0usize;
-    let mut prev: Vec<u8> = Vec::with_capacity(128);
-    for _ in 0..count {
-        let lcp = usize::try_from(read_uvar(data, &mut pos)?)
-            .map_err(|_| "Corrupt front-coded string column (DAAP1).".to_string())?;
-        let slen = usize::try_from(read_uvar(data, &mut pos)?)
-            .map_err(|_| "Corrupt front-coded string column (DAAP1).".to_string())?;
-        if lcp > prev.len() || slen > data.len().saturating_sub(pos) {
-            return Err("Corrupt front-coded string column (DAAP1).".to_string());
-        }
-        prev.truncate(lcp);
-        prev.extend_from_slice(&data[pos..pos + slen]);
-        pos += slen;
-        let s = std::str::from_utf8(&prev)
-            .map_err(|_| "Invalid UTF-8 in front-coded string column (DAAP1).".to_string())?
-            .to_owned();
-        out.push(s);
-    }
-    if pos != data.len() {
-        return Err("Trailing bytes in front-coded string column (DAAP1).".to_string());
-    }
-    Ok(out)
+    decode_front_coded_uvar(data, count)
 }
 
 #[inline]
@@ -716,36 +656,6 @@ fn decode_numeric_column_rs(
 
 // ── Minimal Deterministic JSON Encoder & Parser for DAAP1 Meta ───────────────
 
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn push_json_str_list(out: &mut String, items: &[String]) {
-    out.push('[');
-    for (i, s) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        push_json_str(out, s);
-    }
-    out.push(']');
-}
-
 fn build_meta_json(
     headers: &[String],
     row_count: usize,
@@ -1029,24 +939,7 @@ fn decode_daap_internal(
     }
 
     let body_limit = (max_uncompressed.saturating_mul(2).saturating_add(1_048_576)).min(512 * 1024 * 1024);
-    let mut dec = ZlibDecoder::new(&data[DAAP_HEADER_SIZE..]);
-    let mut raw_body = Vec::with_capacity(declared_len.min(body_limit));
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = dec
-            .read(&mut buf)
-            .map_err(|e| format!("Corrupt DAAP1 zlib stream: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        if raw_body.len() + n > body_limit {
-            return Err("DAAP1 body exceeds decompression limit.".to_string());
-        }
-        raw_body.extend_from_slice(&buf[..n]);
-    }
-    if (dec.total_in() as usize) != data.len() - DAAP_HEADER_SIZE {
-        return Err("Trailing bytes after DAAP1 zlib stream.".to_string());
-    }
+    let raw_body = zlib_decompress_bounded_strict(&data[DAAP_HEADER_SIZE..], body_limit)?;
     if raw_body.len() < 4 {
         return Err("Truncated DAAP1 metadata length.".to_string());
     }

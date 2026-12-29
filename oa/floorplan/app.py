@@ -23,10 +23,8 @@ from common.floorplan import (
     TopVisioParseRequest,
 )
 from .auto_placement_service import (
-    EvaluateLivePlacementInput,
     TopAutoPartitionInput,
     cancel_auto_placement_job,
-    evaluate_auto_placement_live,
     get_auto_placement_input_status,
     get_auto_placement_job,
     list_auto_placement_decisions,
@@ -38,10 +36,10 @@ from .auto_placement_service import (
 )
 from common.floorplan._rust_accel import get_rust_accel
 from common.sanity_common import ReviewError
-from common.sanity_db import Database as HostDatabase
 from oa.area_power.access import AreaAccess
 from oa.area_power.app import SafeAreaRoute, build_member_area_service, numeric_json_dumps
 from oa.area_power.service import Service
+from oa.common_artifacts import host_db_context
 from oa.confluence_pat_store import ConfluencePatStore
 from oa.sanity_access import require_mutation_request
 from oa.sanity_workspace import WorkspaceStore
@@ -64,7 +62,6 @@ from .service import (
     QueryNetRouteInfoInput,
     QueryNetRoutesBinaryInput,
     QueryNetRoutesInput,
-    ReadArtifactSlicesInput,
     ReadMultiArtifactSlicesInput,
     SaveBlockSettingsInput,
     SaveChecklistTemplateInput,
@@ -73,12 +70,9 @@ from .service import (
     SavePlacementProposalInput,
     SaveTopFloorplanPlanInput,
     SearchVersionCellsInput,
-    UploadWebAttachmentInput,
     delete_top_plan,
-    diff_version_net_routes,
     diff_version_net_routes_binary,
     execute_confluence_publish,
-    export_proposal_script,
     export_top_visio_vsdx,
     get_reusable_review_settings,
     get_top_catalog,
@@ -110,7 +104,6 @@ from .service import (
     save_top_plan,
     search_version_cells,
     search_version_connectivity,
-    upload_web_attachment,
 )
 
 
@@ -181,49 +174,28 @@ def _host_unit_area(identity: object, process_name: str | None) -> float | None:
     if not process_name:
         return None
     try:
-        store = getattr(identity, "access", None)
-        if store is not None:
-            procs = WorkspaceStore(store.db).list_processes()
-        else:
-            with HostDatabase("oa") as host:
-                procs = WorkspaceStore(host).list_processes()
+        with host_db_context(identity, optional=True) as db:
+            if db is None:
+                return None
+            procs = WorkspaceStore(db).list_processes()
         hit = next((p for p in procs if p.get("name") == process_name), None)
         return float(hit["unit_area"]) if hit and hit.get("unit_area") else None
     except Exception:
         return None
 
 
+@contextmanager
 def _pat_store_context(identity: object):
-    store = getattr(identity, "access", None)
     local_mode = getattr(identity, "auth_method", None) == "local_token"
-    if store is not None:
-        return ConfluencePatStore(store.db, local_mode=local_mode), None
-    host = HostDatabase("oa")
-    host.__enter__()
-    tx = host.transaction()
-    tx.__enter__()
-    return ConfluencePatStore(host, local_mode=local_mode), (tx, host)
-
-
-def _close_pat_context(ctx) -> None:
-    if ctx is not None:
-        tx, host = ctx
-        try:
-            tx.__exit__(None, None, None)
-        finally:
-            host.__exit__(None, None, None)
+    with host_db_context(identity, transaction=True) as db:
+        yield ConfluencePatStore(db, local_mode=local_mode)
 
 
 def _make_ws_store_dep(store_cls):
     @contextmanager
     def _dep(identity: object):
-        store = getattr(identity, "access", None)
-        if store is not None:
-            yield store_cls(store.db)
-            return
-        with HostDatabase("oa") as host:
-            with host.transaction():
-                yield store_cls(host)
+        with host_db_context(identity, transaction=True) as db:
+            yield store_cls(db)
 
     return _dep
 
@@ -252,29 +224,20 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     @router.get("/pat")
     def pat_status_route(ctx=Depends(context)):
         _, identity = ctx
-        pat_store, handle = _pat_store_context(identity)
-        try:
+        with _pat_store_context(identity) as pat_store:
             return json_resp(pat_store.status(identity.user_id))
-        finally:
-            _close_pat_context(handle)
 
     @router.post("/pat")
     def pat_save_route(body: PatSaveInput, ctx=Depends(context)):
         _, identity = ctx
-        pat_store, handle = _pat_store_context(identity)
-        try:
+        with _pat_store_context(identity) as pat_store:
             return json_resp(pat_store.save(identity.user_id, body.token, body.expected_revision))
-        finally:
-            _close_pat_context(handle)
 
     @router.post("/pat/remove")
     def pat_remove_route(body: PatRemoveInput, ctx=Depends(context)):
         _, identity = ctx
-        pat_store, handle = _pat_store_context(identity)
-        try:
+        with _pat_store_context(identity) as pat_store:
             return json_resp(pat_store.remove(identity.user_id, body.expected_revision))
-        finally:
-            _close_pat_context(handle)
 
     @router.get("/overview")
     def overview_route(ctx=Depends(context)):
@@ -286,11 +249,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         svc, identity = ctx
         pat_info = {"registered": False, "revision": 0, "updated_at": None}
         try:
-            pat_store, handle = _pat_store_context(identity)
-            try:
+            with _pat_store_context(identity) as pat_store:
                 pat_info = pat_store.status(identity.user_id)
-            finally:
-                _close_pat_context(handle)
         except ReviewError:
             pass
         return json_resp(get_workspace_overview(svc, project_id, block_id=block_id, pat_status=pat_info))
@@ -459,25 +419,6 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         )
         return _binary_route_response(request, payload, pre_gzipped=is_gz)
 
-    @router.get("/versions/{fp_version_id}/nets/diff")
-    def diff_net_routes_route(
-        fp_version_id: UUID,
-        compare_fp_version_id: UUID = Query(...),
-        max_changed_nets: int = Query(default=500, ge=1, le=5000),
-        include_geometry: bool = Query(default=False),
-        ctx=Depends(context),
-    ):
-        svc, _ = ctx
-        return json_resp(
-            diff_version_net_routes(
-                svc,
-                fp_version_id,
-                compare_fp_version_id,
-                max_changed_nets=max_changed_nets,
-                include_geometry=include_geometry,
-            )
-        )
-
     @router.get("/versions/{fp_version_id}/nets/diff/binary")
     def diff_net_routes_binary_route(
         request: Request,
@@ -531,7 +472,6 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         art = read_artifact_binary(
             svc,
             artifact_id,
-            thumbnail=False,
             byte_offset=req_offset,
             byte_length=req_length,
             accept_gzip=accept_gzip and not is_http_range and req_offset is None and req_length is None,
@@ -567,38 +507,6 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             content=packed,
             media_type="application/octet-stream",
             headers={"Cache-Control": "private, no-store"},
-        )
-
-    @router.post("/artifacts/{artifact_id}/slices")
-    def artifact_slices_route(
-        artifact_id: UUID,
-        body: ReadArtifactSlicesInput,
-        ctx=Depends(context),
-    ):
-        svc, _ = ctx
-        packed = read_multi_artifact_slices_packed(svc, [(artifact_id, body.slices)])
-        return Response(
-            content=packed,
-            media_type="application/octet-stream",
-            headers={"Cache-Control": "private, no-store"},
-        )
-
-    @router.get("/artifacts/{artifact_id}/thumbnail")
-    def artifact_thumb_route(artifact_id: UUID, request: Request, ctx=Depends(context)):
-        svc, _ = ctx
-        art = read_artifact_binary(
-            svc,
-            artifact_id,
-            thumbnail=True,
-            if_none_match=request.headers.get("if-none-match"),
-        )
-        headers = {"ETag": f'"{art["etag"]}"', "Cache-Control": "private, max-age=31536000, immutable"}
-        if art.get("not_modified"):
-            return Response(status_code=304, headers=headers)
-        return Response(
-            content=art["bytes"],
-            media_type=art["mime_type"],
-            headers=headers,
         )
 
     @router.post("/projects/{project_id}/checklist-template")
@@ -717,11 +625,6 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         svc, identity = ctx
         return json_resp(save_review(svc, fp_version_id, body, identity.user_id))
 
-    @router.post("/versions/{fp_version_id}/attachments", status_code=201)
-    def upload_attachment_route(fp_version_id: UUID, body: UploadWebAttachmentInput, ctx=Depends(context)):
-        svc, identity = ctx
-        return json_resp(upload_web_attachment(svc, fp_version_id, body, identity.user_id), status_code=201)
-
     @router.post("/versions/{fp_version_id}/proposals")
     def save_proposal_route(fp_version_id: UUID, body: SavePlacementProposalInput, ctx=Depends(context)):
         svc, identity = ctx
@@ -772,24 +675,6 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         svc, _ = ctx
         return json_resp(parse_top_visio_vsdx(svc, project_id, body))
 
-    @router.get("/proposals/{proposal_id}/export")
-    def export_proposal_route(
-        proposal_id: UUID,
-        fmt: Literal["innovus", "icc2", "csv"] = Query(default="innovus"),
-        only_changed: bool = Query(default=False),
-        clean_slate: bool = Query(default=False),
-        ctx=Depends(context),
-    ):
-        svc, _ = ctx
-        text_body, fname, mime = export_proposal_script(
-            svc, proposal_id, fmt=fmt, only_changed=only_changed, clean_slate=clean_slate
-        )
-        return Response(
-            content=text_body.encode("utf-8"),
-            media_type=mime,
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-        )
-
     @router.get("/versions/{fp_version_id}/auto-placement/input-status")
     def auto_placement_input_status_route(fp_version_id: UUID, ctx=Depends(context)):
         svc, _ = ctx
@@ -814,11 +699,6 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     def cancel_auto_placement_job_route(job_id: str, ctx=Depends(context)):
         svc, identity = ctx
         return json_resp(cancel_auto_placement_job(svc, job_id, identity.user_id))
-
-    @router.post("/versions/{fp_version_id}/auto-placement/evaluate")
-    def evaluate_auto_placement_live_route(fp_version_id: UUID, body: EvaluateLivePlacementInput, ctx=Depends(context)):
-        svc, _ = ctx
-        return json_resp(evaluate_auto_placement_live(svc, fp_version_id, body))
 
     @router.post("/versions/{fp_version_id}/auto-placement/decisions", status_code=201)
     def save_auto_placement_decision_route(fp_version_id: UUID, body: SaveAutoPlacementDecisionInput, ctx=Depends(context)):
@@ -848,11 +728,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     @router.post("/versions/{fp_version_id}/confluence-publish")
     def confluence_publish_route(fp_version_id: UUID, body: ConfluencePublishOptionsInput, ctx=Depends(context)):
         svc, identity = ctx
-        pat_store, handle = _pat_store_context(identity)
-        try:
+        with _pat_store_context(identity) as pat_store:
             pat = pat_store.get_pat(identity.user_id)
-        finally:
-            _close_pat_context(handle)
         try:
             return json_resp(
                 execute_confluence_publish(

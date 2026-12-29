@@ -36,12 +36,10 @@ from ._pack_common import (
     PACK_FRAME_HEADER_SIZE as PIN_PACK_HEADER_SIZE,
     PackFrameSpec,
     compress_zlib_deterministic,
-    encode_svarints as _encode_svarints,
-    encode_uvarints as _encode_uvarints,
     is_printable_ascii as _is_printable_text,
     pack_blocks_into_cdc_parts,
 )
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 
 PIN_PACK_MAGIC = b"DAFPPIN1"
 
@@ -444,124 +442,18 @@ def encode_pin_templates_block(
     coord_gcd_dbu: int,
     compress_level: int = 6,
 ) -> tuple[bytes, int, int, int, int]:
-    """Encode canonical pin templates into a zlib-compressed `PINT` v1 binary block.
+    """Encode canonical pin templates into a zlib-compressed `PINT` v1 binary block via Rust.
 
     Returns `(compressed_bytes, raw_bytes_len, total_pins, total_rects, total_polys)`.
     """
     g = max(1, int(coord_gcd_dbu))
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "encode_pin_templates_rs"):
-        comp, raw_len, p_cnt, r_cnt, k_cnt = rs_mod.encode_pin_templates_rs(
-            templates_dbu,
-            g,
-            int(compress_level),
-        )
-        return bytes(comp), int(raw_len), int(p_cnt), int(r_cnt), int(k_cnt)
-
-    pin_name_set: set[str] = set()
-    for _w, _h, pins in templates_dbu:
-        for pn, _dc, _uc, _shapes in pins:
-            pin_name_set.add(pn)
-    pin_names_sorted = sorted(pin_name_set)
-    pin_name_to_id = {nm: i for i, nm in enumerate(pin_names_sorted)}
-
-    tmpl_widths: list[int] = []
-    tmpl_heights: list[int] = []
-    tmpl_pin_counts: list[int] = []
-
-    pin_name_ids: list[int] = []
-    pin_flags = bytearray()
-    pin_shape_counts: list[int] = []
-
-    shape_meta = bytearray()
-    rect_x0: list[int] = []
-    rect_y0: list[int] = []
-    rect_w: list[int] = []
-    rect_h: list[int] = []
-
-    poly_pt_counts: list[int] = []
-    poly_dx: list[int] = []
-    poly_dy: list[int] = []
-
-    for w_dbu, h_dbu, pins in templates_dbu:
-        tmpl_widths.append(w_dbu // g)
-        tmpl_heights.append(h_dbu // g)
-        tmpl_pin_counts.append(len(pins))
-        for pn, dcode, ucode, shapes in pins:
-            pin_name_ids.append(pin_name_to_id[pn])
-            pin_flags.append((dcode & 3) | ((ucode & 3) << 2))
-            pin_shape_counts.append(len(shapes))
-            for lidx, is_poly, coords in shapes:
-                shape_meta.append((lidx & 0x7F) | (0x80 if is_poly else 0))
-                if not is_poly:
-                    x0 = coords[0] // g
-                    y0 = coords[1] // g
-                    x1 = coords[2] // g
-                    y1 = coords[3] // g
-                    rect_x0.append(x0)
-                    rect_y0.append(y0)
-                    rect_w.append(max(0, x1 - x0))
-                    rect_h.append(max(0, y1 - y0))
-                else:
-                    n_pts = len(coords) >> 1
-                    poly_pt_counts.append(n_pts)
-                    px = 0
-                    py = 0
-                    for k in range(0, n_pts * 2, 2):
-                        cx = coords[k] // g
-                        cy = coords[k + 1] // g
-                        poly_dx.append(cx - px)
-                        poly_dy.append(cy - py)
-                        px, py = cx, cy
-
-    t_cnt = len(templates_dbu)
-    p_cnt = len(pin_name_ids)
-    r_cnt = len(rect_x0)
-    k_cnt = len(poly_pt_counts)
-
-    encoded_names = [nm.encode("utf-8") for nm in pin_names_sorted]
-    buf = bytearray()
-    buf.extend(
-        PIN_TEMPLATE_BLOCK_HEADER.pack(
-            PIN_TEMPLATE_BLOCK_MAGIC,
-            PIN_TEMPLATE_BLOCK_VERSION,
-            t_cnt,
-            p_cnt,
-            r_cnt,
-            k_cnt,
-        )
+    rs_mod = require_rust_accel()
+    comp, raw_len, p_cnt, r_cnt, k_cnt = rs_mod.encode_pin_templates_rs(
+        templates_dbu,
+        g,
+        int(compress_level),
     )
-    # Deduplicated pin name table
-    buf.extend(_encode_uvarints([len(encoded_names)]))
-    if encoded_names:
-        buf.extend(_encode_uvarints([len(b) for b in encoded_names]))
-        for b in encoded_names:
-            buf.extend(b)
-    # Templates
-    if t_cnt:
-        buf.extend(_encode_uvarints(tmpl_widths))
-        buf.extend(_encode_uvarints(tmpl_heights))
-        buf.extend(_encode_uvarints(tmpl_pin_counts))
-    # Pins
-    if p_cnt:
-        buf.extend(_encode_uvarints(pin_name_ids))
-        buf.extend(pin_flags)
-        buf.extend(_encode_uvarints(pin_shape_counts))
-    # Shapes
-    if r_cnt + k_cnt:
-        buf.extend(shape_meta)
-    if r_cnt:
-        buf.extend(_encode_svarints(rect_x0))
-        buf.extend(_encode_svarints(rect_y0))
-        buf.extend(_encode_uvarints(rect_w))
-        buf.extend(_encode_uvarints(rect_h))
-    if k_cnt:
-        buf.extend(_encode_uvarints(poly_pt_counts))
-        buf.extend(_encode_svarints(poly_dx))
-        buf.extend(_encode_svarints(poly_dy))
-
-    raw = bytes(buf)
-    return compress_zlib_deterministic(raw, compress_level), len(raw), p_cnt, r_cnt, k_cnt
+    return bytes(comp), int(raw_len), int(p_cnt), int(r_cnt), int(k_cnt)
 
 
 # ── Pack Assembler ───────────────────────────────────────────────────────────

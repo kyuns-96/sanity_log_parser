@@ -1,10 +1,7 @@
 """Zero-DDL Circuit Netlist (`DAFPNETL`) & SDC (`DAFPSDC1`) Pack Ingestion for VWP Bridge.
 
-Stores binary parts in `di_design_artifact` using cross-version content-addressed keys
-(`version_id='__cas__'`, `design_stage='__cas__'`, `artifact_kind='other'`,
-`view_name='cas_chunk:<pack_family>:<sha256>'`), and version-scoped pack indices under
-`view_name='circuit_netlist_pack:index'` / `'circuit_sdc_pack:index'` (`artifact_kind='other'`).
-Requires ZERO DB schema migrations and supports `temp_artifact_fallback` automatically.
+Delegates all 3-tier CAS storage, missing checks, L0/digest fetches, and `DAFPDLT1` reverse-delta
+commits to `common.floorplan.cas_chunk_store` and `vwp_bridge.area_power.cas_pack_ingest`.
 """
 from __future__ import annotations
 
@@ -15,10 +12,6 @@ from uuid import UUID, uuid4
 from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
-from common.area_power.atlas_bindings import (
-    active_area_catalog_rows,
-    resolve_area_only_project_and_block,
-)
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import dumps
 from common.circuit.netlist_pack import (
@@ -38,24 +31,28 @@ from common.circuit.sdc_parser import (
     decode_sdc_index,
     unpack_sdc_frame,
 )
-from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name, sdc_index_view_name
-from common.floorplan.cas_delta import (
-    CAS_DELTA_MAX_DEPTH,
-    CAS_REVERSE_DELTA_DEFAULT_STRIDE,
-    apply_reverse_deltas_batch,
-    inspect_cas_delta_header,
-    is_bridge_server_delta_enabled,
-    is_cas_delta_bytes,
-    is_cas_delta_enabled,
-    load_delta_candidates,
-    plan_index_reverse_delta,
-    plan_reverse_deltas,
-    resolve_cas_artifact_bytes,
-    try_delta_compress_for_storage,
-)
-from common.floorplan.net_route_pack import pack_cas_chunk_batch, unpack_cas_chunk_batch
-from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
+from common.circuit.storage_keys import NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, sdc_index_view_name
 from common.floorplan.artifact_store import insert_design_artifact_row, resolve_floorplan_scope
+from common.floorplan.cas_chunk_store import (
+    CasChunkWriteItem,
+    find_cas_artifact_parts,
+    find_existing_cas_chunks,
+    put_cas_chunks_batch,
+)
+from common.floorplan.cas_delta import (
+    CAS_REVERSE_DELTA_DEFAULT_STRIDE,
+    is_cas_delta_bytes,
+    resolve_cas_artifact_bytes,
+)
+from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
+from .cas_pack_ingest import (
+    check_missing_cas_chunks_common,
+    fetch_cas_chunks_or_digests_common,
+    ingest_cas_chunks_batch_common,
+    ingest_cas_reverse_deltas_batch_common,
+    resolve_project_block_loose,
+    verify_overlay_anchor_candidates,
+)
 
 CircuitPackFamily = Literal["netlist_pack", "sdc_pack"]
 MAX_CIRCUIT_PART_BYTES = 3_670_016  # 3.5 MiB hard cap
@@ -129,46 +126,24 @@ class CircuitCasReverseDeltaInput(_CircuitScopeBase):
     freeze_index_ids: list[str] = Field(default_factory=list, max_length=16)
 
 
-def _find_existing_zero_ddl_chunks(
-    conn: Any,
-    schema: str,
-    *,
-    project_id: str,
-    block_id: str,
-    pack_family: str,
-    sha256_list: list[str],
-) -> set[str]:
-    tbl_exists = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-    if should_write_temp_fallback(bool(tbl_exists and tbl_exists["ok"])):
-        # Query fallback tracking records
-        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-        views = [cas_view_name(pack_family, s) for s in sha256_list]
-        rows = conn.execute(
-            sql.SQL(
-                "SELECT payload->>'view_name' AS vn FROM {} "
-                "WHERE record_type='fp_temp_artifact' AND state='active' "
-                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
-                "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='other' "
-                "AND payload->>'view_name' = ANY(%s)"
-            ).format(tbl),
-            (project_id, block_id, CAS_SENTINEL, views),
-        ).fetchall()
-        prefix = f"cas_chunk:{pack_family}:"
-        return {str(r["vn"])[len(prefix) :] for r in rows if str(r.get("vn") or "").startswith(prefix)}
-
-    tbl = sql.Identifier(schema, "di_design_artifact")
-    views = [cas_view_name(pack_family, s) for s in sha256_list]
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT view_name FROM {} "
-            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
-            "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
-            "AND view_name = ANY(%s) AND state='active'"
-        ).format(tbl),
-        (project_id, block_id, CAS_SENTINEL, CAS_SENTINEL, views),
-    ).fetchall()
-    prefix = f"cas_chunk:{pack_family}:"
-    return {str(r["view_name"])[len(prefix) :] for r in rows if str(r.get("view_name") or "").startswith(prefix)}
+def _validate_circuit_part_frame(pack_family: CircuitPackFamily, chunk_payload: bytes) -> dict[str, Any] | None:
+    if len(chunk_payload) > MAX_CIRCUIT_PART_BYTES:
+        raise DomainError("Circuit pack part exceeds 3.5 MiB limit.", code="file_too_large", status_code=413)
+    if pack_family == "netlist_pack":
+        _, atype, _ = unpack_netlist_frame(chunk_payload)
+        if atype == NETLIST_ARTIFACT_TYPE_PART:
+            return {"netlist_frame_type": "part"}
+        if atype == NETLIST_ARTIFACT_TYPE_TOMBSTONE:
+            decode_netlist_tombstone_artifact(chunk_payload)
+            return {"netlist_frame_type": "tombstone"}
+        if atype == NETLIST_ARTIFACT_TYPE_DIGEST:
+            validate_netlist_digest_artifact(chunk_payload)
+            return {"netlist_frame_type": "digest"}
+        raise ValueError("Not a valid DAFPNETL part/tombstone/digest frame.")
+    _, atype, _ = unpack_sdc_frame(chunk_payload)
+    if atype != SDC_ARTIFACT_TYPE_PART:
+        raise ValueError("Not a DAFPSDC1 part frame.")
+    return None
 
 
 def _find_prev_circuit_pack_targets(
@@ -222,9 +197,7 @@ def _find_prev_circuit_pack_targets(
             if isinstance(p_shas, list) and p_shas:
                 preferred_shas = [str(s).lower() for s in p_shas if isinstance(s, str) and len(s) == 64]
             else:
-                arow = conn.execute(
-                    sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(tbl), (r["id"],)
-                ).fetchone()
+                arow = conn.execute(sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(tbl), (r["id"],)).fetchone()
                 if arow and arow.get("artifact_bytes"):
                     try:
                         ib = bytes(arow["artifact_bytes"])
@@ -279,58 +252,45 @@ def check_missing_circuit_cas_chunks(db: Any, settings: Any, body: CircuitCasMis
         eco_num=body.eco_num,
         source_namespace=body.source_namespace,
     )
-    reverse_plan: dict[str, Any] | None = None
-    index_plan: dict[str, Any] | None = None
-    with db.connect() as conn:
-        present = _find_existing_zero_ddl_chunks(
+    want_prev = bool(body.want_reverse_plan or body.want_index_plan)
+
+    def _find_prev(conn: Any) -> tuple[list[str], dict[str, Any] | None, dict[str, Any] | None, None]:
+        if not want_prev:
+            return [], None, None, None
+        pref_shas, prev_idx, ckpt_idx = _find_prev_circuit_pack_targets(
             conn,
             settings.db_schema,
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
+            net_ver=scope["net_ver"],
+            revision=scope["revision"],
+            cur_eco=scope["eco_num"],
             pack_family=body.pack_family,
-            sha256_list=normalized,
+            mode_name=body.mode_name,
+            want_index_plan=body.want_index_plan,
         )
-        missing = [s for s in normalized if s not in present]
-        if body.want_reverse_plan or body.want_index_plan:
-            pref_shas, prev_idx, ckpt_idx = _find_prev_circuit_pack_targets(
-                conn,
-                settings.db_schema,
-                project_id=scope["native_project_id"],
-                block_id=scope["native_block_id"],
-                net_ver=scope["net_ver"],
-                revision=scope["revision"],
-                cur_eco=scope["eco_num"],
-                pack_family=body.pack_family,
-                mode_name=body.mode_name,
-                want_index_plan=body.want_index_plan,
-            )
-            if body.want_reverse_plan:
-                tbl_ok = conn.execute(
-                    "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
-                ).fetchone()
-                use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
-                reverse_plan = plan_reverse_deltas(
-                    conn,
-                    settings.db_schema,
-                    project_id=scope["native_project_id"],
-                    block_id=scope["native_block_id"],
-                    pack_family=body.pack_family,
-                    all_requested_shas=normalized,
-                    missing_shas=missing,
-                    part_sketches=body.part_sketches,
-                    part_sizes=body.part_sizes,
-                    preferred_target_shas=pref_shas,
-                    artifact_kind="other",
-                    use_temp_fallback=use_fb,
-                    checkpoint_stride=body.checkpoint_stride,
-                )
-            if body.want_index_plan:
-                index_plan = plan_index_reverse_delta(
-                    prev_index=prev_idx,
-                    ckpt_index=ckpt_idx,
-                    new_index_sha=body.index_sha256,
-                    checkpoint_stride=body.checkpoint_stride,
-                )
+        return pref_shas, prev_idx, ckpt_idx, None
+
+    _, present, missing, reverse_plan, index_plan, _ = check_missing_cas_chunks_common(
+        db,
+        settings,
+        area_project_id=scope["area_project_id"],
+        area_block_id=scope["area_block_id"],
+        native_project_id=scope["native_project_id"],
+        native_block_id=scope["native_block_id"],
+        net_ver=scope["net_ver"],
+        revision=scope["revision"],
+        eco_num=scope["eco_num"],
+        pack_family=body.pack_family,
+        unique_shas=normalized,
+        want_reverse_plan=body.want_reverse_plan,
+        want_index_plan=body.want_index_plan,
+        checkpoint_stride=body.checkpoint_stride,
+        part_sketches=body.part_sketches,
+        part_sizes=body.part_sizes,
+        index_sha256=body.index_sha256,
+        find_prev_targets=_find_prev,
+    )
     out: dict[str, Any] = {
         "pack_family": body.pack_family,
         "requested_count": len(normalized),
@@ -358,25 +318,12 @@ def ingest_circuit_cas_part(
     actual_sha = sha256(raw_bytes).hexdigest()
     if actual_sha != body.sha256.lower():
         raise DomainError("Circuit pack part SHA-256 mismatch.", code="sha256_mismatch", status_code=422)
-
     try:
-        if body.pack_family == "netlist_pack":
-            _, atype, _ = unpack_netlist_frame(raw_bytes)
-            if atype == NETLIST_ARTIFACT_TYPE_PART:
-                pass
-            elif atype == NETLIST_ARTIFACT_TYPE_TOMBSTONE:
-                decode_netlist_tombstone_artifact(raw_bytes)
-            elif atype == NETLIST_ARTIFACT_TYPE_DIGEST:
-                validate_netlist_digest_artifact(raw_bytes)
-            else:
-                raise ValueError("Not a valid DAFPNETL part/tombstone/digest frame.")
-        else:
-            _, atype, _ = unpack_sdc_frame(raw_bytes)
-            if atype != SDC_ARTIFACT_TYPE_PART:
-                raise ValueError("Not a DAFPSDC1 part frame.")
+        item_extra = _validate_circuit_part_frame(body.pack_family, raw_bytes)
     except ValueError as exc:
         raise DomainError(str(exc), code="invalid_circuit_pack", status_code=422) from exc
 
+    meta_extra = {"part_no": body.part_no, **(item_extra or {})}
     scope = resolve_floorplan_scope(
         db,
         project=body.project,
@@ -388,69 +335,32 @@ def ingest_circuit_cas_part(
         eco_num=body.eco_num,
         source_namespace=body.source_namespace,
     )
-    vname = cas_view_name(body.pack_family, actual_sha)
     with db.connect() as conn:
-        store_bytes = raw_bytes
-        extra_meta: dict[str, Any] = {"sha256": actual_sha, "logical_byte_length": len(raw_bytes)}
-        want_delta = (body.pack_family == "sdc_pack") or (
-            body.pack_family == "netlist_pack" and atype == NETLIST_ARTIFACT_TYPE_DIGEST
-        )
-        if body.pack_family == "netlist_pack" and atype == NETLIST_ARTIFACT_TYPE_DIGEST:
-            extra_meta["netlist_frame_type"] = "digest"
-        if want_delta and is_cas_delta_enabled():
-            tbl_ok = conn.execute(
-                "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
-            ).fetchone()
-            use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
-            store_bytes, dmeta = try_delta_compress_for_storage(
-                conn,
-                settings.db_schema,
-                project_id=scope["native_project_id"],
-                block_id=scope["native_block_id"],
-                pack_family=body.pack_family,
-                logical_sha256=actual_sha,
-                part_bytes=raw_bytes,
-                artifact_kind="other",
-                use_temp_fallback=use_fb,
-            )
-            extra_meta.update(dmeta)
-        res = insert_design_artifact_row(
+        cas_res = put_cas_chunks_batch(
             conn,
             settings.db_schema,
-            artifact_id=uuid4(),
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
-            fp_ver=None,
-            version_id=CAS_SENTINEL,
-            design_stage=CAS_SENTINEL,
-            tool_name="design_atlas_circuit",
-            net_ver=None,
-            revision=None,
-            eco_num=None,
-            layout=None,
             area_project_id=scope.get("area_project_id"),
-            area_block_id=scope.get("area_block_id"),
-            area_version_id=None,
-            area_upload_id=None,
-            artifact_kind="other",
-            view_name=vname,
-            title=f"Circuit CAS chunk ({body.pack_family} #{body.part_no})",
-            caption="",
-            metadata={"pack_family": body.pack_family, "part_no": body.part_no, "cas_chunk": True, **extra_meta},
-            original_filename=filename or f"{body.pack_family}_part_{body.part_no:04d}.bin",
-            mime_type="application/octet-stream",
-            width_px=None,
-            height_px=None,
-            artifact_bytes=store_bytes,
-            thumbnail_bytes=None,
-            uploaded_by=actor,
+            pack_family=body.pack_family,
+            items=[CasChunkWriteItem(sha256_hex=actual_sha, chunk_bytes=raw_bytes, codec=1, raw_byte_length=len(raw_bytes))],
+            actor=actor,
+            extra_meta_by_sha={actual_sha: meta_extra},
         )
+        part_hit = find_cas_artifact_parts(
+            conn,
+            settings.db_schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            pack_family=body.pack_family,
+            sha256_hexes=[actual_sha],
+        ).get(actual_sha)
     return {
-        "artifact_id": str(res["id"]),
+        "artifact_id": str(part_hit["id"]) if part_hit else str(uuid4()),
         "pack_family": body.pack_family,
         "sha256": actual_sha,
-        "deduplicated": bool(res.get("deduplicated")),
-        "byte_length": int(res["byte_length"]),
+        "deduplicated": bool(cas_res.get("deduplicated")),
+        "byte_length": int(part_hit["stored_byte_length"]) if part_hit else int(cas_res.get("stored_bytes") or len(raw_bytes)),
     }
 
 
@@ -463,175 +373,29 @@ def ingest_circuit_cas_chunks_batch(
     actor: str,
 ) -> dict[str, Any]:
     """Store a `DAFPBAT1` batch of `DAFPNETL` / `DAFPSDC1` CAS chunks idempotently."""
-    entries = unpack_cas_chunk_batch(raw_bytes)
-    entry_atypes: list[int] = []
-    for idx_i, (sha_hex, chunk_payload) in enumerate(entries):
-        if len(chunk_payload) > MAX_CIRCUIT_PART_BYTES:
-            raise DomainError("Circuit pack part exceeds 3.5 MiB limit.", code="file_too_large", status_code=413)
+    def _validate(idx_i: int, _sha_hex: str, chunk_payload: bytes) -> tuple[int, dict[str, Any] | None]:
         try:
-            if body.pack_family == "netlist_pack":
-                _, atype, _ = unpack_netlist_frame(chunk_payload)
-                if atype == NETLIST_ARTIFACT_TYPE_PART:
-                    pass
-                elif atype == NETLIST_ARTIFACT_TYPE_TOMBSTONE:
-                    decode_netlist_tombstone_artifact(chunk_payload)
-                elif atype == NETLIST_ARTIFACT_TYPE_DIGEST:
-                    validate_netlist_digest_artifact(chunk_payload)
-                else:
-                    raise ValueError("Not a valid DAFPNETL part/tombstone/digest frame.")
-                entry_atypes.append(atype)
-            else:
-                _, atype, _ = unpack_sdc_frame(chunk_payload)
-                if atype != SDC_ARTIFACT_TYPE_PART:
-                    raise ValueError("Not a DAFPSDC1 part frame.")
-                entry_atypes.append(atype)
+            return 1, _validate_circuit_part_frame(body.pack_family, chunk_payload)
         except ValueError as exc:
             raise DomainError(f"Batch entry #{idx_i}: {exc}", code="invalid_circuit_pack", status_code=422) from exc
 
-    scope = resolve_floorplan_scope(
+    cnt, res = ingest_cas_chunks_batch_common(
         db,
-        project=body.project,
-        block=body.block,
-        version=body.version,
-        net_ver=body.net_ver,
-        revision=body.revision,
-        layout=body.layout,
-        eco_num=body.eco_num,
-        source_namespace=body.source_namespace,
+        settings,
+        raw_bytes=raw_bytes,
+        body=body,
+        pack_family=body.pack_family,
+        actor=actor,
+        validate_entry=_validate,
     )
-    inserted = 0
-    deduplicated = 0
-    delta_compressed = 0
-    delta_saved_bytes = 0
-    with db.connect() as conn:
-        existing_shas = _find_existing_zero_ddl_chunks(
-            conn,
-            settings.db_schema,
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            pack_family=body.pack_family,
-            sha256_list=[s.lower() for s, _ in entries],
-        )
-        delta_cands: list[dict[str, Any]] | None = None
-        use_fb = False
-        has_delta_items = (body.pack_family == "sdc_pack") or (
-            body.pack_family == "netlist_pack" and NETLIST_ARTIFACT_TYPE_DIGEST in entry_atypes
-        )
-        want_srv_delta = (
-            not body.skip_server_delta
-            and is_bridge_server_delta_enabled()
-            and has_delta_items
-            and is_cas_delta_enabled()
-        )
-        if want_srv_delta:
-            tbl_ok = conn.execute(
-                "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
-            ).fetchone()
-            use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
-            delta_cands = load_delta_candidates(
-                conn,
-                settings.db_schema,
-                project_id=scope["native_project_id"],
-                block_id=scope["native_block_id"],
-                pack_family=body.pack_family,
-                artifact_kind="other",
-                use_temp_fallback=use_fb,
-            )
-        sk_map = body.part_sketches or {}
-        clen_map = body.part_chain_lens or {}
-        for idx_i, (sha_hex, chunk_payload) in enumerate(entries):
-            lsha = sha_hex.lower()
-            if lsha in existing_shas:
-                deduplicated += 1
-                continue
-            vname = cas_view_name(body.pack_family, lsha)
-            store_bytes = chunk_payload
-            extra_meta: dict[str, Any] = {
-                "sha256": lsha,
-                "logical_byte_length": len(chunk_payload),
-                "delta_depth": 0,
-                "rev_chain_len": max(0, int(clen_map.get(lsha) or 0)),
-            }
-            vsk = sk_map.get(lsha)
-            if vsk:
-                extra_meta["sketch"] = [str(x) for x in vsk[:16]]
-            is_nl_digest = body.pack_family == "netlist_pack" and entry_atypes[idx_i] == NETLIST_ARTIFACT_TYPE_DIGEST
-            is_nl_tomb = body.pack_family == "netlist_pack" and entry_atypes[idx_i] == NETLIST_ARTIFACT_TYPE_TOMBSTONE
-            if is_nl_digest:
-                extra_meta["netlist_frame_type"] = "digest"
-            elif is_nl_tomb:
-                extra_meta["netlist_frame_type"] = "tombstone"
-            if delta_cands is not None and (body.pack_family == "sdc_pack" or is_nl_digest):
-                store_bytes, dmeta = try_delta_compress_for_storage(
-                    conn,
-                    settings.db_schema,
-                    project_id=scope["native_project_id"],
-                    block_id=scope["native_block_id"],
-                    pack_family=body.pack_family,
-                    logical_sha256=lsha,
-                    part_bytes=chunk_payload,
-                    artifact_kind="other",
-                    use_temp_fallback=use_fb,
-                    candidates=delta_cands,
-                )
-                extra_meta.update(dmeta)
-            res = insert_design_artifact_row(
-                conn,
-                settings.db_schema,
-                artifact_id=uuid4(),
-                project_id=scope["native_project_id"],
-                block_id=scope["native_block_id"],
-                fp_ver=None,
-                version_id=CAS_SENTINEL,
-                design_stage=CAS_SENTINEL,
-                tool_name="design_atlas_circuit",
-                net_ver=None,
-                revision=None,
-                eco_num=None,
-                layout=None,
-                area_project_id=scope.get("area_project_id"),
-                area_block_id=scope.get("area_block_id"),
-                area_version_id=None,
-                area_upload_id=None,
-                artifact_kind="other",
-                view_name=vname,
-                title=f"Circuit CAS chunk ({body.pack_family})",
-                caption="",
-                metadata={"pack_family": body.pack_family, "cas_chunk": True, **extra_meta},
-                original_filename=f"{body.pack_family}_{lsha[:12]}.bin",
-                mime_type="application/octet-stream",
-                width_px=None,
-                height_px=None,
-                artifact_bytes=store_bytes,
-                thumbnail_bytes=None,
-                uploaded_by=actor,
-            )
-            existing_shas.add(lsha)
-            if res.get("deduplicated"):
-                deduplicated += 1
-            else:
-                inserted += 1
-                if extra_meta.get("delta_magic") == "DAFPDLT1":
-                    delta_compressed += 1
-                    delta_saved_bytes += max(0, len(chunk_payload) - len(store_bytes))
-                if delta_cands is not None and (body.pack_family == "sdc_pack" or is_nl_digest) and int(extra_meta.get("delta_depth") or 0) < CAS_DELTA_MAX_DEPTH:
-                    delta_cands.insert(
-                        0,
-                        {
-                            "id": res["id"],
-                            "logical_sha256": lsha,
-                            "logical_byte_length": len(chunk_payload),
-                            "delta_depth": int(extra_meta.get("delta_depth") or 0),
-                            "sketch": list(extra_meta.get("sketch") or []),
-                        },
-                    )
     return {
         "pack_family": body.pack_family,
-        "chunk_count": len(entries),
-        "inserted_count": inserted,
-        "deduplicated_count": deduplicated,
-        "delta_compressed": delta_compressed,
-        "delta_saved_bytes": delta_saved_bytes,
+        "chunk_count": cnt,
+        "inserted_count": int(res.get("stored") or 0),
+        "deduplicated_count": int(res.get("deduplicated") or 0),
+        "delta_compressed": int(res.get("delta_compressed") or 0),
+        "delta_saved_bytes": int(res.get("delta_saved_bytes") or 0),
+        **res,
     }
 
 
@@ -672,6 +436,78 @@ def _archive_previous_circuit_index(
         ).format(tbl),
         (project_id, block_id, version_tag, stage_db, view_name, keep_sha_bytes),
     )
+
+
+def _trim_superseded_netlist_digests(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    keep_artifact_id: UUID,
+    net_ver: str | None,
+    revision: str | None,
+    source_kind: str,
+    has_coords: bool,
+    new_depth: int,
+) -> None:
+    """Detach superseded `digest_shas` on older active `netlist_pack` anchor indices in the same revision."""
+    nv_norm = (net_ver or "").strip()
+    rev_norm = (revision or "").strip()
+    tbl_ok = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+    if should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"])):
+        tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT id, payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
+                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                "AND payload->>'artifact_kind'='other' AND payload->>'view_name'=%s AND id <> %s"
+            ).format(tr_tbl),
+            (project_id, block_id, NETLIST_INDEX_VIEW, keep_artifact_id),
+        ).fetchall()
+        for r in rows:
+            p = dict(r.get("payload") or {})
+            if (str(p.get("net_ver") or "").strip() != nv_norm) or (str(p.get("revision") or "").strip() != rev_norm):
+                continue
+            m = dict(p.get("metadata") or {})
+            if not m.get("digest_shas"):
+                continue
+            if str(m.get("source_kind") or "def") != source_kind or bool(m.get("has_coords", False)) != bool(has_coords):
+                continue
+            old_depth = int(m.get("overlay_depth") or 0)
+            if new_depth == 0 or old_depth > 0:
+                m["digest_shas"] = []
+                p["metadata"] = m
+                conn.execute(
+                    sql.SQL("UPDATE {} SET payload=%s::jsonb, updated_at=GREATEST(created_at, CURRENT_TIMESTAMP) WHERE id=%s").format(tr_tbl),
+                    (dumps(p), r["id"]),
+                )
+        return
+
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT id, net_ver, revision, metadata FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND artifact_kind='other' "
+            "AND view_name=%s AND state='active' AND id <> %s"
+        ).format(tbl),
+        (project_id, block_id, NETLIST_INDEX_VIEW, keep_artifact_id),
+    ).fetchall()
+    for r in rows:
+        if (str(r.get("net_ver") or "").strip() != nv_norm) or (str(r.get("revision") or "").strip() != rev_norm):
+            continue
+        m = dict(r.get("metadata") or {})
+        if not m.get("digest_shas"):
+            continue
+        if str(m.get("source_kind") or "def") != source_kind or bool(m.get("has_coords", False)) != bool(has_coords):
+            continue
+        old_depth = int(m.get("overlay_depth") or 0)
+        if new_depth == 0 or old_depth > 0:
+            m["digest_shas"] = []
+            conn.execute(
+                sql.SQL("UPDATE {} SET metadata=%s::jsonb, updated_at=GREATEST(created_at, CURRENT_TIMESTAMP) WHERE id=%s").format(tbl),
+                (dumps(m), r["id"]),
+            )
 
 
 def _ingest_circuit_index(
@@ -737,13 +573,13 @@ def _ingest_circuit_index(
     needed_unique = list(dict.fromkeys(needed_shas))
 
     with db.connect() as conn:
-        present = _find_existing_zero_ddl_chunks(
+        _, present = find_existing_cas_chunks(
             conn,
             settings.db_schema,
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
             pack_family=pack_family,
-            sha256_list=needed_unique,
+            sha256_hexes=needed_unique,
         )
         missing = [s for s in needed_unique if s not in present]
         if missing:
@@ -753,38 +589,18 @@ def _ingest_circuit_index(
                 status_code=422,
             )
 
-        # Idempotently mirror netlist_pack index into CAS ONLY when overlay mode is active
         if pack_family == "netlist_pack" and (ov is not None or clean_digest_shas):
-            insert_design_artifact_row(
+            put_cas_chunks_batch(
                 conn,
                 settings.db_schema,
-                artifact_id=uuid4(),
                 project_id=scope["native_project_id"],
                 block_id=scope["native_block_id"],
-                fp_ver=None,
-                version_id=CAS_SENTINEL,
-                design_stage=CAS_SENTINEL,
-                tool_name="design_atlas_circuit",
-                net_ver=None,
-                revision=None,
-                eco_num=None,
-                layout=None,
                 area_project_id=scope.get("area_project_id"),
-                area_block_id=scope.get("area_block_id"),
-                area_version_id=None,
-                area_upload_id=None,
-                artifact_kind="other",
-                view_name=cas_view_name("netlist_pack", actual_sha),
-                title=f"Circuit CAS index mirror (netlist_pack {actual_sha[:12]})",
-                caption="",
-                metadata={"pack_family": "netlist_pack", "cas_chunk": True, "artifact_type": "index", "sha256": actual_sha},
-                original_filename=f"netlist_index_{actual_sha[:12]}.bin",
-                mime_type="application/octet-stream",
-                width_px=None,
-                height_px=None,
-                artifact_bytes=raw_bytes,
-                thumbnail_bytes=None,
-                uploaded_by=actor,
+                pack_family="netlist_pack",
+                items=[CasChunkWriteItem(sha256_hex=actual_sha, chunk_bytes=raw_bytes, codec=1, raw_byte_length=len(raw_bytes))],
+                actor=actor,
+                skip_server_delta=True,
+                extra_meta_by_sha={actual_sha: {"artifact_type": "index"}},
             )
 
         _archive_previous_circuit_index(
@@ -903,126 +719,13 @@ def ingest_circuit_sdc_pack(
     return _ingest_circuit_index("sdc_pack", db, settings, raw_bytes, filename, body, actor)
 
 
-def _resolve_project_block_for_circuit(
-    db: Any,
-    body: _CircuitScopeBase,
-) -> tuple[UUID, UUID, str, str, str | None, str | None, str | None] | None:
-    try:
-        scope = resolve_floorplan_scope(
-            db,
-            project=body.project,
-            block=body.block,
-            version=body.version,
-            net_ver=body.net_ver,
-            revision=body.revision,
-            layout=body.layout,
-            eco_num=body.eco_num,
-            source_namespace=body.source_namespace,
-        )
-        return (
-            scope["area_project_id"],
-            scope["area_block_id"],
-            scope["native_project_id"],
-            scope["native_block_id"],
-            scope["net_ver"],
-            scope["revision"],
-            scope["eco_num"],
-        )
-    except DomainError:
-        pass
-    try:
-        area_projects, area_blocks, _ = active_area_catalog_rows(db)
-        ap, ab = resolve_area_only_project_and_block(
-            area_projects, area_blocks, project=body.project, block=body.block
-        )
-        ap_id = UUID(str(ap["id"]))
-        ab_id = UUID(str(ab["id"]))
-        native_pid = str((ap.get("payload") or {}).get("sanity_project_id") or ap_id)
-        native_bid = str((ab.get("payload") or {}).get("sanity_block_id") or ab_id)
-        return (ap_id, ab_id, native_pid, native_bid, body.net_ver, body.revision, body.eco_num)
-    except DomainError:
-        return None
-
-
-def _trim_superseded_netlist_digests(
-    conn: Any,
-    schema: str,
-    *,
-    project_id: str,
-    block_id: str,
-    keep_artifact_id: UUID,
-    net_ver: str | None,
-    revision: str | None,
-    source_kind: str,
-    has_coords: bool,
-    new_depth: int,
-) -> None:
-    """Detach superseded `digest_shas` on older active `netlist_pack` anchor indices in the same revision."""
-    nv_norm = (net_ver or "").strip()
-    rev_norm = (revision or "").strip()
-    tbl_ok = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-    if should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"])):
-        tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-        rows = conn.execute(
-            sql.SQL(
-                "SELECT id, payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
-                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
-                "AND payload->>'artifact_kind'='other' AND payload->>'view_name'=%s AND id <> %s"
-            ).format(tr_tbl),
-            (project_id, block_id, NETLIST_INDEX_VIEW, keep_artifact_id),
-        ).fetchall()
-        for r in rows:
-            p = dict(r.get("payload") or {})
-            if (str(p.get("net_ver") or "").strip() != nv_norm) or (str(p.get("revision") or "").strip() != rev_norm):
-                continue
-            m = dict(p.get("metadata") or {})
-            if not m.get("digest_shas"):
-                continue
-            if str(m.get("source_kind") or "def") != source_kind or bool(m.get("has_coords", False)) != bool(has_coords):
-                continue
-            old_depth = int(m.get("overlay_depth") or 0)
-            if new_depth == 0 or old_depth > 0:
-                m["digest_shas"] = []
-                p["metadata"] = m
-                conn.execute(
-                    sql.SQL("UPDATE {} SET payload=%s::jsonb, updated_at=GREATEST(created_at, CURRENT_TIMESTAMP) WHERE id=%s").format(tr_tbl),
-                    (dumps(p), r["id"]),
-                )
-        return
-
-    tbl = sql.Identifier(schema, "di_design_artifact")
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT id, net_ver, revision, metadata FROM {} "
-            "WHERE project_id=%s AND block_id=%s AND artifact_kind='other' "
-            "AND view_name=%s AND state='active' AND id <> %s"
-        ).format(tbl),
-        (project_id, block_id, NETLIST_INDEX_VIEW, keep_artifact_id),
-    ).fetchall()
-    for r in rows:
-        if (str(r.get("net_ver") or "").strip() != nv_norm) or (str(r.get("revision") or "").strip() != rev_norm):
-            continue
-        m = dict(r.get("metadata") or {})
-        if not m.get("digest_shas"):
-            continue
-        if str(m.get("source_kind") or "def") != source_kind or bool(m.get("has_coords", False)) != bool(has_coords):
-            continue
-        old_depth = int(m.get("overlay_depth") or 0)
-        if new_depth == 0 or old_depth > 0:
-            m["digest_shas"] = []
-            conn.execute(
-                sql.SQL("UPDATE {} SET metadata=%s::jsonb, updated_at=GREATEST(created_at, CURRENT_TIMESTAMP) WHERE id=%s").format(tbl),
-                (dumps(m), r["id"]),
-            )
-
-
 def list_circuit_netlist_anchors(
     db: Any,
     settings: Any,
     body: CircuitNetlistAnchorsInput,
 ) -> dict[str, Any]:
     """Return active `netlist_pack` overlay anchor candidates (with rolling `digest_shas`) for the same revision."""
-    resolved = _resolve_project_block_for_circuit(db, body)
+    resolved = resolve_project_block_loose(db, body)
     if resolved is None:
         return {"anchors": [], "max_depth": int(body.max_depth)}
     _, _, native_pid, native_bid, net_ver, revision, cur_eco = resolved
@@ -1030,7 +733,7 @@ def list_circuit_netlist_anchors(
     rev_norm = (revision or "").strip()
     cur_eco_norm = (cur_eco or "").strip().lower()
     schema = settings.db_schema
-    anchors_by_depth: dict[int, dict[str, Any]] = {}
+    seen_depths: set[int] = set()
     raw_cands: list[tuple[int, int, dict[str, Any]]] = []
     all_check_shas: list[str] = []
 
@@ -1104,7 +807,7 @@ def list_circuit_netlist_anchors(
             if bool(m.get("has_coords", False)) != bool(body.has_coords):
                 continue
             adepth = int(m.get("overlay_depth") or 0)
-            if adepth < 0 or adepth >= int(body.max_depth) or adepth in anchors_by_depth:
+            if adepth < 0 or adepth >= int(body.max_depth) or adepth in seen_depths:
                 continue
             anc_nets = [int(x) for x in (m.get("ancestor_layer_net_counts") or [])]
             anc_orphs = [int(x) for x in (m.get("ancestor_layer_orphan_counts") or [])]
@@ -1129,24 +832,20 @@ def list_circuit_netlist_anchors(
                 "digest_shas": dshas,
                 "order_rank": 10_000 - rank_rev,
             }
-            anchors_by_depth[adepth] = cand
+            seen_depths.add(adepth)
             raw_cands.append((adepth, rank_rev, cand))
             all_check_shas.append(idx_sha)
             all_check_shas.extend(dshas)
 
-        valid_anchors: list[dict[str, Any]] = []
-        if raw_cands:
-            existing_shas = _find_existing_zero_ddl_chunks(
-                conn,
-                schema,
-                project_id=native_pid,
-                block_id=native_bid,
-                pack_family="netlist_pack",
-                sha256_list=list(dict.fromkeys(all_check_shas)),
-            )
-            for _, _, cand in sorted(raw_cands, key=lambda x: (x[0], -x[1]), reverse=True):
-                if cand["index_sha256"] in existing_shas and all(s in existing_shas for s in cand["digest_shas"]):
-                    valid_anchors.append(cand)
+        valid_anchors = verify_overlay_anchor_candidates(
+            conn,
+            schema,
+            native_project_id=native_pid,
+            native_block_id=native_bid,
+            pack_family="netlist_pack",
+            raw_cands=raw_cands,
+            all_check_shas=all_check_shas,
+        )
 
     return {
         "project": body.project,
@@ -1164,170 +863,18 @@ def fetch_circuit_cas_digest_batch(
     body: CircuitCasFetchInput,
 ) -> bytes:
     """Serve either legacy `NLDG` digest shards (`purpose='digest'`) OR raw L0 targets for VWP Reverse Delta (`purpose='reverse_delta'`)."""
-    resolved = _resolve_project_block_for_circuit(db, body)
-    if resolved is None:
-        raise DomainError("Project/block scope not found for circuit CAS fetch.", code="scope_not_found", status_code=404)
-    _, _, native_pid, native_bid, _, _, _ = resolved
-    req_shas = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if isinstance(s, str) and len(s.strip()) == 64))
-    req_aids: list[UUID] = []
-    for raw_aid in body.artifact_ids or ():
-        try:
-            req_aids.append(UUID(str(raw_aid)))
-        except (ValueError, TypeError):
-            pass
-
-    schema = settings.db_schema
-    prefix = f"cas_chunk:{body.pack_family}:"
-
-    if body.purpose == "reverse_delta":
-        if not req_shas and not req_aids:
-            raise DomainError("At least one valid SHA-256 or artifact_id is required.", code="invalid_request", status_code=422)
-        entries: list[tuple[str, bytes]] = []
-        seen_shas: set[str] = set()
-        with db.connect() as conn:
-            tbl_ok = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-            use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
-            if use_fb:
-                import base64
-
-                tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-                if req_shas:
-                    views = [cas_view_name(body.pack_family, s) for s in req_shas]
-                    rows = conn.execute(
-                        sql.SQL(
-                            "SELECT payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
-                            "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
-                            "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='other' "
-                            "AND payload->>'view_name' = ANY(%s) "
-                            "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1'"
-                        ).format(tr_tbl),
-                        (native_pid, native_bid, CAS_SENTINEL, views),
-                    ).fetchall()
-                    for r in rows:
-                        p = r.get("payload") or {}
-                        vn = str(p.get("view_name") or "")
-                        b64 = p.get("artifact_bytes_b64")
-                        if vn.startswith(prefix) and isinstance(b64, str):
-                            sh = vn[len(prefix) :].lower()
-                            raw_b = base64.b64decode(b64.encode("ascii"))
-                            if not is_cas_delta_bytes(raw_b) and sh not in seen_shas:
-                                seen_shas.add(sh)
-                                entries.append((sh, raw_b))
-            else:
-                tbl = sql.Identifier(schema, "di_design_artifact")
-                if req_shas:
-                    views = [cas_view_name(body.pack_family, s) for s in req_shas]
-                    rows = conn.execute(
-                        sql.SQL(
-                            "SELECT view_name, artifact_bytes FROM {} "
-                            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
-                            "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
-                            "AND view_name = ANY(%s) AND state='active' "
-                            "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
-                        ).format(tbl),
-                        (native_pid, native_bid, CAS_SENTINEL, CAS_SENTINEL, views),
-                    ).fetchall()
-                    for r in rows:
-                        vn = str(r.get("view_name") or "")
-                        if vn.startswith(prefix) and r.get("artifact_bytes") is not None:
-                            sh = vn[len(prefix) :].lower()
-                            raw_b = bytes(r["artifact_bytes"])
-                            if not is_cas_delta_bytes(raw_b) and sh not in seen_shas:
-                                seen_shas.add(sh)
-                                entries.append((sh, raw_b))
-                if req_aids:
-                    irows = conn.execute(
-                        sql.SQL(
-                            "SELECT encode(sha256, 'hex') AS sha_hex, artifact_bytes FROM {} "
-                            "WHERE id = ANY(%s) AND project_id=%s AND block_id=%s AND artifact_kind='other' "
-                            "AND state='active' AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
-                        ).format(tbl),
-                        (req_aids, native_pid, native_bid),
-                    ).fetchall()
-                    for ir in irows:
-                        raw_b = bytes(ir["artifact_bytes"]) if ir.get("artifact_bytes") is not None else b""
-                        sh = str(ir.get("sha_hex") or "").lower()
-                        if raw_b and len(sh) == 64 and not is_cas_delta_bytes(raw_b) and sh not in seen_shas:
-                            seen_shas.add(sh)
-                            entries.append((sh, raw_b))
-        return pack_cas_chunk_batch(entries)
-
-    # Legacy `purpose == "digest"` path (strictly `DAFPNETL` type=4 NLDG digest shards)
-    if body.pack_family != "netlist_pack":
-        raise DomainError("Digest fetch is only supported for netlist_pack.", code="invalid_request", status_code=422)
-    if not req_shas:
-        raise DomainError("At least one valid SHA-256 is required.", code="invalid_request", status_code=422)
-
-    views = [cas_view_name(body.pack_family, s) for s in req_shas]
-    found: dict[str, bytes] = {}
-    with db.connect() as conn:
-        tbl_ok = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-        if should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"])):
-            import base64
-
-            tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-            rows = conn.execute(
-                sql.SQL(
-                    "SELECT id, payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
-                    "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
-                    "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='other' "
-                    "AND payload->>'view_name' = ANY(%s)"
-                ).format(tr_tbl),
-                (native_pid, native_bid, CAS_SENTINEL, views),
-            ).fetchall()
-            for r in rows:
-                p = r.get("payload") or {}
-                vn = str(p.get("view_name") or "")
-                b64 = p.get("artifact_bytes_b64")
-                if vn.startswith(prefix) and isinstance(b64, str):
-                    raw_b = base64.b64decode(b64.encode("ascii"))
-                    found[vn[len(prefix) :].lower()] = resolve_cas_artifact_bytes(
-                        conn,
-                        schema,
-                        raw_bytes=raw_b,
-                        metadata=dict(p.get("metadata") or {}),
-                        artifact_id=r.get("id"),
-                        project_id=native_pid,
-                        block_id=native_bid,
-                        pack_family=body.pack_family,
-                        artifact_kind="other",
-                    )
-        else:
-            tbl = sql.Identifier(schema, "di_design_artifact")
-            rows = conn.execute(
-                sql.SQL(
-                    "SELECT id, view_name, artifact_bytes, metadata FROM {} "
-                    "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
-                    "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
-                    "AND view_name = ANY(%s) AND state='active'"
-                ).format(tbl),
-                (native_pid, native_bid, CAS_SENTINEL, CAS_SENTINEL, views),
-            ).fetchall()
-            for r in rows:
-                vn = str(r.get("view_name") or "")
-                if vn.startswith(prefix) and r.get("artifact_bytes") is not None:
-                    found[vn[len(prefix) :].lower()] = resolve_cas_artifact_bytes(
-                        conn,
-                        schema,
-                        raw_bytes=bytes(r["artifact_bytes"]),
-                        metadata=dict(r.get("metadata") or {}),
-                        artifact_id=r.get("id"),
-                        project_id=native_pid,
-                        block_id=native_bid,
-                        pack_family=body.pack_family,
-                        artifact_kind="other",
-                    )
-
-    entries = []
-    for sh in req_shas:
-        raw = found.get(sh)
-        if raw is None:
-            raise DomainError(f"Requested netlist digest shard {sh[:12]} not found.", code="digest_not_found", status_code=404)
-        _, atype, _ = unpack_netlist_frame(raw)
-        if atype != NETLIST_ARTIFACT_TYPE_DIGEST:
-            raise DomainError("Circuit CAS fetch endpoint serves NLDG digest artifacts only.", code="forbidden_artifact_type", status_code=403)
-        entries.append((sh, raw))
-    return pack_cas_chunk_batch(entries)
+    return fetch_cas_chunks_or_digests_common(
+        db,
+        settings,
+        body=body,
+        scope_not_found_msg="Project/block scope not found for circuit CAS fetch.",
+        allowed_digest_family="netlist_pack",
+        digest_only_msg="Digest fetch is only supported for netlist_pack.",
+        digest_not_found_prefix="Requested netlist digest shard",
+        forbidden_digest_msg="Circuit CAS fetch endpoint serves NLDG digest artifacts only.",
+        is_valid_digest_frame=lambda raw: unpack_netlist_frame(raw)[1] == NETLIST_ARTIFACT_TYPE_DIGEST,
+        index_artifact_kind="other",
+    )
 
 
 def ingest_circuit_reverse_deltas_batch(
@@ -1339,66 +886,10 @@ def ingest_circuit_reverse_deltas_batch(
     actor: str,
 ) -> dict[str, Any]:
     """Commit VWP-computed `DAFPDLT1` reverse deltas for `netlist_pack`/`sdc_pack` with ZERO bridge CPU."""
-    unpacked = unpack_cas_chunk_batch(raw_bytes)
-    by_phys_sha: dict[str, bytes] = {psh.lower(): dbytes for psh, dbytes in unpacked}
-    consumed_phys: set[str] = set()
-    index_entries: list[tuple[UUID, UUID, bytes]] = []
-    for lk in body.index_links or ():
-        if not isinstance(lk, dict):
-            continue
-        try:
-            t_uid = UUID(str(lk.get("target_artifact_id") or ""))
-            b_uid = UUID(str(lk.get("base_artifact_id") or ""))
-        except (ValueError, TypeError):
-            continue
-        d_sha = str(lk.get("delta_sha256") or "").lower()
-        dbytes = by_phys_sha.get(d_sha)
-        if dbytes is not None and is_cas_delta_bytes(dbytes):
-            consumed_phys.add(d_sha)
-            index_entries.append((t_uid, b_uid, dbytes))
-
-    part_entries: list[tuple[str, bytes]] = []
-    for psh, dbytes in unpacked:
-        if psh.lower() in consumed_phys or not is_cas_delta_bytes(dbytes):
-            continue
-        _, _, orig_sha = inspect_cas_delta_header(dbytes)
-        part_entries.append((orig_sha, dbytes))
-
-    freeze_idx_uids: list[UUID] = []
-    for raw_fid in body.freeze_index_ids or ():
-        try:
-            freeze_idx_uids.append(UUID(str(raw_fid)))
-        except (ValueError, TypeError):
-            pass
-
-    scope = resolve_floorplan_scope(
+    return ingest_cas_reverse_deltas_batch_common(
         db,
-        project=body.project,
-        block=body.block,
-        version=body.version,
-        net_ver=body.net_ver,
-        revision=body.revision,
-        layout=body.layout,
-        eco_num=body.eco_num,
-        source_namespace=body.source_namespace,
+        settings,
+        raw_bytes=raw_bytes,
+        body=body,
+        actor=actor,
     )
-    with db.connect() as conn:
-        tbl_ok = conn.execute(
-            "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
-        ).fetchone()
-        use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
-        res = apply_reverse_deltas_batch(
-            conn,
-            settings.db_schema,
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            pack_family=body.pack_family,
-            delta_entries=part_entries,
-            freeze_shas=body.freeze_shas,
-            index_delta_entries=index_entries,
-            freeze_index_ids=freeze_idx_uids,
-            artifact_kind="other",
-            use_temp_fallback=use_fb,
-            actor=actor,
-        )
-    return {"pack_family": body.pack_family, **res}

@@ -22,6 +22,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { downloadText } from '@/lib/download'
 import {
   floorplanRequest,
   type AhbSramEntry,
@@ -555,14 +557,8 @@ export function ChecklistReuseDialog({
       ctsPackStore,
     })
     const text = JSON.stringify(bundle, null, 2)
-    const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
     const safeName = (preset.name || 'viewer_preset').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48)
-    a.href = url
-    a.download = `fp_viewer_preset_${safeName}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadText(text, `fp_viewer_preset_${safeName}.json`, 'application/json;charset=utf-8')
   }
 
   function makeExportJsonString(): string {
@@ -597,25 +593,22 @@ export function ChecklistReuseDialog({
 
   function handleDownloadJson() {
     const text = makeExportJsonString()
-    const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
     const isViewer = jsonExportMode !== 'checklist'
     const safeName = `${currentProjectName || 'floorplan'}_${currentBlockName || (isViewer ? 'viewer' : 'checklist')}`
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .slice(0, 48)
-    a.href = url
-    a.download = isViewer ? `fp_viewer_preset_${safeName}.json` : `fp_checklist_preset_${safeName}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadText(
+      text,
+      isViewer ? `fp_viewer_preset_${safeName}.json` : `fp_checklist_preset_${safeName}.json`,
+      'application/json;charset=utf-8',
+    )
   }
 
   async function handleCopyJson() {
-    try {
-      await navigator.clipboard.writeText(makeExportJsonString())
+    if (await copyTextToClipboard(makeExportJsonString())) {
       setJsonCopied(true)
       window.setTimeout(() => setJsonCopied(false), 1800)
-    } catch {
+    } else {
       setError('클립보드 복사에 실패했습니다. 파일 다운로드를 이용해 주세요.')
     }
   }

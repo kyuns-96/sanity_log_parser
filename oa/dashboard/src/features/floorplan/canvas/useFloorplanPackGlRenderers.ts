@@ -71,7 +71,6 @@ export interface UseFloorplanPackGlRenderersParams {
   lastCanvasEmittedCellRef: import("react").RefObject<string | null>
   prevHighlightedPathRef: import("react").RefObject<string | null>
   cellSelectMode: boolean
-  cellHoverZoomReady: boolean
   tool: CanvasTool
   boundDrawMode: boolean
   highlightedCell: ResolvedCellNameEntry | null
@@ -143,7 +142,6 @@ export function useFloorplanPackGlRenderers({
   lastCanvasEmittedCellRef,
   prevHighlightedPathRef,
   cellSelectMode,
-  cellHoverZoomReady,
   tool,
   boundDrawMode,
   highlightedCell,

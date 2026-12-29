@@ -4,9 +4,7 @@ mod auto_place_types;
 mod cas_delta;
 mod cell_pack_rs;
 mod cone_rs;
-mod cts_extract_rs;
-mod cts_pack_rs;
-mod cts_scan;
+mod cts;
 mod dasan_rs;
 mod def_components;
 mod lef_parse;
@@ -48,9 +46,9 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::search_cell_name_blocks_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_cts_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_scan::scan_def_clock_nets_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_scan_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::scan_def_components_for_cts_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::scan_def_clock_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rs::scan_def_components_for_scan_rs, m)?)?;
 
     // LEF macro, tech routing rules & Liberty cell metadata extractors
     m.add_function(wrap_pyfunction!(lef_parse::parse_lef_macros_rs, m)?)?;
@@ -70,7 +68,6 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Unified Netlist (DEF + Verilog) -> DAFPNETL v2 CDC/CAS extractor & Bounded-Depth ECO Overlay
     m.add_function(wrap_pyfunction!(netlist_extract::build_def_netlist_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_extract::encode_netlist_cdc_chunks_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(netlist_extract::prescan_verilog_files_rs, m)?)?;
     m.add_class::<netlist_overlay::RsNetlistStore>()?;
     m.add_class::<netlist_overlay::RsNetlistOverlayPlan>()?;
     m.add_class::<netlist_graph::RsNetlistGraph>()?;
@@ -96,8 +93,8 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cas_delta::inspect_cas_delta_header_rs, m)?)?;
 
     // CTS clock net parser & parallel CTS block encoder
-    m.add_function(wrap_pyfunction!(cts_pack_rs::parse_cts_clock_stmts_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_pack_rs::encode_cts_blocks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::parse_cts_clock_stmts_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::encode_cts_blocks_rs, m)?)?;
 
     // Routing / PMK / Pin / DAAP1 encoders
     m.add_function(wrap_pyfunction!(pack_encoders::encode_routing_layers_rs, m)?)?;
@@ -137,16 +134,15 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cone_rs::find_common_root_cause_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cone_rs::extract_cone_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cone_rs::list_net_endpoints_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_extract_rs::parse_cts_tsv_dump_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_extract_rs::scan_def_sram_recovery_nets_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_extract_rs::extract_cts_graph_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(cts_extract_rs::build_cts_pack_rows_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::parse_cts_tsv_dump_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::scan_def_sram_recovery_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::extract_cts_graph_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts::build_cts_pack_rows_rs, m)?)?;
 
     // P1 Scan / Routing / Sanity DASAN1 + SecretGuard acceleration kernels
     m.add_function(wrap_pyfunction!(scan_rs::parse_scanchains_from_bytes_rs, m)?)?;
     m.add_function(wrap_pyfunction!(scan_rs::parse_scanchains_from_def_rs, m)?)?;
     m.add_function(wrap_pyfunction!(scan_rs::encode_scan_chain_polyline_rs, m)?)?;
-    m.add_function(wrap_pyfunction!(scan_rs::decode_scan_chain_polyline_rs, m)?)?;
     m.add_function(wrap_pyfunction!(scan_rs::compute_scan_chains_metrics_rs, m)?)?;
     m.add_function(wrap_pyfunction!(scan_rs::compute_occ_clustering_rs, m)?)?;
     m.add_function(wrap_pyfunction!(routing_rs::accumulate_def_routing_nets_rs, m)?)?;

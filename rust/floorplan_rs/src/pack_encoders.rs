@@ -4,7 +4,8 @@ use pyo3::types::{PyBytes, PyList};
 use rayon::prelude::*;
 
 use crate::util::{
-    build_pool, encode_front_coded_uvar, push_svarint, push_uvarint, zlib_compress,
+    build_pool, decode_front_coded_uvar, encode_front_coded_uvar, push_svarint, push_uvarint,
+    zlib_compress,
 };
 
 /// Parallel Rust row-wise Sub-delta + zlib + stats encoder for `DAFPRTG1` routing layers.
@@ -289,6 +290,71 @@ pub fn encode_routing_tiles_rs<'py>(
     Ok(out.unbind())
 }
 
+/// Shared `DAFPPMK1` raw block encoder used by both `encode_pmk_blocks_rs` and `def_components`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_pmk_raw_block<'a, P, L>(
+    parents: P,
+    n_parents: usize,
+    pids_le: &[u8],
+    leaves: L,
+    n_cells: usize,
+    xs_le: &[u8],
+    ys_le: &[u8],
+    sids_le: &[u8],
+    kinds: &[u8],
+    truncate_64k: bool,
+    compress_level: u32,
+) -> Result<(Vec<u8>, usize), String>
+where
+    P: IntoIterator<Item = &'a [u8]>,
+    L: IntoIterator<Item = &'a [u8]>,
+{
+    let mut raw = Vec::with_capacity(
+        12 + n_parents * 32 + pids_le.len() + n_cells * 16 + xs_le.len() + ys_le.len() + sids_le.len() + kinds.len(),
+    );
+    raw.extend_from_slice(&(n_cells as u32).to_le_bytes());
+    raw.extend_from_slice(&(n_parents as u32).to_le_bytes());
+    raw.extend_from_slice(&0u32.to_le_bytes());
+    for pb in parents {
+        let pb_t = if truncate_64k {
+            &pb[..pb.len().min(u16::MAX as usize)]
+        } else if pb.len() > u16::MAX as usize {
+            return Err("PMK parent path exceeds 65535 bytes.".to_string());
+        } else {
+            pb
+        };
+        raw.extend_from_slice(&(pb_t.len() as u16).to_le_bytes());
+        raw.extend_from_slice(pb_t);
+    }
+    raw.extend_from_slice(pids_le);
+    let mut prev: &[u8] = &[];
+    for lb in leaves {
+        let max_p = prev.len().min(lb.len()).min(u16::MAX as usize);
+        let mut plen = 0usize;
+        while plen < max_p && prev[plen] == lb[plen] {
+            plen += 1;
+        }
+        let suf_raw = &lb[plen..];
+        let suf = if truncate_64k {
+            &suf_raw[..suf_raw.len().min(u16::MAX as usize)]
+        } else if suf_raw.len() > u16::MAX as usize {
+            return Err("PMK leaf suffix exceeds 65535 bytes.".to_string());
+        } else {
+            suf_raw
+        };
+        raw.extend_from_slice(&(plen as u16).to_le_bytes());
+        raw.extend_from_slice(&(suf.len() as u16).to_le_bytes());
+        raw.extend_from_slice(suf);
+        prev = lb;
+    }
+    raw.extend_from_slice(xs_le);
+    raw.extend_from_slice(ys_le);
+    raw.extend_from_slice(sids_le);
+    raw.extend_from_slice(kinds);
+    let comp = zlib_compress(&raw, compress_level)?;
+    Ok((comp, raw.len()))
+}
+
 /// Parallel Rust PMK (`DAFPPMK1`) block encoder.
 /// Input per block: `(parents: Vec<Vec<u8>>, parent_ids_le: Vec<u8>, leaves: Vec<Vec<u8>>, xs_le: Vec<u8>, ys_le: Vec<u8>, sids_le: Vec<u8>, kinds: Vec<u8>)`
 #[pyfunction]
@@ -306,44 +372,19 @@ pub fn encode_pmk_blocks_rs<'py>(
                 blocks
                     .par_iter()
                     .map(|(parents, pids_le, leaves, xs_le, ys_le, sids_le, kinds)| {
-                        let n_cells = leaves.len();
-                        let n_parents = parents.len();
-                        let mut raw = Vec::with_capacity(
-                            12 + n_parents * 32 + pids_le.len() + n_cells * 16 + xs_le.len() + ys_le.len() + sids_le.len() + kinds.len(),
-                        );
-                        raw.extend_from_slice(&(n_cells as u32).to_le_bytes());
-                        raw.extend_from_slice(&(n_parents as u32).to_le_bytes());
-                        raw.extend_from_slice(&0u32.to_le_bytes());
-                        for pb in parents {
-                            if pb.len() > u16::MAX as usize {
-                                return Err("PMK parent path exceeds 65535 bytes.".to_string());
-                            }
-                            raw.extend_from_slice(&(pb.len() as u16).to_le_bytes());
-                            raw.extend_from_slice(pb);
-                        }
-                        raw.extend_from_slice(pids_le);
-                        let mut prev: &[u8] = &[];
-                        for lb in leaves {
-                            let max_p = prev.len().min(lb.len()).min(65535);
-                            let mut plen = 0usize;
-                            while plen < max_p && prev[plen] == lb[plen] {
-                                plen += 1;
-                            }
-                            let suf = &lb[plen..];
-                            if suf.len() > u16::MAX as usize {
-                                return Err("PMK leaf suffix exceeds 65535 bytes.".to_string());
-                            }
-                            raw.extend_from_slice(&(plen as u16).to_le_bytes());
-                            raw.extend_from_slice(&(suf.len() as u16).to_le_bytes());
-                            raw.extend_from_slice(suf);
-                            prev = lb;
-                        }
-                        raw.extend_from_slice(xs_le);
-                        raw.extend_from_slice(ys_le);
-                        raw.extend_from_slice(sids_le);
-                        raw.extend_from_slice(kinds);
-                        let comp = zlib_compress(&raw, compress_level)?;
-                        Ok((comp, raw.len()))
+                        encode_pmk_raw_block(
+                            parents.iter().map(|v| v.as_slice()),
+                            parents.len(),
+                            pids_le,
+                            leaves.iter().map(|v| v.as_slice()),
+                            leaves.len(),
+                            xs_le,
+                            ys_le,
+                            sids_le,
+                            kinds,
+                            false,
+                            compress_level,
+                        )
                     })
                     .collect()
             })
@@ -506,57 +547,8 @@ pub fn decode_front_coded_uvar_rs(
     count: usize,
 ) -> PyResult<Vec<String>> {
     let owned = data.to_vec();
-    let res = py.allow_threads(|| -> Result<Vec<String>, String> {
-        let len = owned.len();
-        if count > len / 2 {
-            return Err("Corrupt front-coded string stream.".to_string());
-        }
-        let mut out: Vec<String> = Vec::with_capacity(count);
-        let mut pos = 0usize;
-        let mut prev: Vec<u8> = Vec::with_capacity(128);
-        let read_uv = |buf: &[u8], p: &mut usize| -> Result<usize, String> {
-            let mut val: u64 = 0;
-            let mut shift = 0u32;
-            loop {
-                if *p >= buf.len() {
-                    return Err("Truncated varint in front-coded stream.".to_string());
-                }
-                let b = buf[*p];
-                *p += 1;
-                if shift == 63 && b > 1 {
-                    return Err("Varint overflow in front-coded stream.".to_string());
-                }
-                val |= ((b & 0x7F) as u64) << shift;
-                if (b & 0x80) == 0 {
-                    return usize::try_from(val)
-                        .map_err(|_| "Varint overflow in front-coded stream.".to_string());
-                }
-                shift += 7;
-                if shift > 63 {
-                    return Err("Varint overflow in front-coded stream.".to_string());
-                }
-            }
-        };
-        for _ in 0..count {
-            let lcp = read_uv(&owned, &mut pos)?;
-            let slen = read_uv(&owned, &mut pos)?;
-            if lcp > prev.len() || slen > len.saturating_sub(pos) {
-                return Err("Corrupt front-coded string stream.".to_string());
-            }
-            prev.truncate(lcp);
-            prev.extend_from_slice(&owned[pos..pos + slen]);
-            pos += slen;
-            let s = std::str::from_utf8(&prev)
-                .map_err(|e| format!("Invalid UTF-8 in front-coded string: {e}"))?
-                .to_owned();
-            out.push(s);
-        }
-        if pos != len {
-            return Err("Trailing bytes in front-coded string stream.".to_string());
-        }
-        Ok(out)
-    });
-    res.map_err(PyValueError::new_err)
+    py.allow_threads(|| decode_front_coded_uvar(&owned, count))
+        .map_err(PyValueError::new_err)
 }
 
 /// Parallel Rust normalization (`u32` or `u64` LE DBU length grids -> `u8` 0..255%) + ALL/H/V aggregate builder

@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
+import { useCallback, useMemo, type RefObject } from 'react'
 import {
   AiCommandBarShell,
-  buildAiShellLogEntry,
   formatTelemetryBadge,
   isTransientOaAiError,
+  useAiCommandPersistence,
   type AiEngineSource,
-  type AiShellApplyMeta,
   type AiShellLogEntry,
   type AiShellWindowBridge,
   type FloorplanAuthRequestFn,
@@ -116,21 +115,49 @@ export function TopAiCommandBar({
   subblockCount,
   sortingDrawing = false,
 }: TopAiCommandBarProps) {
-  const [collapsed, setCollapsed] = useState(true)
-  const [focusSignal, setFocusSignal] = useState(0)
-
-  // Ctrl+K / Cmd+K opens & focuses TOP AI command bar (same shortcut as Macro Place)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setCollapsed(false)
-        setFocusSignal(s => s + 1)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  const session = useAiCommandPersistence<
+    TopCommandHost,
+    TopFloorplanAction,
+    TopAiPlanEnvelope,
+    TopFloorplanQuery,
+    TopQueryResultEntry,
+    TopActionTraceItem
+  >({
+    storageKey: STORAGE_KEY,
+    idPrefix: 'topcmd',
+    hostRef,
+    initialCollapsed: true,
+    enableShortcut: true,
+    buildDigest: buildTopContextDigest,
+    guardCapabilities: guardTopCapabilities,
+    runQuery: (host, q) => runTopQuery(host, q),
+    serializeQuery: qRes => ({
+      summary: qRes.summary,
+      payload: {
+        type: qRes.type,
+        summary: qRes.summary,
+        data: qRes.data,
+      },
+    }),
+    toQueryCard: q => ({
+      title: q.type,
+      summary: q.summary,
+    }),
+    runActions: (host, actions) => executeTopActions(host, actions),
+    toAppliedTrace: item => ({
+      actionType: item.type,
+      label: item.label,
+      detail: item.detail,
+      status: 'ok',
+    }),
+    toSkippedTrace: item => ({
+      actionType: item.type,
+      label: item.label,
+      detail: item.detail,
+      status: 'skip',
+    }),
+    confirmTier2Action: executeConfirmedTopTier2Action,
+  })
 
   const quickPrompts = useMemo(() => {
     if (sortingDrawing) {
@@ -147,13 +174,6 @@ export function TopAiCommandBar({
     ]
   }, [selectedInst, sortingDrawing])
 
-  const hasHost = useCallback(() => Boolean(hostRef.current), [hostRef])
-
-  const buildContextDigest = useCallback(
-    () => (hostRef.current ? buildTopContextDigest(hostRef.current) : {}),
-    [hostRef],
-  )
-
   const interpretLocal = useCallback((text: string) => {
     const host = hostRef.current!
     const env = interpretLocalTopCommand(host, text)
@@ -164,84 +184,6 @@ export function TopAiCommandBar({
   }, [hostRef])
 
   const validateEnvelope = useCallback((raw: unknown) => validateTopPlanEnvelope(raw), [])
-
-  const executeQueries = useCallback(async (queries: TopFloorplanQuery[]) => {
-    const host = hostRef.current!
-    const raw: TopQueryResultEntry[] = []
-    const serialized: Record<string, unknown>[] = []
-    const summaries: string[] = []
-    for (const q of queries) {
-      const qRes = runTopQuery(host, q)
-      raw.push(qRes)
-      summaries.push(qRes.summary)
-      serialized.push({
-        type: qRes.type,
-        summary: qRes.summary,
-        data: qRes.data,
-      })
-    }
-    return { raw, serialized, summaries }
-  }, [hostRef])
-
-  const applyEnvelope = useCallback(async (
-    rawInput: string,
-    rawEnvelope: TopAiPlanEnvelope,
-    opts: AiShellApplyMeta<TopQueryResultEntry>,
-  ): Promise<AiShellLogEntry<TopFloorplanAction, TopAiPlanEnvelope, TopQueryResultEntry> | null> => {
-    const host = hostRef.current
-    if (!host) return null
-    const envelope = guardTopCapabilities(host, rawEnvelope)
-    const queries: TopQueryResultEntry[] = [...(opts.preExecutedQueries || [])]
-    if (envelope.mode === 'query' && envelope.queries?.length) {
-      for (const q of envelope.queries) {
-        queries.push(runTopQuery(host, q))
-      }
-    }
-
-    let applied: TopActionTraceItem[] = []
-    let skipped: TopActionTraceItem[] = []
-    let pendingConfirmations: AiShellLogEntry<TopFloorplanAction, TopAiPlanEnvelope, TopQueryResultEntry>['pendingConfirmations'] = []
-
-    if (envelope.mode === 'execute' && envelope.actions?.length) {
-      const res = await executeTopActions(host, envelope.actions)
-      applied = res.applied
-      skipped = res.skipped
-      pendingConfirmations = res.pendingConfirmations.map(a => ({
-        action: a,
-        status: 'pending' as const,
-      }))
-    }
-
-    return buildAiShellLogEntry({
-      idPrefix: 'topcmd',
-      input: rawInput,
-      envelope,
-      meta: opts,
-      applied: applied.map(item => ({
-        actionType: item.type,
-        label: item.label,
-        detail: item.detail,
-        status: 'ok',
-      })),
-      skipped: skipped.map(item => ({
-        actionType: item.type,
-        label: item.label,
-        detail: item.detail,
-        status: 'skip',
-      })),
-      queryCards: queries.map(q => ({
-        title: q.type,
-        summary: q.summary,
-      })),
-      rawQueries: queries,
-      pendingConfirmations,
-    })
-  }, [hostRef])
-
-  const confirmTier2 = useCallback(async (action: TopFloorplanAction) => {
-    const host = hostRef.current!
-    return executeConfirmedTopTier2Action(host, action)
-  }, [hostRef])
 
   const bindWindowAgent = useCallback((
     bridge: AiShellWindowBridge<
@@ -297,10 +239,10 @@ export function TopAiCommandBar({
   const defaultH = Math.min(390, Math.max(260, Math.round(stageH * 0.48)))
   const collapsedH = 34
   const inspectorReserve = (inspectorWidth ?? (typeof window !== 'undefined' && window.innerWidth >= 2400 ? 520 : 440)) + 24
-  const defaultTop = collapsed
+  const defaultTop = session.collapsed
     ? Math.max(12, stageH - collapsedH - 36)
     : Math.max(12, stageH - defaultH - 36)
-  const defaultRight = Math.min(inspectorReserve, Math.max(16, stageW - (collapsed ? 260 : defaultW) - 16))
+  const defaultRight = Math.min(inspectorReserve, Math.max(16, stageW - (session.collapsed ? 260 : defaultW) - 16))
 
   const targetText = selectedCount > 1
     ? `TOP · ${subblockCount}blk (${selectedCount}개 선택)`
@@ -308,7 +250,7 @@ export function TopAiCommandBar({
 
   return (
     <AiCommandBarShell<TopFloorplanAction, TopAiPlanEnvelope, TopFloorplanQuery, TopQueryResultEntry>
-      storageKey={STORAGE_KEY}
+      storageKey={session.storageKey}
       workspaceMode="top_planner"
       ariaLabel="TOP Floorplan AI 자연어 커맨드 바"
       titleText="TOP AI"
@@ -345,9 +287,9 @@ export function TopAiCommandBar({
       defaultWidth={defaultW}
       defaultHeight={defaultH}
       zIndex={40}
-      collapsed={collapsed}
-      onToggleCollapse={() => setCollapsed(v => !v)}
-      focusSignal={focusSignal}
+      collapsed={session.collapsed}
+      onToggleCollapse={session.toggleCollapsed}
+      focusSignal={session.focusSignal}
       authRequest={authRequest}
       areaProjectId={areaProjectId}
       canWrite={canWrite}
@@ -360,13 +302,13 @@ export function TopAiCommandBar({
       redoTitle="TOP 편집 다시 실행 (Redo)"
       onRedo={onRedo}
       isDeterministicLocalInput={isDeterministicLocalInput}
-      hasHost={hasHost}
-      buildContextDigest={buildContextDigest}
+      hasHost={session.hasHost}
+      buildContextDigest={session.buildContextDigest}
       interpretLocal={interpretLocal}
       validateEnvelope={validateEnvelope}
-      executeQueries={executeQueries}
-      applyEnvelope={applyEnvelope}
-      confirmTier2={confirmTier2}
+      executeQueries={session.executeQueries}
+      applyEnvelope={session.applyEnvelope}
+      confirmTier2={session.confirmTier2}
       describeActionShort={describeTopActionShort}
       onBindWindowAgent={bindWindowAgent}
     />

@@ -1,4 +1,5 @@
 /** DRC-free Unplace Staging Tray & Multi-Candidate QoR-Driven Smart Macro Auto-Placement Solver. */
+import { clamp, round2 } from '@/lib/math'
 import {
   evaluateSandboxState,
   macroWorldPolygon,
@@ -135,14 +136,6 @@ interface CandidateProfile {
   balanceWeight: number
   intrusionWeight: number
   primCornerFlip: boolean
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v))
 }
 
 function segIntersectStrict(
@@ -1172,6 +1165,8 @@ function runSinglePlacementCandidate(
     const minY = dy0 + mY
     const maxY = dy1 - mY - it.oh
     if (maxX < minX - 0.01 || maxY < minY - 0.01) return null
+    const effMaxX = Math.max(minX, maxX)
+    const effMaxY = Math.max(minY, maxY)
 
     const xsSet = new Set<number>([round2(minX), round2(maxX)])
     const ysSet = new Set<number>([round2(minY), round2(maxY)])
@@ -1182,10 +1177,10 @@ function runSinglePlacementCandidate(
       const lx = Math.min(ob.bx0 - eg, ob.hx0 - it.hr) - it.ow
       const ty = Math.max(ob.by1 + eg, ob.hy1 + it.hb)
       const by = Math.min(ob.by0 - eg, ob.hy0 - it.ht) - it.oh
-      if (rx >= minX - 0.01 && rx <= maxX + 0.01) xsSet.add(round2(clamp(rx, minX, maxX)))
-      if (lx >= minX - 0.01 && lx <= maxX + 0.01) xsSet.add(round2(clamp(lx, minX, maxX)))
-      if (ty >= minY - 0.01 && ty <= maxY + 0.01) ysSet.add(round2(clamp(ty, minY, maxY)))
-      if (by >= minY - 0.01 && by <= maxY + 0.01) ysSet.add(round2(clamp(by, minY, maxY)))
+      if (rx >= minX - 0.01 && rx <= maxX + 0.01) xsSet.add(round2(clamp(rx, minX, effMaxX)))
+      if (lx >= minX - 0.01 && lx <= maxX + 0.01) xsSet.add(round2(clamp(lx, minX, effMaxX)))
+      if (ty >= minY - 0.01 && ty <= maxY + 0.01) ysSet.add(round2(clamp(ty, minY, effMaxY)))
+      if (by >= minY - 0.01 && by <= maxY + 0.01) ysSet.add(round2(clamp(by, minY, effMaxY)))
       if (ob.bx0 >= minX && ob.bx0 <= maxX) xsSet.add(round2(ob.bx0))
       if (ob.by0 >= minY && ob.by0 <= maxY) ysSet.add(round2(ob.by0))
     }

@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type SetStateAction,
 } from 'react'
+import { clamp } from '@/lib/math'
 import {
   INSPECTOR_MAX_WIDTH,
   INSPECTOR_MIN_CANVAS_WIDTH,
@@ -71,7 +72,7 @@ export function useInspectorResize(params: {
     const fallbackContainer = typeof window !== 'undefined' ? window.innerWidth - 104 : 1600
     const width = containerWidth && containerWidth > 0 ? containerWidth : fallbackContainer
     const available = Math.floor(width - INSPECTOR_RESIZER_TRACK_WIDTH - INSPECTOR_MIN_CANVAS_WIDTH)
-    return Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, available))
+    return clamp(available, INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH)
   }, [])
 
   const maxInspectorWidth = computeMaxInspectorWidth(gridContainerWidth)
@@ -87,7 +88,7 @@ export function useInspectorResize(params: {
   const autoTargetInspectorWidth = autoWideActive ? presetWideWidth : presetBaseWidth
   const desiredInspectorWidth = customInspectorWidth ?? autoTargetInspectorWidth
   const effectiveInspectorWidth = Math.round(
-    Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxInspectorWidth, desiredInspectorWidth)),
+    clamp(desiredInspectorWidth, INSPECTOR_MIN_WIDTH, maxInspectorWidth),
   )
   const isInspectorWide = customInspectorWidth !== null
     ? effectiveInspectorWidth > presetBaseWidth + 20
@@ -138,7 +139,7 @@ export function useInspectorResize(params: {
     if (!current || current.id !== event.pointerId) return
     const liveMax = computeMaxInspectorWidth(workspaceGridEl?.clientWidth ?? gridContainerWidth)
     const rawNext = current.startWidth + (current.startX - event.clientX)
-    current.nextWidth = Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(liveMax, rawNext)))
+    current.nextWidth = Math.round(clamp(rawNext, INSPECTOR_MIN_WIDTH, liveMax))
     if (!inspectorDragFrameRef.current) {
       inspectorDragFrameRef.current = requestAnimationFrame(() => {
         inspectorDragFrameRef.current = 0
@@ -179,7 +180,7 @@ export function useInspectorResize(params: {
             : null
     if (next === null) return
     event.preventDefault()
-    const clamped = Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxInspectorWidth, next)))
+    const clamped = Math.round(clamp(next, INSPECTOR_MIN_WIDTH, maxInspectorWidth))
     setCustomInspectorWidth(clamped)
     writeStoredInspectorWidth(clamped)
   }, [effectiveInspectorWidth, maxInspectorWidth, stopInspectorResize])

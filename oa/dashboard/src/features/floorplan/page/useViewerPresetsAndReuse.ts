@@ -1,3 +1,4 @@
+import { clamp } from '@/lib/math'
 import { type InspectorTab } from '../FloorplanInspector'
 import { type ChecklistReuseApplyPayload, type ReuseDialogTab, type SaveViewerPresetDialogInput } from '../ChecklistReuseDialog'
 import { formatViewerPresetApplyNotice, normalizeViewerCtsPanelTab, normalizeViewerInspectorTab, prepareViewerPresetViewsForExport, rebindViewerPresetViews, type ViewerPreset, type ViewerPresetApplyMode, type ViewerPresetKind, type ViewerPresetViewEntry } from '../viewerPresets'
@@ -342,7 +343,7 @@ export function useViewerPresetsAndReuse({
       ctsPackStore,
       stripDesignSpecific: strip,
     })
-    const activeIdx = Math.max(0, Math.min(Math.max(0, preparedViews.length - 1), draft.activeViewIndex))
+    const activeIdx = clamp(draft.activeViewIndex, 0, Math.max(0, preparedViews.length - 1))
 
     const res = await floorplanRequest<{ preset: ViewerPreset; revision: number }>(
       auth.request,
@@ -447,7 +448,7 @@ export function useViewerPresetsAndReuse({
     } else {
       const { tabs: flushedTabs } = flushActiveTabSnapshot(curTabs, curActiveId)
       const newWindows = rebound.map((entry, idx) => makeWindowTab(entry, idx))
-      const clampedActiveIdx = Math.max(0, Math.min(newWindows.length - 1, source.active_view_index || 0))
+      const clampedActiveIdx = clamp(source.active_view_index || 0, 0, newWindows.length - 1)
       const targetWin = newWindows[clampedActiveIdx] || newWindows[0]
       if (mode === 'append-tabs') {
         const nextTabs = [...flushedTabs, ...newWindows]

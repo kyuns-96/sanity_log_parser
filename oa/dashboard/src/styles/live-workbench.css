@@ -1,4 +1,3 @@
-/* Live Studio workbench: scope, groups, evidence, and the decision each have a pane. */
 .ws-studio-workspace .ws-studio-workbench { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: var(--text-body); scroll-margin-top: 0; }
 .ws-studio-workbench :is([data-slot='button'], input:not([type='checkbox']):not([type='radio']), select) { min-height: 34px; }
 .ws-studio-workbench [data-slot='button'] { font-size: var(--text-body); }
@@ -36,21 +35,14 @@
 .ws-studio-workbench .ws-review-complete { margin: 0 0 13px; background: var(--success-soft); color: var(--success); }
 .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { display: grid; grid-template-columns: 226px minmax(280px, 1fr) 346px; align-items: stretch; gap: 0; padding: 0; min-height: 580px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); box-shadow: 0 1px 4px #22304904; }
 .ws-studio-columns > * { min-width: 0; }
-/* Long NET_VER/revision/ECO identifiers stay on one line each; the title keeps the full value. */
 .ws-studio-workbench .ws-workbench-groups.ws-studio-groups { display: flex; flex-direction: column; min-width: 0; padding: 0 11px 12px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: var(--surface); }
-.ws-studio-workbench .ws-workbench-group-heading { min-height: 46px; margin: 0 -11px 11px; padding: 8px 13px; border-bottom: 1px solid var(--line-soft); }
-.ws-studio-workbench .ws-workbench-group-heading h3 { font-size: var(--text-body); }
-.ws-studio-workbench .ws-workbench-group-heading h3 span { font-size: var(--text-data); margin-left: 5px; color: var(--text-muted); }
-.ws-studio-workbench .ws-workbench-group-heading [data-slot='button'] { min-height: 28px; height: 28px; font-size: var(--text-data); }
 .ws-studio-workbench .ws-workbench-filter { grid-template-columns: 1fr; gap: 7px; margin-bottom: 9px; }
 .ws-studio-workbench .ws-workbench-filter :is(input, select) { min-height: 33px !important; font-size: var(--text-data); padding-block: 6px; border-radius: 6px; }
 .ws-studio-workbench .ws-workbench-filter input { padding-inline: 10px 31px; }
 .ws-studio-workbench .ws-workbench-group-list { flex: 1; max-height: clamp(340px, calc(100dvh - 420px), 650px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; scrollbar-gutter: stable; }
 .ws-studio-workbench .ws-workbench-group-list > div { align-items: center; padding: 0 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 7px; }
 .ws-studio-workbench .ws-workbench-group-list > div:hover { background: var(--surface-soft); }
-/* The generic group-row button rule (flex: 1, padding) also matches the Radix checkbox button; pin it to its own size. */
 .ws-studio-workbench .ws-workbench-group-list > div > [data-slot='checkbox'] { flex: 0 0 auto; padding: 0; margin-right: 2px; }
-/* Merge mode adds a checkbox to each row; drop the ordinal so group names keep their width. */
 .ws-studio-workbench .ws-workbench-group-list > div:has(> [data-slot='checkbox']) .ws-group-ordinal { display: none; }
 .ws-studio-workbench .ws-workbench-group-list > div > button:not([data-slot='checkbox']) { display: flex; flex: 1 1 auto; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px 0; }
 .ws-studio-workbench .ws-workbench-group-list > div > button > div { min-width: 0; }
@@ -64,7 +56,6 @@
 .ws-studio-workbench .ws-workbench-groups .ws-pagination { padding: 11px 0 0; gap: 5px; margin-top: 11px; }
 .ws-studio-workbench .ws-workbench-groups .ws-pagination > span { font-size: var(--text-data); }
 .ws-studio-workbench .ws-workbench-groups .ws-pagination [data-slot='button'] { width: 26px; min-height: 27px; height: 27px; padding: 0; }
-.ws-studio-workbench .ws-next-explanation { min-height: 32px; margin-top: 8px; font-size: var(--text-data); padding-inline: 3px; }
 .ws-studio-workbench .ws-studio-evidence { display: flex; flex-direction: column; border-right: 1px solid var(--line); }
 .ws-studio-workbench .ws-selected-group-header { min-height: 67px; align-items: center; padding: 12px 16px; gap: 9px; border-bottom: 1px solid var(--line-soft); }
 .ws-studio-workbench .ws-selected-group-header h2 { font-size: var(--text-body); font-weight: 600; margin: 0 0 6px; letter-spacing: -.1px; }
@@ -94,15 +85,14 @@
 .ws-record-skeleton { display: block; height: 9px; width: 80%; border-radius: 3px; background: var(--line); animation: ws-record-pulse 1.4s ease-in-out infinite; }
 .ws-record-loading-skeleton:nth-child(even) .ws-record-table-target .ws-record-skeleton { width: 60%; }
 @keyframes ws-record-pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .ws-record-skeleton { animation: none; } }
 .ws-studio-workbench .ws-record-table-caption .ws-record-page-select { min-height: auto; margin: 0; font-size: var(--text-data) !important; }
 .ws-studio-workbench .ws-paged-record-list { border-top: 1px solid var(--line); border-bottom: 0; max-height: clamp(220px, calc(100dvh - 590px), 445px); min-height: 190px; overflow: auto; scrollbar-width: thin; }
 .ws-paged-record-list > [data-slot='table-container'] { overflow: visible; }
-.ws-studio-workbench .ws-record-table { table-layout: fixed; width: 100%; border-collapse: collapse; min-width: 340px; }
+.ws-studio-workbench .ws-record-table { border-collapse: collapse; min-width: 340px; }
 .ws-studio-workbench .ws-record-table [data-slot='table-header'] { position: sticky; top: 0; z-index: 2; }
 .ws-studio-workbench .ws-record-table tr.ws-paged-record { display: table-row; cursor: pointer; padding: 0; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
 .ws-studio-workbench .ws-record-table th { padding: 8px 9px; height: 34px; border-bottom: 1px solid var(--line); font-size: var(--text-data); font-weight: 500; background: var(--surface-soft); }
-.ws-studio-workbench .ws-record-table td { padding: 3px 9px; height: 34px; vertical-align: middle; border-bottom: 1px solid var(--line-soft); font-size: var(--text-data); color: var(--text-secondary); }
+.ws-studio-workbench .ws-record-table td { padding: 3px 9px; height: 34px; vertical-align: middle; border-bottom: 1px solid var(--line-soft); color: var(--text-secondary); }
 .ws-studio-workbench .ws-record-table td:first-child, .ws-studio-workbench .ws-record-table th:first-child { padding-left: 10px; }
 .ws-studio-workbench .ws-record-table tr:hover td { background: var(--surface-soft); }
 .ws-studio-workbench .ws-record-table tr.ws-record-active td { background: var(--accent-soft); }
@@ -112,7 +102,7 @@
 .ws-studio-workbench .ws-record-table-check { width: 28px; padding-inline: 5px !important; }
 .ws-studio-workbench .ws-record-table-target { width: auto; min-width: 0; white-space: nowrap; }
 .ws-record-line { display: flex; align-items: center; gap: 9px; min-width: 0; height: 24px; }
-.ws-studio-workbench .ws-record-table-target strong { flex: 0 1 38%; min-width: 0; font: 500 var(--text-data)/1.6 var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-studio-workbench .ws-record-table-target strong { min-width: 0; font: 500 var(--text-data)/1.6 var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-studio-workbench .ws-record-table-message { flex: 1; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; color: var(--text-secondary); font: var(--text-caption)/1.6 var(--font-mono); }
 .ws-studio-workbench .ws-record-table-mode { width: 55px; font: var(--text-caption) var(--font-mono); }
 .ws-studio-workbench td.ws-record-table-mode { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
@@ -138,10 +128,6 @@
 .ws-record-original-meta dt { color: var(--text-muted); font: var(--text-caption)/1.8 var(--font-mono); overflow-wrap: anywhere; }
 .ws-record-original-meta dd { margin: 0; color: var(--text-secondary); font: var(--text-caption)/1.8 var(--font-mono); overflow-wrap: anywhere; }
 .ws-record-original-meta p, .ws-record-truncation { font-size: var(--text-data); line-height: 1.8; color: var(--warning); }
-.ws-studio-workbench .ws-studio-decision { padding: 0; border: 0; background: var(--surface); overflow-wrap: anywhere; }
-.ws-studio-workbench .ws-evidence-choice-pin { position: sticky; top: 0; z-index: 5; display: flow-root; padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--line-soft); }
-.ws-studio-workbench .ws-evidence-choice-pin > .ws-evidence-choice { margin: 0; }
-.ws-studio-workbench .ws-studio-decision > .ws-rationale, .ws-studio-workbench .ws-studio-decision > .ws-judgment-workspace { padding: 0 17px 16px; }
 .ws-studio-workbench .ws-studio-panel-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 13px 0 14px; margin: 0; min-height: 67px; border-bottom: 1px solid var(--line-soft); }
 .ws-studio-panel-heading > div { min-width: 0; }
 .ws-studio-workbench .ws-studio-panel-heading h3 { display: flex; align-items: center; gap: 7px; font-size: var(--text-body); font-weight: 600; margin: 0; }
@@ -237,19 +223,12 @@
 .ws-studio-workbench .ws-case-evidence header { flex-wrap: wrap; gap: 5px; }
 .ws-studio-workbench .ws-case-evidence strong { font-size: var(--text-data); }
 .ws-studio-workbench .ws-case-evidence small { color: var(--text-muted); font-size: var(--text-data); overflow-wrap: anywhere; }
-.ws-studio-workbench .ws-workbench-next { margin: 0; padding: 0 17px 13px; }
-.ws-studio-workbench .ws-workbench-next [data-slot='button'] { min-height: 34px; font-size: var(--text-data); }
-.ws-studio-workbench .ws-judgment-evidence { margin: 0; padding: 0 17px; border-top: 1px solid var(--line); }
-.ws-studio-workbench .ws-judgment-evidence > summary { font-size: var(--text-data); }
-.ws-studio-workbench .ws-judgment-evidence .ws-studio-panel-heading { min-height: 53px; }
 .ws-studio-workbench .ws-workbench-support { border-top: 0; margin-top: 7px; padding: 0; }
 .ws-studio-workbench .ws-workbench-support > summary { min-height: 34px; padding: 9px 0; font-size: var(--text-data); color: var(--text-muted); }
 .ws-studio-workbench .ws-workbench-support-content { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 4px 16px; }
 .ws-studio-workbench .ws-workbench-support-content p { font-size: var(--text-data); line-height: 1.85; overflow-wrap: anywhere; }
 .ws-studio-workbench .ws-workbench-support-content .ws-record-pages { padding-bottom: 12px; }
 .ws-studio-workbench .ws-workbench-empty { min-height: 320px; align-content: center; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); margin: 0 0 12px; padding: 40px 25px; }
-
-/* Keep the first decision controls visible before the decision pane is scrolled. */
 .ws-studio-workbench .ws-studio-review .ws-studio-panel-heading { min-height: 55px; padding-block: 10px; }
 .ws-studio-workbench .ws-studio-review .ws-judgment-summary { margin: 0; padding-block: 11px; }
 .ws-studio-workbench .ws-studio-review .ws-review-advice.ws-studio-ai-card { margin-top: 12px; padding: 11px; }
@@ -260,7 +239,6 @@
 .ws-studio-workbench .ws-studio-review .ws-studio-human-form { padding-top: 16px; }
 .ws-studio-workbench .ws-studio-empty-note { margin: 12px 0 0; font-size: var(--text-body); line-height: 1.65; color: var(--text-secondary); }
 .ws-studio-workbench .ws-studio-review .ws-studio-form-heading { margin-bottom: 12px; }
-
 @media (min-width: 1101px) {
   .ws-studio-workbench:has(> .ws-review-complete) > .ws-workbench-topline + p.ws-notice[role='status'] { display: none; }
   .ws-studio-workbench .ws-review-complete { min-height: 48px; padding: 9px 13px; margin-bottom: 10px; gap: 10px; }
@@ -302,51 +280,49 @@
   .ws-studio-workbench .ws-studio-evidence .ws-paged-record-list { flex: 1; min-height: 0; max-height: none; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-pages > .ws-pagination { grid-area: pager; min-height: 36px; padding-block: 4px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-pages > .ws-muted { grid-area: logs; align-self: center; justify-self: center; padding: 15px; }
-  .ws-studio-workbench .ws-studio-evidence .ws-record-pages > header,
-  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption,
-  .ws-studio-workbench .ws-studio-evidence .ws-record-pages > .ws-pagination { flex-shrink: 0; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-pages > header, .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption, .ws-studio-workbench .ws-studio-evidence .ws-record-pages > .ws-pagination { flex-shrink: 0; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-original { grid-area: source; flex: none; min-height: 0; padding-bottom: 6px; overflow-y: auto; scrollbar-width: thin; }
   .ws-studio-workbench .ws-record-original-toolbar { padding-block: 5px; }
   .ws-studio-workbench .ws-record-original-id { padding-bottom: 2px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-original pre { min-height: 64px; max-height: 120px; padding-block: 4px; }
   .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-raw-expanded .ws-record-original pre { max-height: none; }
-  .ws-studio-workbench .ws-studio-decision { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   .ws-studio-workbench .ws-studio-human-form { display: contents; }
   .ws-studio-workbench .ws-studio-human-form > .ws-studio-form-heading { padding-top: 16px; }
   .ws-studio-workbench .ws-human-review-actions.ws-studio-form-footer { position: sticky; bottom: -1px; z-index: 3; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); align-items: center; gap: 9px; padding: 9px 0 10px; background: var(--surface); box-shadow: 0 -7px 10px var(--form-footer-shadow); }
   .ws-studio-workbench .ws-studio-form-footer > span { overflow-wrap: anywhere; font-size: var(--text-data); }
   .ws-studio-workbench .ws-workbench-support[open] { max-height: 220px; overflow-y: auto; }
-}
 
+}
 @media (min-width: 1700px) {
   .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 264px minmax(480px, 1fr) 360px; }
-  /* Wide desktops have room to show the mode value instead of an ellipsis. */
   .ws-studio-workbench .ws-record-table-mode { width: 104px; }
   .ws-studio-workbench .ws-record-table-line { width: 70px; }
   .ws-studio-workbench .ws-record-table-result { width: 78px; }
-  .ws-studio-workbench .ws-record-table-target strong { flex-basis: 30%; }
+
 }
-@media (max-width: 1390px) and (min-width: 1101px) { .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 210px minmax(260px, 1fr) 310px; } .ws-studio-workbench .ws-studio-decision > .ws-rationale, .ws-studio-workbench .ws-studio-decision > .ws-judgment-workspace { padding-inline: 14px; } }
+@media (max-width: 1390px) and (min-width: 1101px) {
+  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 210px minmax(260px, 1fr) 310px; }
+
+}
 @media (max-width: 1100px) and (min-width: 821px) {
   .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 190px minmax(250px, 1fr) 300px; }
   .ws-studio-workbench .ws-record-table-mode { width: 47px; }
   .ws-studio-workbench .ws-record-table-line { width: 52px; }
   .ws-studio-workbench .ws-record-table-result { width: 59px; }
-  .ws-studio-workbench .ws-studio-decision > .ws-rationale, .ws-studio-workbench .ws-studio-decision > .ws-judgment-workspace { padding-inline: 13px; }
   .ws-studio-workbench .ws-paged-record-list { max-height: 320px; }
+
 }
 @media (max-width: 820px) {
   .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 200px minmax(0, 1fr); overflow: hidden; }
   .ws-studio-workbench .ws-studio-groups { grid-column: 1; }
   .ws-studio-workbench .ws-studio-evidence { grid-column: 2; border-right: 0; }
-  .ws-studio-workbench .ws-studio-decision { grid-column: 1 / -1; border-top: 1px solid var(--line); }
-  .ws-studio-workbench .ws-studio-decision > .ws-rationale, .ws-studio-workbench .ws-studio-decision > .ws-judgment-workspace { padding-inline: 20px; }
   .ws-studio-workbench .ws-workbench-group-list { max-height: 460px; }
   .ws-studio-workbench .ws-paged-record-list { max-height: 270px; }
   .ws-studio-workbench .ws-record-original pre { min-height: 120px; }
   .ws-studio-workbench .ws-studio-human-form { max-width: none; }
   .ws-studio-workbench .ws-judgment-summary { grid-template-columns: 1fr 1fr; }
   .ws-studio-workbench .ws-review-advice > header { flex-direction: row; }
+
 }
 @media (max-width: 560px) {
   .ws-studio-workbench .ws-workbench-header { flex-direction: column; align-items: stretch; gap: 8px; padding: 15px 0 11px; }
@@ -367,7 +343,6 @@
   .ws-studio-workbench .ws-review-progress > details { margin-left: 0; }
   .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: minmax(0, 1fr); border-radius: 9px; }
   .ws-studio-workbench .ws-workbench-groups.ws-studio-groups { grid-column: 1; padding: 0 12px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .ws-studio-workbench .ws-workbench-group-heading { margin-inline: -12px; margin-bottom: 10px; }
   .ws-studio-workbench .ws-workbench-filter { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .ws-studio-workbench .ws-workbench-group-list { max-height: 185px; min-height: 60px; }
   .ws-studio-workbench .ws-workbench-group-list strong { font-size: var(--text-body); }
@@ -397,14 +372,12 @@
   .ws-studio-workbench .ws-record-table-message { font-size: var(--text-data); }
   .ws-record-original { padding-inline: 12px; }
   .ws-record-original pre { max-height: 210px; min-height: 115px; font-size: var(--text-data); }
-  .ws-studio-workbench .ws-studio-decision > .ws-rationale, .ws-studio-workbench .ws-studio-decision > .ws-judgment-workspace { padding-inline: 15px; }
   .ws-studio-workbench .ws-studio-panel-heading { min-height: 63px; }
   .ws-studio-workbench .ws-studio-form-footer { position: static; }
   .ws-studio-workbench .ws-studio-form-footer [data-slot='button'] { min-height: 40px; }
-  .ws-studio-workbench .ws-judgment-evidence { padding-inline: 15px; }
-  .ws-studio-workbench .ws-workbench-next { padding-inline: 15px; }
   .ws-studio-workbench .ws-workbench-support-content { padding-inline: 12px; }
   .ws-studio-workbench .ws-report-context dl > div { grid-template-columns: 75px minmax(0, 1fr); }
+
 }
 @media (max-height: 820px) and (min-width: 1101px) {
   .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { min-height: 340px; }
@@ -417,10 +390,13 @@
   .ws-studio-workbench .ws-record-original-toolbar { padding-block: 6px; }
   .ws-studio-workbench .ws-record-original-id { padding-bottom: 3px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-original pre { min-height: 45px; max-height: 85px; padding-block: 6px; }
-}
-@media (prefers-reduced-motion: reduce) { .ws-studio-workbench *, .ws-studio-workbench *::before, .ws-studio-workbench *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 
-/* Human-confirmed exceptions are scoped evidence, never executable reuse rules. */
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-record-skeleton { animation: none; }
+  .ws-studio-workbench *, .ws-studio-workbench *::before, .ws-studio-workbench *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+
+}
 .ws-studio-workbench .ws-review-exception-settings { border-top: 1px solid var(--line-soft); padding-top: 11px; margin-top: 11px; }
 .ws-studio-workbench .ws-review-exception-settings > .ws-review-checkbox { display: flex; gap: 8px; color: var(--ink); font-weight: 600; }
 .ws-studio-workbench .ws-review-exception-fields { display: grid; gap: 10px; padding: 10px 0 2px; }
@@ -434,11 +410,15 @@
 .ws-studio-workbench .ws-review-exception-evidence > dl > div { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 7px; }
 .ws-studio-workbench .ws-review-exception-evidence :is(dt, dd) { margin: 0; font-size: var(--text-data); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ws-studio-workbench .ws-review-exception-evidence dt { color: var(--text-muted); }
-
-/* Case provenance stays readable when a related example comes from another context. */
 .ws-case-source { display: block; margin-block: 5px; }
 .ws-case-source > small { display: block; line-height: 1.8; overflow-wrap: anywhere; }
+@media (max-height: 820px) and (min-width: 1101px) {
+  .ws-studio-ai-title .ai-connection-selectors { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .ws-studio-ai-title .ws-ai-model-select { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .ws-studio-workbench .ws-studio-review .ws-judgment-summary > div { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+  .ws-studio-workbench .ws-studio-review .ws-studio-empty-note { display: none; }
 
+}
 @media (min-width: 1101px) {
   .ws-studio-workbench .ws-workbench-toolbar .ws-pipeline-steps { flex-shrink: 0; }
   .ws-studio-workbench .ws-workbench-toolbar .ws-pipeline-steps > button { min-height: 36px; white-space: nowrap; flex-shrink: 0; }
@@ -452,21 +432,10 @@
   .ws-studio-workbench .ws-studio-review .ws-studio-panel-heading { min-height: 47px; padding-block: 8px; }
   .ws-studio-workbench .ws-studio-review .ws-judgment-summary { padding-block: 8px; }
   .ws-studio-workbench .ws-judgment-summary > div { flex-direction: row; align-items: center; flex-wrap: wrap; }
-  .ws-studio-workbench .ws-workbench-topline { padding-block: 6px 4px; }
   .ws-studio-workbench .ws-workbench-header { min-height: 36px; margin-bottom: 6px; }
-  .ws-studio-workbench .ws-workbench-title > div { display: flex; align-items: center; gap: 14px; }
   .ws-studio-workbench .ws-workbench-header p { min-width: 0; }
   .ws-studio-workbench .ws-record-table td { height: 32px; }
   .ws-studio-workbench .ws-record-table th { height: 32px; padding-block: 6px; }
-}
-@media (max-height: 820px) and (min-width: 1101px) {
-  .ws-studio-ai-title .ai-connection-selectors { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .ws-studio-ai-title .ws-ai-model-select { grid-template-columns: minmax(0, 1fr); gap: 5px; }
-  .ws-studio-workbench .ws-studio-review .ws-judgment-summary > div { display: flex; flex-direction: row; align-items: center; gap: 6px; }
-  .ws-studio-workbench .ws-studio-review .ws-studio-empty-note { display: none; }
-}
-@media (min-width: 1101px) {
-  /* Keep the log filters on one row beside the pane title. */
   .ws-studio-workbench .ws-studio-evidence .ws-record-pages > header { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-pages > header > div:first-child { flex-shrink: 0; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row { flex: 1; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
@@ -474,11 +443,6 @@
   .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row .ws-record-mini-filter { flex: 0 1 88px; width: 88px; min-width: 64px; padding-left: 9px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-filter-row .ws-record-mini-select { flex: 0 0 auto; height: 33px; }
   .ws-studio-workbench .ws-record-table-target strong { min-width: min(140px, 45%); }
-}
-
-/* Review focus (desktop): title, steps and stage actions share one row; the
-   page footer and per-group padding give their height back to the log list. */
-@media (min-width: 1101px) {
   .ws-studio-workbench .ws-workbench-topline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; padding-block: 8px 4px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-header { flex: 1 1 520px; margin-bottom: 0; min-height: 36px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-toolbar { flex: 0 1 auto; align-items: center; margin-left: auto; }
@@ -494,25 +458,17 @@
   .ws-studio-workbench .ws-workbench-group-list > div > button:not([data-slot='checkbox']) { padding: 7px 0; }
   .ws-studio-workbench .ws-workbench-group-list strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.45; }
   .ws-studio-workbench .ws-workbench-group-list span { margin-top: 1px; line-height: 1.4; }
-}
-@media (min-width: 1101px) {
-  .ws-studio-workbench .ws-workbench-title > div { display: grid; gap: 1px; }
+  .ws-studio-workbench .ws-workbench-title > div { align-items: center; display: grid; gap: 1px; }
   .ws-studio-workbench .ws-workbench-heading-line { display: flex; align-items: center; }
   .ws-studio-workbench .ws-workbench-report-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--text-caption)/1.6 var(--font-mono); color: var(--text-muted); }
   .ws-studio-workbench .ws-workbench-context-line { display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
   .ws-studio-workbench .ws-workbench-context-line .ws-caption { overflow: hidden; text-overflow: ellipsis; }
   .ws-studio-workbench .ws-workbench-context-line .ws-workbench-por { flex-shrink: 0; padding-left: 10px; border-left: 1px solid var(--line); }
-}
-
-/* Log pane dock (desktop): the table keeps the flexible height; source,
-   composition proof and preserved evidence share one tabbed area below it. */
-@media (min-width: 1101px) {
   .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked { grid-template-areas: 'tools' 'caption' 'logs' 'docktabs'; grid-template-rows: auto auto minmax(120px, 1fr) auto; }
   .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked.ws-record-dock-open { grid-template-areas: 'tools' 'caption' 'logs' 'docktabs' 'dock'; grid-template-rows: auto auto minmax(150px, 1.7fr) auto minmax(170px, 1fr); }
   .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked.ws-record-dock-open.ws-record-raw-expanded { grid-template-rows: auto auto minmax(120px, .55fr) auto minmax(260px, 1.45fr); }
   .ws-record-docked > [hidden] { display: none !important; }
-  .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-log-dock-panel,
-  .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-record-original { grid-area: dock; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-log-dock-panel, .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-record-original { grid-area: dock; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-record-original pre { max-height: none; min-height: 0; }
   .ws-studio-workbench .ws-record-docked .ws-record-caption-actions { display: flex; align-items: center; gap: 12px; }
   .ws-studio-workbench .ws-record-docked .ws-record-caption-actions > .ws-pagination { padding: 0; min-height: 0; border: 0; gap: 4px; }
@@ -534,20 +490,13 @@
   .ws-log-dock-panel > .ws-preserved-inline td [data-slot='button'] { height: 24px; min-height: 24px; margin-left: 8px; padding-inline: 8px; font-size: var(--text-caption); }
   .ws-log-dock-panel > .ws-preserved-inline td > details { display: inline-block; margin-left: 8px; }
   .ws-log-dock-panel > .ws-preserved-citations { padding: 8px 14px; }
-  /* AI reuse switch: one line; the help sentence stays for screen readers. */
-  .ws-studio-workbench .ws-evidence-choice-pin { padding: 8px 12px; }
-  .ws-studio-workbench .ws-evidence-choice-pin > .ws-evidence-choice { padding: 8px 12px; border-radius: 9px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-copy > p { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .ws-studio-workbench .ws-record-docked > .ws-record-original > .ws-record-original-toolbar { float: right; padding: 4px 0 0 8px; }
   .ws-studio-workbench .ws-record-docked > .ws-record-original > .ws-record-original-toolbar > div:first-child { display: none; }
   .ws-studio-workbench .ws-record-docked > .ws-record-original > .ws-record-original-id { padding-top: 8px; }
   .ws-studio-workbench .ws-record-docked .ws-record-table td { height: 29px; padding-block: 1px; }
   .ws-studio-workbench .ws-record-docked .ws-record-table th { height: 30px; padding-block: 5px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice > small { display: block; margin-top: 3px; font-size: var(--text-caption); line-height: 1.45; color: var(--text-muted); }
-}
 
-/* Pattern-first review (tens of thousands of logs): the composition proof leads
-   the group, rows narrow the log table, and the group list is a dense queue. */
+}
 .ws-pattern-board { flex: none; display: grid; border-bottom: 1px solid var(--line); background: var(--surface); }
 .ws-pattern-board-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 38px; padding: 4px 14px; background: var(--surface-soft); }
 .ws-pattern-board-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: var(--ink); cursor: pointer; font-size: var(--text-data); }
@@ -584,63 +533,39 @@
 .ws-dock-cards pre { max-height: 150px; }
 .ws-dock-empty { padding: 12px 14px; }
 @media (min-width: 1101px) {
-  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 300px minmax(480px, 1fr) 360px; }
-  /* Queue row: full-width one-line name, then count · state in small type. */
-  .ws-studio-workbench .ws-workbench-group-list > div > button:not([data-slot='checkbox']) { align-items: flex-start; padding: 5px 0; }
-  .ws-studio-workbench .ws-workbench-group-list > div > button > div { flex: 1; min-width: 0; }
-  .ws-studio-workbench .ws-workbench-group-list strong { display: block; -webkit-line-clamp: unset; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
-  .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale { display: block; margin-top: 0; font-size: var(--text-caption); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ws-studio-workbench .ws-workbench-group-list .ws-group-ordinal { margin-top: 0; line-height: 1.7; }
-  .ws-studio-workbench .ws-workbench-filter { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
-  .ws-studio-workbench .ws-workbench-filter > label:first-child { grid-column: 1 / -1; }
-}
-
-/* Compact violation-browser density (desktop). Rule → group → pattern tree on
-   the left, a tight log grid with one toolbar row, details docked below. */
-@media (min-width: 1101px) {
   .ws-studio-workbench { --ws-compact-row: 24px; font-size: 12.5px; }
   .ws-studio-workbench :is([data-slot='button'], input:not([type='checkbox']):not([type='radio']), select) { min-height: 28px; }
   .ws-studio-workbench [data-slot='button'] { height: 28px; padding-inline: 9px; font-size: 12.5px; border-radius: 5px; }
   .ws-studio-workbench input:not([type='checkbox']):not([type='radio']), .ws-studio-workbench select { height: 28px; font-size: 12.5px; border-radius: 5px; }
-
-  /* One toolbar row: title · progress · steps · actions */
   .ws-studio-workbench .ws-workbench-topline { flex-wrap: wrap; gap: 6px 14px; padding-block: 6px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-header { flex: 1 1 0; min-width: 300px; }
   .ws-studio-workbench .ws-workbench-title h1 { font-size: 16px; }
-  .ws-studio-workbench .ws-workbench-heading-line .ws-badge, .ws-studio-workbench .ws-workbench-heading-line [data-slot='badge'] { font-size: 11px; padding-block: 0; }
+  .ws-studio-workbench .ws-workbench-heading-line [data-slot='badge'] { font-size: 11px; padding-block: 0; }
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress { flex: none; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; border: 0; white-space: nowrap; }
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress > details { display: none; }
   .ws-studio-workbench .ws-review-progress progress { width: 64px; }
-  .ws-studio-workbench .ws-shortcut-hint,
-  .ws-studio-workbench .ws-review-progress > .ws-bulk-confirm-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ws-studio-workbench .ws-shortcut-hint, .ws-studio-workbench .ws-review-progress > .ws-bulk-confirm-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .ws-studio-workbench .ws-view-mode-toggle button { padding: 3px 8px; font-size: 12px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-toolbar { flex: 0 1 auto; flex-wrap: wrap; gap: 6px 10px; }
   .ws-studio-workbench .ws-pipeline-steps > button { min-height: 28px; padding: 2px 9px; font-size: 12.5px; }
   .ws-studio-workbench .ws-pipeline-steps b { width: 18px; height: 18px; font-size: 11px; }
   .ws-studio-workbench .ws-workbench-stage-actions { gap: 4px; }
-
-  /* Frame: thin rules instead of a rounded card */
   .ws-studio-workbench .ws-workbench-columns.ws-studio-columns { grid-template-columns: 320px minmax(480px, 1fr) 360px; border-radius: 4px; box-shadow: none; }
-
-  /* Left: dense tree */
-  .ws-studio-workbench .ws-workbench-group-heading { min-height: 32px; padding: 0 10px; background: var(--surface-soft); border-bottom: 1px solid var(--line); }
-  .ws-studio-workbench .ws-workbench-group-heading h3 { font-size: 12.5px; }
-  .ws-studio-workbench .ws-workbench-filter { padding: 6px 8px; gap: 4px; border-bottom: 1px solid var(--line-soft); }
   .ws-studio-workbench .ws-workbench-group-list { padding: 2px 0; }
   .ws-studio-workbench .ws-workbench-group-list > div { flex-wrap: wrap; margin: 0; padding: 0 6px 0 8px; border: 0; border-radius: 0; }
   .ws-studio-workbench .ws-workbench-group-list .ws-workbench-selected { border: 0; background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); padding-left: 8px; }
   .ws-studio-workbench .ws-workbench-group-list > div > button:not([data-slot='checkbox']) { align-items: center; gap: 6px; min-height: var(--ws-compact-row); padding: 2px 0; }
   .ws-studio-workbench .ws-workbench-group-list > div > button > div { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-  .ws-studio-workbench .ws-workbench-group-list strong { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ws-studio-workbench .ws-workbench-group-list strong { display: block; -webkit-line-clamp: unset; flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ws-studio-workbench .ws-workbench-group-list .ws-workbench-selected strong { font-weight: 650; }
-  .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale { display: inline-flex; align-items: center; gap: 6px; flex: none; margin: 0; overflow: visible; }
+  .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale { font-size: var(--text-caption); line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 6px; flex: none; margin: 0; overflow: visible; }
   .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale > b { font: 500 11.5px var(--font-mono); color: var(--text-secondary); }
   .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale > i { width: 8px; height: 8px; border-radius: 50%; font-size: 0; background: var(--text-muted); opacity: .55; }
   .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale > i:is([data-state='CONFIRMED'], [data-state='PASS']) { background: #059669; opacity: 1; }
   .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale > i:is([data-state='STALE'], [data-state='DEFER']) { background: #d97706; opacity: 1; }
   .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale > i[data-state='FAIL'] { background: #dc2626; opacity: 1; }
   .ws-studio-workbench .ws-workbench-group-list span.ws-group-rationale > em { font-size: 11px; font-style: normal; }
-  .ws-studio-workbench .ws-workbench-group-list .ws-group-ordinal { flex: 0 0 18px; font-size: 11px; line-height: 1; }
+  .ws-studio-workbench .ws-workbench-group-list .ws-group-ordinal { margin-top: 0; flex: 0 0 18px; font-size: 11px; line-height: 1; }
   .ws-studio-workbench .ws-rule-tree-head { min-height: 24px; padding: 2px 8px; font-size: 12px; }
   .ws-group-patterns { flex-basis: 100%; display: grid; margin: 0 0 3px 24px; border-left: 1px solid var(--accent-line); }
   .ws-group-pattern { display: grid; grid-template-columns: minmax(0, 1fr) auto 34px; align-items: center; gap: 6px; min-height: 22px; padding: 0 2px 0 8px; cursor: pointer; font-size: 11.5px; }
@@ -653,8 +578,6 @@
   .ws-group-patterns-loading, .ws-group-patterns-more { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; color: var(--text-muted); font-size: 11px; }
   .ws-studio-workbench .ws-workbench-groups .ws-pagination { margin-top: 0; padding: 4px 8px; }
   .ws-studio-workbench .ws-log-new-group { min-height: 26px; margin: 4px 8px; font-size: 12px; }
-
-  /* Center: one-line group header, one toolbar row, tight grid */
   .ws-studio-workbench .ws-selected-group-header { min-height: 34px; padding: 3px 10px; background: var(--surface-soft); border-bottom: 1px solid var(--line); }
   .ws-studio-workbench .ws-selected-group-header > div:first-child { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
   .ws-studio-workbench .ws-selected-group-header h2 { margin: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -665,9 +588,6 @@
   .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked.ws-record-dock-open.ws-record-raw-expanded { grid-template-rows: auto minmax(120px, .55fr) auto minmax(260px, 1.45fr); }
   .ws-studio-workbench .ws-studio-evidence .ws-record-docked > header { min-height: 34px; padding: 3px 8px 3px 10px; gap: 8px; flex-wrap: nowrap; }
   .ws-studio-workbench .ws-record-docked > header h3 { font-size: 12.5px; white-space: nowrap; }
-  .ws-studio-workbench .ws-record-docked .ws-record-filter-row { gap: 4px; }
-  .ws-studio-workbench .ws-record-docked .ws-record-search { width: 220px; }
-  .ws-studio-workbench .ws-record-docked .ws-record-mini-filter { width: 84px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-record-table-caption { min-height: 34px; padding: 3px 10px 3px 0; }
   .ws-studio-workbench .ws-record-docked > .ws-record-table-caption > span:first-child { display: none; }
   .ws-studio-workbench .ws-record-docked .ws-record-caption-actions { gap: 8px; white-space: nowrap; font-size: 12px; }
@@ -682,15 +602,6 @@
   .ws-log-dock-panel .ws-pattern-board-head { min-height: 30px; padding: 2px 10px; }
   .ws-log-dock-panel .ws-pattern-rows { max-height: none; }
   .ws-log-dock-panel .ws-pattern-row { min-height: 24px; }
-
-  /* Right: same density for the decision panel */
-  .ws-studio-workbench .ws-studio-decision { font-size: 12.5px; }
-  .ws-studio-workbench .ws-studio-decision :is(h2, h3) { font-size: 13px; }
-  .ws-studio-workbench .ws-evidence-choice-pin { padding: 6px 8px; }
-  .ws-studio-workbench .ws-evidence-choice-pin > .ws-evidence-choice { padding: 6px 10px; border-radius: 5px; }
-}
-@media (min-width: 1101px) {
-  /* Secondary toolbar actions are icon buttons; the text stays as the accessible name. */
   .ws-studio-workbench .ws-workbench-stage-actions > .ws-icon-action { width: 28px; padding: 0; gap: 0; font-size: 0; justify-content: center; }
   .ws-studio-workbench .ws-workbench-stage-actions > .ws-icon-action svg { margin: 0; }
   .ws-studio-workbench .ws-workbench-title { flex-wrap: nowrap; min-width: 0; }
@@ -700,61 +611,29 @@
   .ws-studio-workbench .ws-workbench-heading-line > .ws-workbench-report-name { flex-shrink: 1; }
   .ws-studio-workbench .ws-workbench-context-line { font-size: 11.5px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress .ws-view-mode-wrap { margin: 0; }
-}
-@media (min-width: 1101px) {
   .ws-group-pattern[aria-pressed='true'] > span { color: #fff; }
   .ws-studio-workbench .ws-record-docked > header > div:first-child { flex: none; }
   .ws-studio-workbench .ws-record-docked .ws-record-facet-chip { max-width: 220px; margin-left: 8px; }
-  .ws-studio-workbench .ws-record-docked .ws-record-filter-row { min-width: 0; flex-wrap: nowrap; overflow: hidden; }
+  .ws-studio-workbench .ws-record-docked .ws-record-filter-row { gap: 4px; min-width: 0; flex-wrap: nowrap; overflow: hidden; }
   .ws-studio-workbench .ws-record-docked .ws-record-search { width: 170px; flex: 0 1 170px; }
   .ws-studio-workbench .ws-record-docked .ws-record-mini-filter { width: 68px; flex: 0 1 68px; }
   .ws-studio-workbench .ws-record-docked .ws-record-mini-select { width: 96px; flex: 0 1 96px; }
   .ws-studio-workbench .ws-record-docked .ws-record-page-select { display: none; }
-}
-/* Queue status chips: counts that filter a 100–200 group queue in one click. */
-.ws-queue-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--line-soft); }
-.ws-queue-chips > button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font-size: 11.5px; cursor: pointer; }
-.ws-queue-chips > button b { font: 600 11px var(--font-mono); color: var(--ink); }
-.ws-queue-chips > button[data-tone='todo'] b { color: var(--accent); }
-.ws-queue-chips > button[data-tone='ok'] b { color: #047857; }
-.ws-queue-chips > button[data-tone='warn'] b { color: #b45309; }
-.ws-queue-chips > button[data-tone='fail'] b { color: #dc2626; }
-.ws-queue-chips > button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.ws-queue-chips > button:disabled { opacity: .45; cursor: default; }
-@media (min-width: 1101px) {
-  .ws-studio-workbench .ws-workbench-filter { grid-template-columns: minmax(0, 1fr) 112px; }
+  .ws-studio-workbench .ws-workbench-filter { display: grid; padding: 6px 8px; gap: 4px; border-bottom: 1px solid var(--line-soft); grid-template-columns: minmax(0, 1fr) 112px; }
   .ws-studio-workbench .ws-workbench-filter > label:first-child { grid-column: auto; }
+
 }
-/* One-click decisions: the primary action decides and opens the next group; its key is shown inline. */
 .ws-oneclick-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ws-oneclick-actions kbd { margin-left: 6px; padding: 0 5px; border: 1px solid rgb(255 255 255 / .45); border-radius: 4px; font: 600 10.5px var(--font-mono); line-height: 16px; opacity: .9; }
 @media (min-width: 1101px) {
-  /* Inspector reads like a property panel: decision first, then evidence, folded extras last. */
-  .ws-studio-workbench .ws-studio-decision .ws-rationale-actions.ws-oneclick-actions { margin: 0 0 8px; }
-  .ws-studio-workbench .ws-studio-decision .ws-oneclick-actions > button:first-child { flex: 1 1 auto; height: 30px; }
-  /* AI registration: one line — label · state · small switch. */
-  .ws-studio-workbench .ws-evidence-choice-pin { padding: 6px 10px; }
-  .ws-studio-workbench .ws-evidence-choice-pin > .ws-evidence-choice { padding: 4px 8px; border-radius: 5px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-copy strong { font-size: 12px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-control { flex-direction: row; gap: 8px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-control button { width: 34px; height: 20px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-thumb { width: 14px; height: 14px; top: 2px; left: 2px; }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-control button[aria-checked="true"] .ws-evidence-choice-thumb { transform: translateX(14px); }
-  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice > small { margin-top: 1px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* Blocking reason: a slim status line, not a banner. */
   .ws-studio-workbench .ws-step-hint { margin: 0 0 6px; padding: 3px 10px; font-size: 12px; line-height: 18px; }
-  .ws-studio-workbench .ws-studio-decision .ws-rationale-summary { padding: 8px 10px; }
-  .ws-studio-workbench .ws-studio-decision .ws-rationale-toggle { height: 28px; }
-}
-@media (min-width: 1101px) {
-  /* Step 2 used a forced block toolbar; keep one row like step 1. */
   .ws-panel.ws-studio-workbench[data-step='2'] .ws-workbench-topline { display: flex !important; }
   .ws-studio-workbench .ws-bulk-review-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 6px; padding: 0; border: 0; background: none; }
   .ws-studio-workbench .ws-bulk-review-bar button { height: 26px; min-height: 26px; padding: 0 8px; font-size: 12px; }
   .ws-studio-workbench .ws-decision-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--accent-line); border-radius: 6px; background: var(--accent-soft); }
   .ws-studio-workbench .ws-decision-bar > button { flex: 1 1 auto; height: 30px; }
+
 }
-/* Violation-browser grid: parsed fields as columns, a funnel per cell to keep only that value. */
 .ws-studio-workbench .ws-record-table { table-layout: fixed; width: 100%; }
 .ws-studio-workbench .ws-record-table td, .ws-studio-workbench .ws-record-table th { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ws-studio-workbench .ws-record-table td { position: relative; font: var(--text-data) var(--font-mono); }
@@ -769,57 +648,22 @@
 .ws-paged-record:hover .ws-cell-filter, .ws-paged-record:focus-within .ws-cell-filter, .ws-paged-record.ws-record-active .ws-cell-filter { display: grid; }
 .ws-cell-filter:hover { color: var(--accent); border-color: var(--accent); }
 .ws-record-filter-chip > span { font-family: var(--font-mono); }
-@media (min-width: 1101px) {
-  .ws-studio-workbench .ws-record-table-mode { width: 76px; }
-  .ws-studio-workbench .ws-record-table-line { width: 66px; }
-  .ws-studio-workbench .ws-record-table-result { width: 64px; }
-}
 .ws-record-common { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text-muted); font-size: 11.5px; }
 .ws-record-common code { padding: 0 5px; border-radius: 3px; background: var(--surface-muted, #f1f5f9); color: var(--text-secondary); font: 11px var(--font-mono); }
-@media (min-width: 1101px) {
-  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > span:first-child.ws-record-common { display: inline-flex; }
-  .ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 21%; }
-  .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 22%; }
-}
-/* Step 2 inspector: AI connection/model live behind one summary line; quick analysis is one row. */
 .ws-ai-settings { min-width: 0; }
 .ws-ai-settings > summary { display: flex; align-items: center; gap: 6px; height: 26px; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
 .ws-ai-settings > summary code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--text-muted); }
 .ws-ai-settings[open] > summary { margin-bottom: 6px; }
 @media (min-width: 1101px) {
-  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title > .ws-ai-settings { flex: 1 1 auto; }
-  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title > .ws-ai-settings[open] { flex-basis: 100%; }
-  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-card { padding: 6px 10px; }
-  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head { align-items: center; }
-  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head h4 { margin: 0; font-size: 12.5px; }
-  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head p { display: none; }
-  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head button { height: 26px; }
-}
-@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-record-table-mode { width: 76px; }
+  .ws-studio-workbench .ws-record-table-line { width: 66px; }
+  .ws-studio-workbench .ws-record-table-result { width: 64px; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > span:first-child.ws-record-common { display: inline-flex; }
+  .ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 21%; }
+  .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 22%; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > .ws-record-caption-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-}
-
-/* ───────────── Checker-style layout (desktop) ─────────────
-   Top: group tree | log grid at full width. Bottom: details pane (source + parsed
-   fields, distribution, samples…) | decision. Flat panes, thin rules, one selection colour. */
-@media (min-width: 1101px) {
   .ws-studio-workbench { --gca-line: #cfd6df; --gca-head: #eef1f5; --gca-sel: #1f4f9a; }
-  .ws-studio-workbench .ws-workbench-columns.ws-gca-layout,
-  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout {
-    flex: 1 1 0; min-height: 0; height: auto;
-    grid-template-columns: 340px minmax(0, 1fr) 440px;
-    grid-template-rows: auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%);
-    grid-template-areas:
-      'tree ghead    ghead'
-      'tree gline    gline'
-      'tree sel      sel'
-      'tree tools    caption'
-      'tree logs     logs'
-      'tree docktabs aside'
-      'tree dock     aside';
-    gap: 0; border: 1px solid var(--gca-line); border-radius: 0; box-shadow: none; background: #fff; overflow: hidden;
-  }
+  .ws-studio-workbench .ws-workbench-columns.ws-gca-layout, .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout { flex: 1 1 0; min-height: 0; height: auto; grid-template-columns: 340px minmax(0, 1fr) 440px; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%); grid-template-areas: 'tree ghead ghead' 'tree gline gline' 'tree sel sel' 'tree tools caption' 'tree logs logs' 'tree docktabs aside' 'tree dock aside'; gap: 0; border: 1px solid var(--gca-line); border-radius: 0; box-shadow: none; background: #fff; overflow: hidden; }
   .ws-gca-layout > .ws-workbench-detail, .ws-gca-layout > .ws-workbench-detail > .ws-record-pages { display: contents; }
   .ws-gca-layout > .ws-workbench-groups { grid-area: tree; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--gca-line); border-radius: 0; background: #fff; }
   .ws-gca-layout .ws-workbench-group-list { flex: 1 1 auto; min-height: 0; max-height: none !important; }
@@ -832,25 +676,17 @@
   .ws-gca-layout .ws-record-pages > .ws-record-list-region { grid-area: logs; position: relative; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--gca-line); }
   .ws-gca-layout .ws-record-pages > .ws-muted { grid-area: logs; align-self: center; justify-self: center; }
   .ws-gca-layout .ws-paged-record-list { flex: 1 1 auto; min-height: 0 !important; max-height: none !important; overflow: auto; border-top: 0; }
-  .ws-gca-layout .ws-record-pages > .ws-log-dock-tabs { grid-area: docktabs; min-height: 28px; border-top: 2px solid var(--gca-line); background: var(--gca-head); }
-  .ws-gca-layout .ws-record-pages > .ws-log-dock-panel,
-  .ws-gca-layout .ws-record-pages > .ws-record-original { grid-area: dock; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px 10px; border: 0; background: #fff; }
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-panel, .ws-gca-layout .ws-record-pages > .ws-record-original { grid-area: dock; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px 10px; border: 0; background: #fff; }
   .ws-gca-layout .ws-log-dock-actions button[aria-expanded] { display: none; }
-  .ws-gca-layout > .ws-group-inspector { grid-area: aside; min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 2px solid var(--gca-line); border-left: 1px solid var(--gca-line); border-radius: 0; padding: 0 10px 10px; background: #fbfcfd; }
-
-  /* Group header + one-line rationale: the "[RULE #n] description" bar. */
   .ws-gca-layout .ws-selected-group-header { min-height: 32px; padding: 4px 10px; border: 0; background: var(--gca-head); }
   .ws-gca-layout .ws-selected-group-header h2 { font-size: 13px; }
   .ws-group-headline { display: flex; gap: 8px; min-width: 0; margin: 0; padding: 3px 10px 4px; border-top: 1px solid var(--gca-line); font-size: 12px; line-height: 18px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #fff; }
   .ws-group-headline > b { flex: none; color: var(--text-muted); font-weight: 600; }
-
-  /* Source tab: numbered source on the left, parsed fields as a property sheet on the right. */
   .ws-gca-layout .ws-record-original { display: grid !important; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto minmax(0, 1fr); grid-auto-rows: auto; column-gap: 12px; overflow: hidden !important; }
   .ws-gca-layout .ws-record-original[hidden] { display: none !important; }
   .ws-gca-layout .ws-record-original > .ws-record-original-toolbar, .ws-gca-layout .ws-record-original > .ws-record-original-id { grid-column: 1; }
-  .ws-gca-layout .ws-record-original > pre { grid-column: 1; max-height: none !important; min-height: 0 !important; padding: 4px 0; border: 1px solid var(--gca-line); background: #fff; font: 12px/1.6 var(--font-mono); }
   .ws-gca-layout .ws-record-original > .ws-record-original-meta { grid-column: 2; grid-row: 1 / -1; align-self: stretch; min-height: 0; overflow: auto; margin: 0; border: 1px solid var(--gca-line); }
-  .ws-gca-layout .ws-record-original > pre { overflow: auto; }
+  .ws-gca-layout .ws-record-original > pre { grid-column: 1; max-height: none !important; min-height: 0 !important; padding: 4px 0; border: 1px solid var(--gca-line); background: #fff; font: 12px/1.6 var(--font-mono); overflow: auto; }
   .ws-gca-layout .ws-record-original > :not(.ws-record-original-meta) { grid-column: 1; }
   .ws-record-numbered > span { display: block; padding-left: 52px; text-indent: -44px; }
   .ws-record-numbered > span::before { content: attr(data-n); display: inline-block; width: 36px; margin-right: 8px; padding-right: 6px; border-right: 1px solid var(--gca-line, #d5dbe3); color: var(--text-muted); text-align: right; text-indent: 0; user-select: none; }
@@ -860,50 +696,26 @@
   .ws-record-original-meta dt, .ws-record-original-meta dd { margin: 0; padding: 2px 8px; font: 11.5px/1.6 var(--font-mono); overflow-wrap: anywhere; }
   .ws-record-original-meta dt { color: var(--text-muted); background: #f8f9fb; border-right: 1px solid #edf0f4; }
   .ws-record-original-meta > p { margin: 0; padding: 3px 8px; font-size: 11.5px; }
-
-  /* Flat checker look: no cards, rounded corners or tinted panels; one selection colour. */
-  .ws-gca-layout .ws-paged-record.ws-record-active, .ws-gca-layout .ws-paged-record.ws-record-active:hover,
-  .ws-studio-workbench .ws-gca-layout .ws-record-table tr.ws-record-active td { background: var(--gca-sel) !important; box-shadow: none !important; }
+  .ws-gca-layout .ws-paged-record.ws-record-active, .ws-gca-layout .ws-paged-record.ws-record-active:hover, .ws-studio-workbench .ws-gca-layout .ws-record-table tr.ws-record-active td { background: var(--gca-sel) !important; box-shadow: none !important; }
   .ws-gca-layout .ws-paged-record.ws-record-active td, .ws-gca-layout .ws-paged-record.ws-record-active td * { color: #fff !important; }
   .ws-gca-layout .ws-paged-record.ws-record-active .ws-status { border-color: rgb(255 255 255 / .6); background: transparent; }
   .ws-gca-layout .ws-paged-record.ws-record-active .ws-cell-filter { background: var(--gca-sel); border-color: rgb(255 255 255 / .5); }
   .ws-gca-layout .ws-record-table thead th { background: var(--gca-head); border-bottom: 1px solid var(--gca-line); }
-  .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > button,
-  .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > button * { background: var(--gca-sel) !important; color: #fff !important; }
+  .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > button, .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > button * { background: var(--gca-sel) !important; color: #fff !important; }
   .ws-gca-layout .ws-group-patterns { background: #fff; border-left: 1px dotted var(--gca-line); }
   .ws-gca-layout .ws-group-pattern[aria-pressed='true'] { background: #dce6f5 !important; }
   .ws-gca-layout .ws-group-pattern[aria-pressed='true'], .ws-gca-layout .ws-group-pattern[aria-pressed='true'] > span { color: var(--ink) !important; }
-  .ws-gca-layout .ws-rationale-summary, .ws-gca-layout .ws-evidence-choice, .ws-gca-layout .ws-decision-bar,
-  .ws-gca-layout .ws-quick-analysis-card, .ws-gca-layout .ws-studio-ai-card, .ws-gca-layout .ws-studio-review section { border-radius: 0 !important; box-shadow: none !important; }
-  .ws-gca-layout .ws-evidence-choice-pin { position: static; padding: 6px 0; background: transparent; border: 0; }
+  .ws-gca-layout .ws-rationale-summary, .ws-gca-layout .ws-evidence-choice, .ws-gca-layout .ws-decision-bar, .ws-gca-layout .ws-quick-analysis-card, .ws-gca-layout .ws-studio-ai-card, .ws-gca-layout .ws-studio-review section { border-radius: 0 !important; box-shadow: none !important; }
   .ws-gca-layout .ws-rationale-summary { background: #fff; border: 1px solid var(--gca-line); border-left-width: 3px; }
   .ws-gca-layout .ws-decision-bar { background: #fff; border-color: var(--gca-line); }
-
-  /* Blocking reason → status bar under the panes (not a banner above them). */
   .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-step-hint { order: 20; margin: 0; padding: 2px 10px; border: 1px solid var(--gca-line); border-top: 0; border-radius: 0; background: var(--gca-head); color: #92400e; font-size: 11.5px; }
-}
-@media (min-width: 1101px) {
-  /* Details pane chrome: thin tab strip, small source toolbar. */
-  .ws-gca-layout .ws-record-pages > .ws-log-dock-tabs { min-height: 28px !important; height: 28px; padding: 0 6px; }
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-tabs { grid-area: docktabs; border-top: 2px solid var(--gca-line); background: var(--gca-head); min-height: 28px !important; height: 28px; padding: 0 6px; }
   .ws-gca-layout .ws-log-dock-tabs > button[role='tab'] { height: 27px; padding: 0 10px; font-size: 12px; }
   .ws-gca-layout .ws-log-dock-tabs > button[role='tab'][aria-selected='true'] { background: #fff; border-bottom-color: var(--gca-sel); color: var(--ink); }
   .ws-gca-layout .ws-record-original-toolbar { min-height: 0; margin: 0 0 4px; padding: 0; border: 0; }
   .ws-gca-layout .ws-record-original-toolbar button { height: 24px; min-height: 24px; padding: 0 8px; font-size: 11.5px; }
   .ws-gca-layout .ws-record-original-id { font-size: 11px; color: var(--text-muted); }
-  .ws-gca-layout > .ws-workbench-groups .ws-next-explanation { height: 28px; }
-}
-@media (min-width: 1101px) {
-  /* Long inspector/field content scrolls inside its pane instead of resizing the grid rows. */
-  .ws-gca-layout > .ws-group-inspector,
-  .ws-gca-layout .ws-record-pages > .ws-log-dock-panel,
-  .ws-gca-layout .ws-record-pages > .ws-record-original,
-  .ws-gca-layout .ws-record-original > .ws-record-original-meta,
-  .ws-gca-layout > .ws-workbench-groups { contain: size; }
-}
-@media (min-width: 1101px) {
-  /* Left pane = one tree table, GCA style: mode tabs → search/status → columns
-     (target | logs | state) → error code rows → group rows. Units live in the
-     column header, rows carry only names and numbers. */
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-panel, .ws-gca-layout .ws-record-pages > .ws-record-original, .ws-gca-layout .ws-record-original > .ws-record-original-meta, .ws-gca-layout > .ws-workbench-groups { contain: size; }
   .ws-gca-layout .ws-mode-tabs { display: flex; margin: 0; border-bottom: 1px solid var(--line); background: #eef1f4; }
   .ws-gca-layout .ws-mode-tabs > button { display: inline-flex; flex: 1 1 0; align-items: baseline; justify-content: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--text-secondary); white-space: nowrap; cursor: pointer; }
   .ws-gca-layout .ws-mode-tabs > button:last-child { border-right: 0; }
@@ -912,24 +724,18 @@
   .ws-gca-layout .ws-mode-tabs > button:disabled { cursor: default; opacity: .6; }
   .ws-gca-layout .ws-mode-tabs strong { overflow: hidden; text-overflow: ellipsis; font: 600 12px var(--font-mono); }
   .ws-gca-layout .ws-mode-tabs i { flex: none; font: 500 10.5px var(--font-mono); font-style: normal; color: var(--text-muted); }
-
   .ws-gca-layout .ws-tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
   .ws-gca-layout .ws-tree-toolbar > label { flex: 1 1 auto; min-width: 0; }
   .ws-gca-layout .ws-tree-toolbar input { height: 26px; font-size: 12px; }
   .ws-gca-layout .ws-tree-toolbar > select { flex: none; width: 104px; height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: #fff; font-size: 11.5px; }
   .ws-gca-layout .ws-tree-toolbar > button { flex: none; height: 26px; padding: 0 6px; font-size: 11.5px; }
-
   .ws-gca-layout .ws-tree-columns { display: flex; align-items: center; height: 20px; padding: 0 6px 0 22px; border-bottom: 1px solid var(--line); background: #f3f5f7; color: var(--text-muted); font-size: 10.5px; }
   .ws-gca-layout .ws-tree-columns > span:first-child { flex: 1; }
   .ws-gca-layout .ws-tree-columns > button { width: 60px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: right; cursor: pointer; }
   .ws-gca-layout .ws-tree-columns > button[aria-pressed='true'] { color: var(--ink); font-weight: 600; }
   .ws-gca-layout .ws-tree-columns > span:last-child { width: 34px; text-align: center; }
-
-  .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section,
-  .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket { display: block; padding: 0; margin: 0; border: 0; border-radius: 0; }
-  .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section:hover,
-  .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket:hover { background: transparent; }
-  /* Severity band: Fatal/Error first and open; warnings stay one collapsed row. */
+  .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section, .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket { display: block; padding: 0; margin: 0; border: 0; border-radius: 0; }
+  .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section:hover, .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket:hover { background: transparent; }
   .ws-gca-layout .ws-sev-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 5px; width: 100%; min-height: 24px; padding: 0 6px; border: 0; border-bottom: 1px solid var(--line); background: #e6eaef; color: var(--ink); text-align: left; cursor: pointer; }
   .ws-gca-layout .ws-sev-head > b { flex: none; width: 8px; height: 8px; border-radius: 2px; background: #94a3b8; }
   .ws-gca-layout [data-severity='FATAL'] > .ws-sev-head > b, .ws-gca-layout [data-severity='ERROR'] > .ws-sev-head > b { background: #dc2626; }
@@ -948,7 +754,6 @@
   .ws-gca-layout .ws-rule-tree-head span { flex: none; width: 60px; margin: 0 !important; font: 500 11px var(--font-mono) !important; text-align: right; color: var(--text-secondary); }
   .ws-gca-layout .ws-rule-tree-head i { flex: none; width: 34px; font: 600 10.5px var(--font-mono); font-style: normal; text-align: center; color: #b45309; }
   .ws-gca-layout .ws-rule-tree-head i[data-done] { color: #059669; }
-
   .ws-gca-layout .ws-rule-tree-bucket > div { display: flex; flex-wrap: wrap; align-items: center; margin: 0; padding: 0 6px 0 22px; border: 0; border-radius: 0; }
   .ws-gca-layout .ws-rule-tree-bucket > div:hover { background: #f5f7fa; }
   .ws-gca-layout .ws-rule-tree-bucket .ws-group-ordinal { display: none; }
@@ -959,33 +764,12 @@
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale { gap: 0 !important; }
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > b { width: 60px; text-align: right; font: 400 11px var(--font-mono) !important; color: var(--text-secondary); }
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i { margin: 0 13px; }
-  .ws-gca-layout .ws-workbench-selected .ws-group-variants,
-  .ws-gca-layout .ws-workbench-selected span.ws-group-rationale > b { color: #fff !important; }
-
-  /* Modes are in the tree tabs; the header report switcher is not repeated. */
+  .ws-gca-layout .ws-workbench-selected .ws-group-variants, .ws-gca-layout .ws-workbench-selected span.ws-group-rationale > b { color: #fff !important; }
   .ws-studio-workbench .ws-workbench-switcher { display: none; }
-}
-
-/* Decision-first layout: tree | evidence, one decision line on top of the evidence (no right panel). */
-@media (min-width: 1101px) {
-  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns.ws-gca-layout,
-  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout {
-    grid-template-columns: 340px minmax(0, 1fr) auto;
-    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%);
-    grid-template-areas:
-      'tree ghead    ghead'
-      'tree decide   decide'
-      'tree gline    gline'
-      'tree sel      sel'
-      'tree tools    caption'
-      'tree logs     logs'
-      'tree docktabs docktabs'
-      'tree dock     dock';
-  }
+  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns.ws-gca-layout, .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout { grid-template-columns: 340px minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%); grid-template-areas: 'tree ghead ghead' 'tree decide decide' 'tree gline gline' 'tree sel sel' 'tree tools caption' 'tree logs logs' 'tree docktabs docktabs' 'tree dock dock'; }
   .ws-gca-layout > .ws-workbench-detail > .ws-decide-slot { grid-area: decide; min-width: 0; }
   .ws-gca-layout .ws-studio-evidence { border-right: 0; }
   .ws-gca-layout .ws-selected-group-actions { display: flex; align-items: center; gap: 6px; }
-  /* AI-registration switch as one compact inline control in the group header */
   .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice { margin: 0; padding: 0 4px; border: 0; background: none; box-shadow: none; }
   .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-main { display: flex; align-items: center; gap: 6px; padding: 0; }
   .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-copy p { display: none; }
@@ -1006,31 +790,22 @@
   .ws-gca-layout .ws-decide-slot .ws-error, .ws-gca-layout .ws-decide-slot .ws-notice, .ws-gca-layout .ws-decide-slot .ws-rationale-warning { margin: 0 12px 6px; }
   .ws-gca-layout .ws-decide-more { max-height: 46vh; overflow: auto; padding: 4px 14px 12px; border-top: 1px solid var(--line-soft); background: var(--surface); }
   .ws-gca-layout .ws-decide-slot > .ws-rationale:not(.ws-decide-strip-host) { max-height: 46vh; overflow: auto; padding: 8px 14px 12px; }
-}
-@media (min-width: 1101px) {
-  /* Bulk actions live behind one header menu instead of a permanent button row. */
   .ws-studio-workbench .ws-bulk-menu { position: relative; }
   .ws-studio-workbench .ws-bulk-menu > summary { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; cursor: pointer; list-style: none; background: var(--surface); }
   .ws-studio-workbench .ws-bulk-menu > summary::after { content: '▾'; margin-left: 6px; font-size: 10px; color: var(--text-muted); }
   .ws-studio-workbench .ws-bulk-menu[open] > .ws-bulk-review-bar { position: absolute; right: 0; top: 32px; z-index: 30; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 230px; margin: 0; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 18px #0f172a22; }
   .ws-studio-workbench .ws-bulk-menu .ws-bulk-review-bar button { justify-content: flex-start; }
-  /* Tree status cell: hollow ring = undecided with an AI suggestion (red FAIL / green PASS) */
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai] { background: transparent; border: 2px solid currentColor; opacity: 1; box-sizing: border-box; }
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai='FAIL'] { color: #dc2626; }
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai='PASS'] { color: #059669; }
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai='DEFER'] { color: #d97706; }
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > em { display: none; }
-  /* New violations vs the previous ECO: red edge on the row */
   .ws-gca-layout .ws-workbench-group-list div[data-diff] > button { box-shadow: inset 3px 0 0 #dc2626; }
-}
-@media (min-width: 1101px) {
   .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice > small { display: none; }
   .ws-gca-layout .ws-decide-slot .ws-notice, .ws-gca-layout .ws-decide-slot .ws-error { display: flex; align-items: center; gap: 6px; min-height: 0; margin: 0 12px 5px; padding: 3px 8px; font-size: 12px; border-radius: 4px; }
-}
-@media (min-width: 1101px) {
-  /* Detail panel opened from the strip: the human form (reason + save) comes first. */
   .ws-gca-layout .ws-decide-more:not([hidden]) { display: flex; flex-direction: column; gap: 8px; max-height: 36vh; }
   .ws-gca-layout .ws-decide-more > form.ws-human-review { order: -1; display: flex; flex-direction: column; gap: 8px; padding: 6px 0 10px; border-bottom: 1px solid var(--line-soft); }
   .ws-gca-layout .ws-decide-more .ws-human-review-actions.ws-studio-form-footer { position: sticky; bottom: -12px; z-index: 2; margin: 0; padding: 6px 0; background: var(--surface); box-shadow: 0 -6px 8px var(--surface); }
   .ws-gca-layout .ws-decide-more .ws-studio-form-heading, .ws-gca-layout .ws-decide-more .ws-studio-memory-note { display: none; }
+
 }

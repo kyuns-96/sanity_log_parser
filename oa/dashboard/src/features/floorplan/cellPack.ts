@@ -7,8 +7,8 @@ import {
   decodeDafpJsonIndex,
   inflateZlib,
   PartBodyCache,
+  readLeU16Array,
   startPartPrefetch,
-  unpackDafpFrame,
   type PartPrefetchHandle,
 } from './binaryPackCommon'
 import type { CellPackSummary } from './floorplanApi'
@@ -18,8 +18,6 @@ export { inflateZlib }
 
 export const CELL_PACK_MAGIC = 'DAFPCELL'
 export const CELL_PACK_HEADER_SIZE = 16
-export const ARTIFACT_TYPE_INDEX = 1
-export const ARTIFACT_TYPE_PART = 2
 export const CELL_PACK_SIZE_MASK = 0x3fff
 export const CELL_PACK_KIND_SHIFT = 14
 export const CELL_PACK_VT_MASK = 0x0f
@@ -250,14 +248,7 @@ const CELL_PACK_FRAME_SPEC = {
   allowedVersions: [1, 2, 3],
 } as const
 
-export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; body: Uint8Array } {
-  const { artifactType, body } = unpackDafpFrame(buf, CELL_PACK_FRAME_SPEC)
-  return { artifactType, body }
-}
-
 export const MAX_MULTI_SELECT_CELLS = 250_000
-
-const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 
 function round4(v: number): number {
   return Math.round(v * 1e4) * 1e-4
@@ -392,7 +383,6 @@ export class CellPackStore {
   private readonly chunkInflight = new Set<string>()
   private readonly chunkSpatialCache = new WeakMap<DecodedChunkBlock, ChunkSpatialIndex>()
   private _chunkDecodeRev = 0
-  private _chunkEvictRev = 0
   private readonly parts: PartBodyCache
   private readonly pendingListeners = new Set<(pending: boolean) => void>()
   private lastNotifiedPending = false
@@ -431,7 +421,6 @@ export class CellPackStore {
       maxCacheBytes: MAX_CACHE_BYTES,
       headerSize: CELL_PACK_HEADER_SIZE,
       primaryCache: this.chunkCache,
-      onPrimaryEvict: () => { this._chunkEvictRev += 1 },
       onPendingChange: () => this.notifyPendingLoads(),
     })
     this.partArtifactIds = this.parts.partArtifactIds
@@ -915,11 +904,6 @@ export class CellPackStore {
   /** Monotonic revision incremented whenever any cell chunk finishes decoding. */
   get chunkDecodeRev(): number {
     return this._chunkDecodeRev
-  }
-
-  /** Monotonic revision incremented whenever the chunk LRU evicts decoded chunks. */
-  get chunkEvictRev(): number {
-    return this._chunkEvictRev
   }
 
   /** True once every L0 coverage block in the index is decoded and cached in RAM. */
@@ -1832,21 +1816,6 @@ export class CellPackStore {
     return { count, missingChunks }
   }
 
-  /** Fast synchronous count of already-decoded visible cells in `[rx0..rx1, ry0..ry1]` for live marquee feedback. */
-  countCellsInRect(
-    rx0: number,
-    ry0: number,
-    rx1: number,
-    ry1: number,
-    opts: {
-      nodeIdLayers: ReadonlyArray<ReadonlySet<number>>
-      kindMask?: number
-      enclose: boolean
-    },
-  ): number {
-    return this.countCellsInRectDetailed(rx0, ry0, rx1, ry1, opts).count
-  }
-
   /**
    * Resolve exact physical cell geometry `(llx, lly, width, height)` for a cell-name origin `(xUm, yUm)`.
    * Returns any undecoded chunks covering that origin so the caller can fetch them on demand.
@@ -2026,24 +1995,9 @@ export class CellPackStore {
       const hasAttrs = raw.byteLength === n * 7
       if (!hasAttrs && raw.byteLength !== n * 6) return false
       const n2 = n * 2
-      let xs: Uint16Array
-      let ys: Uint16Array
-      let sizeIdx: Uint16Array
-      if (IS_LITTLE_ENDIAN && (raw.byteOffset & 1) === 0) {
-        xs = new Uint16Array(raw.buffer, raw.byteOffset, n)
-        ys = new Uint16Array(raw.buffer, raw.byteOffset + n2, n)
-        sizeIdx = new Uint16Array(raw.buffer, raw.byteOffset + n2 * 2, n)
-      } else {
-        xs = new Uint16Array(n)
-        ys = new Uint16Array(n)
-        sizeIdx = new Uint16Array(n)
-        const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-        for (let i = 0; i < n; i++) {
-          xs[i] = dv.getUint16(i * 2, true)
-          ys[i] = dv.getUint16(n2 + i * 2, true)
-          sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
-        }
-      }
+      const xs = readLeU16Array(raw, 0, n)
+      const ys = readLeU16Array(raw, n2, n)
+      const sizeIdx = readLeU16Array(raw, n2 * 2, n)
       const attrs = hasAttrs ? new Uint8Array(raw.buffer, raw.byteOffset + n * 6, n) : null
       const decoded: DecodedChunkBlock = {
         key: ch.key,

@@ -1,7 +1,7 @@
 """Circuit Netlist + SDC Compression Pack & GCA Schematic Cone Analysis Engine."""
 from .cell_meta import CellMeta, CellMetaLibrary, GateEvalResult, PinMeta, evaluate_gate_constants, infer_logic_kind_from_master, infer_pin_meta
 from .cone_engine import build_ai_cone_context, extract_cone, find_common_root_cause, list_instance_pins, list_net_endpoints
-from .def_netlist_extractor import build_def_netlist_pack, extract_def_elaborated_netlist
+from .def_netlist_extractor import build_def_netlist_pack
 from .flyline_query import query_macro_dataflow, query_macro_placement_anchors, query_netlist_flylines
 from .netlist_pack import (
     NETLIST_ARTIFACT_TYPE_DIGEST,
@@ -45,7 +45,7 @@ from .sdc_parser import (
     parse_sdc_text,
     unpack_sdc_frame,
 )
-from .verilog_parser import ElaboratedNetlist, parse_verilog_files, parse_verilog_modules, parse_verilog_text
+from .verilog_parser import ElaboratedNetlist, parse_verilog_files, parse_verilog_text
 
 __all__ = [
     "CellMeta",
@@ -89,7 +89,6 @@ __all__ = [
     "validate_netlist_digest_artifact",
     "evaluate_gate_constants",
     "extract_cone",
-    "extract_def_elaborated_netlist",
     "find_common_root_cause",
     "infer_logic_kind_from_master",
     "infer_pin_meta",
@@ -100,7 +99,6 @@ __all__ = [
     "parse_sdc_files",
     "parse_sdc_text",
     "parse_verilog_files",
-    "parse_verilog_modules",
     "parse_verilog_text",
     "query_macro_dataflow",
     "query_macro_placement_anchors",

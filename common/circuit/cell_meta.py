@@ -11,10 +11,11 @@ used by the GCA schematic cone engine.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import gzip
 from pathlib import Path
 import re
 from typing import Iterable, Literal
+
+from common.floorplan._rust_accel import require_rust_accel
 
 LogicKind = Literal[
     "PORT_IN",
@@ -217,12 +218,6 @@ def infer_pin_meta(pin_name: str, logic_kind: LogicKind = "UNKNOWN") -> PinMeta:
     return PinMeta(direction="INPUT", role="DATA_IN")
 
 
-def _open_text(path: Path):
-    if path.suffix.lower() == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
-    return path.open("rt", encoding="utf-8", errors="replace")
-
-
 class CellMetaLibrary:
     """Merged cell metadata registry (Liberty + LEF + heuristic fallback)."""
 
@@ -254,246 +249,68 @@ class CellMetaLibrary:
         return infer_pin_meta(pin_name, cell.logic_kind)
 
     def load_lef(self, paths: Iterable[str | Path]) -> int:
-        """Streaming LEF MACRO/PIN direction scan (Rust accelerated when available)."""
+        """Streaming LEF MACRO/PIN direction scan via Rust."""
         path_list = [Path(p) for p in paths if Path(p).is_file()]
         if not path_list:
             return 0
-        try:
-            from common.floorplan._rust_accel import get_rust_accel
-
-            rs_mod = get_rust_accel()
-            if rs_mod is not None and hasattr(rs_mod, "parse_lef_cell_meta_rs"):
-                parsed = rs_mod.parse_lef_cell_meta_rs([str(p) for p in path_list], 0)
-                loaded_rs = 0
-                for mname, is_block, pins_list in parsed:
-                    cell = self.get_or_infer(mname)
-                    loaded_rs += 1
-                    if is_block:
-                        cell.logic_kind = "MACRO"
-                    for pname, d_up in pins_list:
-                        direction: PinDirection = d_up  # type: ignore[assignment]
-                        inferred = infer_pin_meta(pname, cell.logic_kind)
-                        role: PinRole = inferred.role
-                        if direction == "OUTPUT":
-                            role = "TIE" if cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
-                        elif direction == "INOUT":
-                            role = "INOUT"
-                        elif role in ("DATA_OUT", "UNKNOWN"):
-                            role = "DATA_IN"
-                        cell.pins[pname] = PinMeta(direction=direction, role=role)
-                return loaded_rs
-        except Exception:
-            pass
-        loaded = 0
-        propdef_start_re = re.compile(r"^\s*PROPERTYDEFINITIONS\b", re.IGNORECASE)
-        propdef_end_re = re.compile(r"^\s*END\s+PROPERTYDEFINITIONS\b", re.IGNORECASE)
-        macro_re = re.compile(r"^\s*MACRO\s+([^\s;]+)", re.IGNORECASE)
-        class_re = re.compile(r"^\s*CLASS\s+([^\s;]+)", re.IGNORECASE)
-        pin_re = re.compile(r"^\s*PIN\s+([^\s;]+)", re.IGNORECASE)
-        dir_re = re.compile(r"^\s*DIRECTION\s+(INPUT|OUTPUT|INOUT)\b", re.IGNORECASE)
-        end_re = re.compile(r"^\s*END\s+([^\s;]+)", re.IGNORECASE)
-        for path in path_list:
-            cur_macro: str | None = None
-            cur_pin: str | None = None
-            in_propdefs = False
-            with _open_text(path) as fh:
-                for line in fh:
-                    stripped = line.lstrip()
-                    if not stripped or stripped.startswith("#"):
-                        continue
-                    if in_propdefs:
-                        if propdef_end_re.match(line):
-                            in_propdefs = False
-                        continue
-                    if propdef_start_re.match(line):
-                        in_propdefs = True
-                        continue
-                    m = macro_re.match(line)
-                    if m:
-                        cur_macro = m.group(1)
-                        cur_pin = None
-                        self.get_or_infer(cur_macro)
-                        loaded += 1
-                        continue
-                    if cur_macro is None:
-                        continue
-                    if cur_pin is None:
-                        cm = class_re.match(line)
-                        if cm and cm.group(1).upper() == "BLOCK":
-                            self._cells[cur_macro].logic_kind = "MACRO"
-                            continue
-                        pm = pin_re.match(line)
-                        if pm:
-                            cur_pin = pm.group(1)
-                            continue
-                        em = end_re.match(line)
-                        if em and em.group(1) == cur_macro:
-                            cur_macro = None
-                            continue
-                    else:
-                        dm = dir_re.match(line)
-                        if dm:
-                            direction: PinDirection = dm.group(1).upper()  # type: ignore[assignment]
-                            cell = self._cells[cur_macro]
-                            inferred = infer_pin_meta(cur_pin, cell.logic_kind)
-                            role: PinRole = inferred.role
-                            if direction == "OUTPUT":
-                                role = "TIE" if cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
-                            elif direction == "INOUT":
-                                role = "INOUT"
-                            elif role in ("DATA_OUT", "UNKNOWN"):
-                                role = "DATA_IN"
-                            cell.pins[cur_pin] = PinMeta(direction=direction, role=role)
-                            continue
-                        em = end_re.match(line)
-                        if em and em.group(1) == cur_pin:
-                            cur_pin = None
-        return loaded
+        rs_mod = require_rust_accel()
+        parsed = rs_mod.parse_lef_cell_meta_rs([str(p) for p in path_list], 0)
+        loaded_rs = 0
+        for mname, is_block, pins_list in parsed:
+            cell = self.get_or_infer(mname)
+            loaded_rs += 1
+            if is_block:
+                cell.logic_kind = "MACRO"
+            for pname, d_up in pins_list:
+                direction: PinDirection = d_up  # type: ignore[assignment]
+                inferred = infer_pin_meta(pname, cell.logic_kind)
+                role: PinRole = inferred.role
+                if direction == "OUTPUT":
+                    role = "TIE" if cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
+                elif direction == "INOUT":
+                    role = "INOUT"
+                elif role in ("DATA_OUT", "UNKNOWN"):
+                    role = "DATA_IN"
+                cell.pins[pname] = PinMeta(direction=direction, role=role)
+        return loaded_rs
 
     def load_liberty(self, paths: Iterable[str | Path]) -> int:
-        """Lightweight streaming Liberty (`.lib`) cell/pin metadata reader (Rust accelerated when available).
-
-        Reads only cell names, area, ff/latch/clock_gating indicators, and pin directions/clock flags
-        while ignoring timing/power lookup tables.
-        """
+        """Lightweight streaming Liberty (`.lib`) cell/pin metadata reader via Rust."""
         path_list = [Path(p) for p in paths if Path(p).is_file()]
         if not path_list:
             return 0
-        try:
-            from common.floorplan._rust_accel import get_rust_accel
-
-            rs_mod = get_rust_accel()
-            if rs_mod is not None and hasattr(rs_mod, "parse_liberty_cells_rs"):
-                parsed_cells = rs_mod.parse_liberty_cells_rs([str(p) for p in path_list], 0)
-                loaded_rs = 0
-                for cname, area_opt, kind_hint, pins_list in parsed_cells:
-                    cur_cell = self.get_or_infer(cname)
-                    loaded_rs += 1
-                    if area_opt is not None:
-                        cur_cell.area = float(area_opt)
-                    if kind_hint == 3:
-                        cur_cell.logic_kind = "ICG"
-                    elif kind_hint == 1 and cur_cell.logic_kind not in ("ICG", "MACRO"):
-                        cur_cell.logic_kind = "FF"
-                    elif kind_hint == 2 and cur_cell.logic_kind not in ("ICG", "FF", "MACRO"):
-                        cur_cell.logic_kind = "LATCH"
-                    for pname, dir_opt, is_clk in pins_list:
-                        if dir_opt in ("INPUT", "OUTPUT", "INOUT"):
-                            direction: PinDirection = dir_opt  # type: ignore[assignment]
-                            inferred = infer_pin_meta(pname, cur_cell.logic_kind)
-                            existing = cur_cell.pins.get(pname)
-                            role = existing.role if existing and existing.role != "UNKNOWN" else inferred.role
-                            if direction == "OUTPUT":
-                                role = "TIE" if cur_cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
-                            elif direction == "INOUT":
-                                role = "INOUT"
-                            elif role in ("DATA_OUT", "UNKNOWN"):
-                                role = "DATA_IN"
-                            cur_cell.pins[pname] = PinMeta(direction=direction, role=role)
-                        if is_clk:
-                            existing = cur_cell.pins.get(pname)
-                            cdir = existing.direction if existing and existing.direction != "UNKNOWN" else "INPUT"
-                            cur_cell.pins[pname] = PinMeta(direction=cdir, role="CLOCK")
-                return loaded_rs
-        except Exception:
-            pass
-        loaded = 0
-        cell_re = re.compile(r"^\s*cell\s*\(\s*\"?([^\"\)\s]+)\"?\s*\)\s*\{")
-        pin_re = re.compile(r"^\s*(?:pin|bus)\s*\(\s*\"?([^\"\)\s]+)\"?\s*\)\s*\{")
-        dir_re = re.compile(r"\bdirection\s*:\s*\"?(input|output|inout)\"?\s*;", re.IGNORECASE)
-        clk_re = re.compile(r"\bclock\s*:\s*true\s*;", re.IGNORECASE)
-        area_re = re.compile(r"^\s*area\s*:\s*([0-9.eE+-]+)\s*;")
-        icg_re = re.compile(r"^\s*clock_gating_integrated_cell\s*:", re.IGNORECASE)
-        ff_re = re.compile(r"^\s*ff(?:_bank)?\s*\(", re.IGNORECASE)
-        latch_re = re.compile(r"^\s*latch(?:_bank)?\s*\(", re.IGNORECASE)
-
-        def finalize_cell_pins(cell_obj: CellMeta, pending_pins: list[tuple[str, PinDirection | None, bool]]) -> None:
-            for pname, dir_opt, is_clk in pending_pins:
+        rs_mod = require_rust_accel()
+        parsed_cells = rs_mod.parse_liberty_cells_rs([str(p) for p in path_list], 0)
+        loaded_rs = 0
+        for cname, area_opt, kind_hint, pins_list in parsed_cells:
+            cur_cell = self.get_or_infer(cname)
+            loaded_rs += 1
+            if area_opt is not None:
+                cur_cell.area = float(area_opt)
+            if kind_hint == 3:
+                cur_cell.logic_kind = "ICG"
+            elif kind_hint == 1 and cur_cell.logic_kind not in ("ICG", "MACRO"):
+                cur_cell.logic_kind = "FF"
+            elif kind_hint == 2 and cur_cell.logic_kind not in ("ICG", "FF", "MACRO"):
+                cur_cell.logic_kind = "LATCH"
+            for pname, dir_opt, is_clk in pins_list:
                 if dir_opt in ("INPUT", "OUTPUT", "INOUT"):
-                    direction: PinDirection = dir_opt
-                    inferred = infer_pin_meta(pname, cell_obj.logic_kind)
-                    existing = cell_obj.pins.get(pname)
+                    direction: PinDirection = dir_opt  # type: ignore[assignment]
+                    inferred = infer_pin_meta(pname, cur_cell.logic_kind)
+                    existing = cur_cell.pins.get(pname)
                     role = existing.role if existing and existing.role != "UNKNOWN" else inferred.role
                     if direction == "OUTPUT":
-                        role = "TIE" if cell_obj.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
+                        role = "TIE" if cur_cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
                     elif direction == "INOUT":
                         role = "INOUT"
                     elif role in ("DATA_OUT", "UNKNOWN"):
                         role = "DATA_IN"
-                    cell_obj.pins[pname] = PinMeta(direction=direction, role=role)
+                    cur_cell.pins[pname] = PinMeta(direction=direction, role=role)
                 if is_clk:
-                    existing = cell_obj.pins.get(pname)
+                    existing = cur_cell.pins.get(pname)
                     cdir = existing.direction if existing and existing.direction != "UNKNOWN" else "INPUT"
-                    cell_obj.pins[pname] = PinMeta(direction=cdir, role="CLOCK")
-
-        for raw_path in paths:
-            path = Path(raw_path)
-            if not path.is_file():
-                continue
-            depth = 0
-            cell_depth: int | None = None
-            pin_depth: int | None = None
-            cur_cell: CellMeta | None = None
-            cur_pin_idx: int | None = None
-            pending_pins: list[tuple[str, PinDirection | None, bool]] = []
-            with _open_text(path) as fh:
-                for line in fh:
-                    opens = line.count("{")
-                    closes = line.count("}")
-                    if cur_cell is None:
-                        cm = cell_re.match(line)
-                        if cm:
-                            cur_cell = self.get_or_infer(cm.group(1))
-                            cell_depth = depth + 1
-                            pending_pins = []
-                            loaded += 1
-                    else:
-                        if cur_pin_idx is None:
-                            am = area_re.match(line)
-                            if am:
-                                try:
-                                    val = float(am.group(1))
-                                    if val == val and abs(val) != float("inf"):
-                                        cur_cell.area = val
-                                except ValueError:
-                                    pass
-                            elif icg_re.match(line):
-                                cur_cell.logic_kind = "ICG"
-                            elif ff_re.match(line) and cur_cell.logic_kind not in ("ICG", "MACRO"):
-                                cur_cell.logic_kind = "FF"
-                            elif latch_re.match(line) and cur_cell.logic_kind not in ("ICG", "FF", "MACRO"):
-                                cur_cell.logic_kind = "LATCH"
-                            pm = pin_re.match(line)
-                            if pm:
-                                pname = pm.group(1)
-                                tail = line[pm.end() :]
-                                dm = dir_re.search(tail)
-                                d_val: PinDirection | None = dm.group(1).upper() if dm else None  # type: ignore[assignment]
-                                is_c = bool(clk_re.search(tail))
-                                pending_pins.append((pname, d_val, is_c))
-                                cur_pin_idx = len(pending_pins) - 1
-                                pin_depth = depth + 1
-                        else:
-                            pname, d_val, is_c = pending_pins[cur_pin_idx]
-                            dm = dir_re.search(line)
-                            if dm:
-                                d_val = dm.group(1).upper()  # type: ignore[assignment]
-                            if clk_re.search(line):
-                                is_c = True
-                            pending_pins[cur_pin_idx] = (pname, d_val, is_c)
-                    depth += opens - closes
-                    if pin_depth is not None and depth < pin_depth:
-                        cur_pin_idx = None
-                        pin_depth = None
-                    if cell_depth is not None and depth < cell_depth:
-                        if cur_cell is not None:
-                            finalize_cell_pins(cur_cell, pending_pins)
-                        cur_cell = None
-                        cell_depth = None
-                        pending_pins = []
-            if cur_cell is not None:
-                finalize_cell_pins(cur_cell, pending_pins)
-        return loaded
+                    cur_cell.pins[pname] = PinMeta(direction=cdir, role="CLOCK")
+        return loaded_rs
 
 
 @dataclass(frozen=True)

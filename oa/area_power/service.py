@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from typing import Any, Sequence
 from uuid import UUID, uuid4
 
 from psycopg import sql
@@ -12,6 +13,7 @@ from common.area_power.analysis import (
     comparison_observations,
     validate_frozen_upload,
 )
+from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest
 from common.area_power.layered_csv import is_power_layer_upload, load_base_upload, read_layered_hierarchy
 from common.area_power.models import (
@@ -19,6 +21,7 @@ from common.area_power.models import (
     ComparisonRequest,
     MappingPayload,
 )
+from common.sanity_common import ReviewError
 from common.sanity_db import Database
 from oa.sanity_workspace import WorkspaceStore
 from .access import AuthorizedDatabase
@@ -54,6 +57,58 @@ class Service:
 
     def authorize(self, conn, row, *, write=False):
         return self.db.authorize(conn, row, write=write) if self.access is not None else row
+
+    def authorize_fp_version(
+        self,
+        conn,
+        fp_version_id: UUID | str,
+        *,
+        write: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        uid = fp_version_id if isinstance(fp_version_id, UUID) else UUID(str(fp_version_id))
+        fp_row = self.db.record(conn, uid, kind="fp_version")
+        proj = self.db.record(conn, fp_row["project_id"], kind="project")
+        proj = self.authorize(conn, proj, write=write)
+        return fp_row, proj
+
+    def authorize_joined_project(
+        self,
+        conn,
+        area_project_id: UUID | None,
+        proj_row: dict[str, Any] | None,
+        *,
+        not_found_msg: str = "Artifact not found.",
+    ) -> None:
+        if area_project_id:
+            if proj_row is None:
+                raise DomainError("Record not found", "not_found", 404)
+            cache = getattr(self.db, "_record_cache", None)
+            if isinstance(cache, dict):
+                cache[(id(conn), str(area_project_id))] = proj_row
+            self.authorize(conn, proj_row, write=False)
+        elif self.access is not None and not self.access.development:
+            raise DomainError(not_found_msg, code="not_found", status_code=404)
+
+    def authorize_visible_batch(self, conn, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Bulk-prefetch referenced records and filter rows through live Read RBAC identically to `_visible`."""
+        if not rows:
+            return []
+        if self.access is None:
+            return list(rows)
+        prefetch = getattr(self.db, "prefetch_references", None)
+        if prefetch is not None:
+            prefetch(conn, rows, upload=False)
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                out.append(self.authorize(conn, row, write=False))
+            except ReviewError as exc:
+                if exc.code != "RESOURCE_NOT_FOUND":
+                    raise
+            except DomainError as exc:
+                if exc.code != "not_found":
+                    raise
+        return out
 
     def lock(self, conn, identity):
         # Transaction-scoped lock also covers entities that do not have a row yet.
