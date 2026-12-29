@@ -11,7 +11,7 @@ import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ColorBy, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, orientedSize } from '../floorplanApi'
 import { type ResolvedCellNameEntry } from '../cellNamePack'
 import { type FloorplanExternalSelectionSignal, type PrimarySchematicLink, type SchematicPhysicalOverlayState } from '../schematicTraceApi'
-import { type ViewerTabRecord } from './pageHelpers'
+import { applyPaneInitialViewToCanvas, type ViewerTabRecord } from './pageHelpers'
 
 export interface UseSplitWorkspaceControllerParams {
   secondaryControllersRef: import("react").RefObject<Map<string, SecondaryPaneController>>
@@ -421,51 +421,30 @@ export function useSplitWorkspaceController({
   // Apply queued initial view (densityMap / CTS / colorBy) on Primary pane right after DB detail loads
   useEffect(() => {
     const pending = pendingPrimaryViewRef.current
-    if (!pending || !detail?.scene || !canvasHandleRef.current) return
-    if (pending.fpId && detail.fp_version.id !== pending.fpId) return
-    const v = pending.view
-    if (v.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) {
-      setRoutingPackRequested(true)
-      return
-    }
-    if (v.ctsEnabled && detail.cts_pack && !ctsPackStore) return
-
-    pendingPrimaryViewRef.current = null
-    if (v.colorBy) setColorBy(v.colorBy)
-    if (v.ctsEnabled && ctsPackStore) {
-      setActiveDensityMap('off')
-      canvasHandleRef.current.applyViewState({ densityMap: 'off' })
-      handleCtsViewChange({
-        ...ctsView,
-        enabled: true,
-        ...(v.ctsColorBy ? { colorBy: v.ctsColorBy } : {}),
-      })
-    } else if (v.densityMap !== undefined) {
-      const dm = v.densityMap
-      if (dm !== 'off') {
+    if (!pending || !detail) return
+    const applied = applyPaneInitialViewToCanvas({
+      view: pending.view,
+      detail,
+      expectedFpId: pending.fpId,
+      canvasHandle: canvasHandleRef.current,
+      routingPackStore,
+      ctsPackStore,
+      setRoutingPackRequested,
+      setColorBy,
+      setActiveDensityMap,
+      onEnableCts: ctsColorBy =>
+        handleCtsViewChange({
+          ...ctsView,
+          enabled: true,
+          ...(ctsColorBy ? { colorBy: ctsColorBy } : {}),
+        }),
+      onDisableOverlaysForDensity: () => {
         if (densityDeltaOn) setDensityDeltaOn(false)
         if (ctsView.enabled) handleCtsViewChange({ ...ctsView, enabled: false })
-      }
-      setActiveDensityMap(dm)
-      canvasHandleRef.current.applyViewState({ densityMap: dm })
-      let rLayerId: number | undefined
-      if (dm === 'routing_density' && routingPackStore && v.routingLayer !== undefined) {
-        if (typeof v.routingLayer === 'number') {
-          rLayerId = v.routingLayer
-        } else {
-          const s = v.routingLayer.trim().toLowerCase()
-          const hit = routingPackStore.index.layers.find(l => l.name.toLowerCase() === s || l.kind === s)
-            || routingPackStore.index.layers.find(l => l.name.toLowerCase().includes(s))
-          if (hit) rLayerId = hit.id
-        }
-      }
-      canvasHandleRef.current.setHeatmapOptions({
-        ...(v.vtMinLvtPct !== undefined ? { vtMinLvtPct: v.vtMinLvtPct } : {}),
-        ...(rLayerId !== undefined ? { routingLayerId: rLayerId } : {}),
-        ...(v.routingMinPct !== undefined ? { routingMinPct: v.routingMinPct } : {}),
-      })
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+      },
+    })
+    if (applied) pendingPrimaryViewRef.current = null
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq, primaryViewApplyTick])
 
   const handleApplyCompareLayout = useCallback((cfg: {

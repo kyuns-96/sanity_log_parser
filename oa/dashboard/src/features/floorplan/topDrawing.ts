@@ -445,7 +445,7 @@ export interface DrawingCommand {
   keepBlocks?: boolean
 }
 
-function commandShapes(drawing: TopDrawing, state: DrawingState, cmd: DrawingCommand): string[] {
+function commandShapes(_drawing: TopDrawing, state: DrawingState, cmd: DrawingCommand): string[] {
   const { index, looks, box } = state
   if (cmd.look) return looks.find(l => l.id === cmd.look)?.ids ?? []
   const pattern = cmd.pattern?.trim().toLowerCase()

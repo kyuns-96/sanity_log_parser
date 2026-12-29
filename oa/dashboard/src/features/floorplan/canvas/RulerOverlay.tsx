@@ -11,7 +11,7 @@ import {
   clipSegmentToRect,
   DASH_CLIP_THRESHOLD_PX,
   type SvgClipRect,
-} from '../topCanvasHelpers'
+} from './svgViewportPrimitives'
 
 export interface ComputedRulerLeg {
   x1: number

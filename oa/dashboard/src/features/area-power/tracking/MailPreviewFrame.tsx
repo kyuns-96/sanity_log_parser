@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Code2, Copy, FileText, Mail } from 'lucide-react'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { Button } from '../components/workspace'
 
 interface MailPreviewFrameProps {
@@ -26,10 +27,11 @@ export function MailPreviewFrame({
     const payload = mode === 'html' && htmlBody
       ? htmlBody
       : (subject ? `${subject}\n\n${textBody}` : textBody)
-    void navigator.clipboard?.writeText(payload).then(() => {
+    void copyTextToClipboard(payload).then(ok => {
+      if (!ok) return
       setCopiedMode(mode)
       window.setTimeout(() => setCopiedMode(null), 1800)
-    }).catch(() => undefined)
+    })
   }
 
   return (

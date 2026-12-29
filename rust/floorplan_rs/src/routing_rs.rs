@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap;
 use std::fs::File;
 use std::path::Path;
 
-use crate::util::{build_pool, read_file_bytes_maybe_gz};
+use crate::util::{build_pool, read_file_bytes_maybe_gz, strip_def_comments_and_quotes};
 
 #[inline]
 fn is_ws(b: u8) -> bool {
@@ -28,103 +28,6 @@ fn is_layer_char(b: u8) -> bool {
 #[inline]
 fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
-}
-
-#[inline]
-fn count_preceding_backslashes(data: &[u8], idx: usize) -> usize {
-    let mut cnt = 0usize;
-    let mut k = idx;
-    while k > 0 && data[k - 1] == b'\\' {
-        cnt += 1;
-        k -= 1;
-    }
-    cnt
-}
-
-/// Strip DEF `#...` line comments (outside quotes) and replace `"..."` strings with `""`.
-fn strip_def_comments_and_quotes(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    if memchr(b'"', data).is_none() && memchr(b'#', data).is_none() {
-        return std::borrow::Cow::Borrowed(data);
-    }
-    let n = data.len();
-    let mut out: Option<Vec<u8>> = None;
-    let mut pos = 0usize;
-    let mut next_q = memchr(b'"', data);
-    let mut next_h = memchr(b'#', data);
-
-    loop {
-        if let Some(q) = next_q {
-            if q < pos {
-                next_q = memchr(b'"', &data[pos..]).map(|r| pos + r);
-            }
-        }
-        if let Some(h) = next_h {
-            if h < pos {
-                next_h = memchr(b'#', &data[pos..]).map(|r| pos + r);
-            }
-        }
-        match (next_h, next_q) {
-            (None, None) => {
-                if let Some(ref mut buf) = out {
-                    if pos < n {
-                        buf.extend_from_slice(&data[pos..]);
-                    }
-                }
-                break;
-            }
-            (Some(h), q_opt) if q_opt.map(|q| h < q).unwrap_or(true) => {
-                if h > 0 && !is_ws(data[h - 1]) {
-                    next_h = memchr(b'#', &data[h + 1..]).map(|r| h + 1 + r);
-                    continue;
-                }
-                let buf = out.get_or_insert_with(|| Vec::with_capacity(n));
-                if h > pos {
-                    buf.extend_from_slice(&data[pos..h]);
-                }
-                match memchr(b'\n', &data[h + 1..]) {
-                    Some(rel) => pos = h + 1 + rel,
-                    None => break,
-                }
-            }
-            (_, Some(q)) => {
-                if (count_preceding_backslashes(data, q) & 1) == 1 {
-                    next_q = memchr(b'"', &data[q + 1..]).map(|r| q + 1 + r);
-                    continue;
-                }
-                let buf = out.get_or_insert_with(|| Vec::with_capacity(n));
-                if q > pos {
-                    buf.extend_from_slice(&data[pos..q]);
-                }
-                buf.extend_from_slice(b"\"\"");
-                let mut scan = q + 1;
-                loop {
-                    match memchr(b'"', &data[scan..]) {
-                        None => {
-                            pos = n;
-                            break;
-                        }
-                        Some(rel) => {
-                            let eq = scan + rel;
-                            if (count_preceding_backslashes(data, eq) & 1) == 1 {
-                                scan = eq + 1;
-                                continue;
-                            }
-                            pos = eq + 1;
-                            break;
-                        }
-                    }
-                }
-                if pos >= n {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
-    match out {
-        Some(v) => std::borrow::Cow::Owned(v),
-        None => std::borrow::Cow::Borrowed(data),
-    }
 }
 
 #[inline]

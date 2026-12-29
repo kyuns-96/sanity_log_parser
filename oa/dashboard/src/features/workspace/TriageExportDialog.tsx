@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Download, FileCode2, FileSpreadsheet, FileText, LoaderCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { extractErrorMessage } from '@/lib/apiErrors'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { appUrl } from '@/lib/appUrl'
 import { workspaceApiBase, workspaceRequest as request } from './workspaceApi'
 import type { ExportDeliverable } from './workspaceApi'
@@ -42,7 +44,7 @@ export function TriageExportDialog({
       .catch(cause => {
         if (!controller.signal.aborted) {
           setData(null)
-          setError(cause instanceof Error ? cause.message : '내보내기 초안을 생성하지 못했습니다.')
+          setError(extractErrorMessage(cause, '내보내기 초안을 생성하지 못했습니다.'))
         }
       })
       .finally(() => {
@@ -53,11 +55,10 @@ export function TriageExportDialog({
 
   async function copyContent() {
     if (!data?.content) return
-    try {
-      await navigator.clipboard.writeText(data.content)
+    if (await copyTextToClipboard(data.content)) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
-    } catch {
+    } else {
       setError('클립보드 복사에 실패했습니다. 파일 다운로드를 이용해 주세요.')
     }
   }

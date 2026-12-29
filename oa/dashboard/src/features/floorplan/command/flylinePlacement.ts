@@ -4,6 +4,7 @@
  *
  * Search is deterministic: greedy insertion, equal-size swaps, then seeded ruin-and-recreate.
  */
+import { round2 } from '@/lib/math'
 import {
   evaluateSandboxState,
   orientedSize,
@@ -99,8 +100,6 @@ export type FlylinePlacementResult =
       improved: boolean
       worst: { name: string; avgUm: number }[]
     }
-
-const round2 = (n: number) => Math.round(n * 100) / 100
 
 export function mulberry32(seed: number): () => number {
   let a = seed

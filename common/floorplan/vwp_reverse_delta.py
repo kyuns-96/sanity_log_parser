@@ -13,14 +13,20 @@ from typing import Any, Mapping, Sequence
 
 from common.area_power.jsonutil import dumps
 from ._rust_accel import get_rust_accel
+from .cas_delta_codec import (
+    CAS_DELTA_MAX_RATIO,
+    CAS_REVERSE_DELTA_DEFAULT_STRIDE,
+    compute_cas_part_sketches_batch,
+    encode_cas_delta_batch,
+)
 from .net_route_pack import (
     MAX_NET_ROUTE_BATCH_BYTES,
     pack_cas_chunk_batch,
     unpack_cas_chunk_batch,
 )
 
-DEFAULT_REVERSE_DELTA_STRIDE = 8
-DEFAULT_REVERSE_DELTA_MAX_RATIO = 0.65
+DEFAULT_REVERSE_DELTA_STRIDE = CAS_REVERSE_DELTA_DEFAULT_STRIDE
+DEFAULT_REVERSE_DELTA_MAX_RATIO = CAS_DELTA_MAX_RATIO
 DEFAULT_VWP_CAS_CACHE_MIB = 512
 _FETCH_BATCH_MAX_ITEMS = 64
 _FETCH_BATCH_MAX_BYTES = 8 * 1024 * 1024
@@ -137,18 +143,8 @@ class VwpCasLocalCache:
 
 
 def compute_sketches_parallel(parts: Sequence[bytes], *, workers: int = 0) -> list[list[str]]:
-    """Compute 16-u64 MinHash sketches for CAS parts in parallel via Rust Rayon."""
-    if not parts:
-        return []
-    rs = get_rust_accel()
-    if rs is None:
-        return [[] for _ in parts]
-    if hasattr(rs, "compute_cas_part_sketches_batch_rs"):
-        rows = rs.compute_cas_part_sketches_batch_rs([bytes(p) for p in parts], int(workers))
-        return [[f"{int(v):016x}" for v in r] for r in rows]
-    if hasattr(rs, "compute_cas_part_sketch_rs"):
-        return [[f"{int(v):016x}" for v in rs.compute_cas_part_sketch_rs(bytes(p))] for p in parts]
-    return [[] for _ in parts]
+    """Compute 16-u64 MinHash sketches for CAS parts in parallel via `cas_delta_codec`."""
+    return compute_cas_part_sketches_batch(parts, workers=workers)
 
 
 def encode_deltas_parallel(
@@ -157,22 +153,8 @@ def encode_deltas_parallel(
     max_ratio: float = DEFAULT_REVERSE_DELTA_MAX_RATIO,
     workers: int = 0,
 ) -> list[bytes | None]:
-    """Encode `(base_bytes, child_bytes)` pairs into `DAFPDLT1` frames in parallel via Rust Rayon."""
-    if not pairs:
-        return []
-    rs = get_rust_accel()
-    if rs is None:
-        return [None for _ in pairs]
-    if hasattr(rs, "encode_cas_delta_batch_rs"):
-        res = rs.encode_cas_delta_batch_rs([(bytes(b), bytes(c)) for b, c in pairs], float(max_ratio), int(workers))
-        return [bytes(x) if x is not None else None for x in res]
-    if hasattr(rs, "encode_cas_delta_rs"):
-        out: list[bytes | None] = []
-        for b, c in pairs:
-            enc = rs.encode_cas_delta_rs(bytes(b), bytes(c), float(max_ratio))
-            out.append(bytes(enc) if enc is not None else None)
-        return out
-    return [None for _ in pairs]
+    """Encode `(base_bytes, child_bytes)` pairs into `DAFPDLT1` frames in parallel via `cas_delta_codec`."""
+    return encode_cas_delta_batch(pairs, max_ratio=max_ratio, workers=workers)
 
 
 def _fetch_l0_targets_from_bridge(
@@ -240,13 +222,7 @@ def upload_cas_with_reverse_delta(
     extra_missing_fields: Mapping[str, Any] | None = None,
     extra_batch_fields: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Unified 3-step VWP-offloaded CAS upload with 16-worker parallel Reverse Delta + local cache.
-
-    Step 1: Compute sketches in parallel (VWP) -> `POST /chunks/missing` (get missing SHAs + reverse plan + index plan).
-    Step 2: Upload ONLY missing new L0 parts (`skip_server_delta=True`, zero bridge CPU) -> `POST /chunks/batch`.
-    Step 3: Fetch cache-missed old L0 targets (`POST /chunks/fetch`), compute `DAFPDLT1` reverse deltas in parallel
-            on VWP (`encode_deltas_parallel`), and commit atomic flips + freezes (`POST /chunks/reverse-deltas`).
-    """
+    """Unified 3-step VWP-offloaded CAS upload with 16-worker parallel Reverse Delta + local cache."""
     dedup_order: list[str] = []
     blob_by_sha: dict[str, bytes] = {}
     for raw_sha, raw_bytes in items:
@@ -294,7 +270,6 @@ def upload_cas_with_reverse_delta(
                 missing_req["index_sha256"] = index_sha256.strip().lower()
 
     mresp = client.post(missing_url, json=missing_req)
-    # Graceful fallback against older vwp-bridge versions that reject extra fields on /chunks/missing
     if mresp.status_code == 422 and can_rev:
         can_rev = False
         plain_req: dict[str, Any] = {**scope_identity, "sha256s": dedup_order}
@@ -318,7 +293,6 @@ def upload_cas_with_reverse_delta(
     index_plan = mdata.get("index_plan") if (can_rev and isinstance(mdata.get("index_plan"), dict)) else None
     new_chain_lens: dict[str, int] = dict((rev_plan or {}).get("new_chain_lens") or {})
 
-    # Step 2: Upload ONLY missing new L0 parts in <= 10 MiB DAFPBAT1 batches (skip_server_delta=True!)
     batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
     cur_batch: list[tuple[str, bytes]] = []
     cur_bytes = 16
@@ -368,7 +342,6 @@ def upload_cas_with_reverse_delta(
     if not ok:
         return {"ok": False, "status_code": sc, "error_text": err, "total_parts": total_parts, "total_bytes": total_bytes}
 
-    # Step 3: VWP 16-worker parallel Reverse Delta encoding & commit (zero bridge CPU!)
     rev_flipped = 0
     rev_saved = 0
     rev_frozen = 0
@@ -433,7 +406,6 @@ def upload_cas_with_reverse_delta(
                     seen_t.add(tsha)
                     delta_entries.append((tsha, dbytes))
 
-        # Send reverse-delta frames + freeze_shas in <= 10 MiB batches
         if delta_entries or freeze_shas:
             rbatch: list[tuple[str, bytes]] = []
             rbytes = 16
@@ -465,7 +437,7 @@ def upload_cas_with_reverse_delta(
                 rbatch = []
                 rbytes = 16
 
-            for tsha, dbytes in delta_entries:
+            for _tsha, dbytes in delta_entries:
                 d_phys_sha = sha256(dbytes).hexdigest()
                 elen = 36 + len(dbytes)
                 if rbatch and rbytes + elen > batch_limit:
@@ -474,7 +446,6 @@ def upload_cas_with_reverse_delta(
                 rbytes += elen
             _flush_rev_batch(not sent_freezes)
 
-    # Populate bounded local disk cache with new L0 chunks for instant 0-download on the next ECO
     if local_cache is not None and missing_list:
         local_cache.put_many(pack_family, [(sh, blob_by_sha[sh]) for sh in missing_list])
 
@@ -619,3 +590,107 @@ def commit_index_reverse_delta(
     except Exception:
         pass
     return out
+
+
+def upload_cas_pack_and_index(
+    client: Any,
+    api_prefix: str,
+    scope_identity: Mapping[str, Any],
+    *,
+    pack_family: str,
+    items: Sequence[tuple[str, bytes]],
+    index_endpoint: str,
+    index_bytes: bytes,
+    index_sha256: str,
+    index_filename: str,
+    index_metadata: Mapping[str, Any],
+    file_stem: str = "pack",
+    include_pack_family: bool = True,
+    enable_reverse_delta: bool = True,
+    checkpoint_stride: int = DEFAULT_REVERSE_DELTA_STRIDE,
+    workers: int = 0,
+    local_cache: VwpCasLocalCache | None = None,
+    extra_missing_fields: Mapping[str, Any] | None = None,
+    extra_batch_fields: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Shared 3-step CAS chunk upload + pack index upload + index reverse-delta commit helper."""
+    cas_res = upload_cas_with_reverse_delta(
+        client,
+        api_prefix,
+        scope_identity,
+        pack_family=pack_family,
+        items=items,
+        file_stem=file_stem,
+        include_pack_family=include_pack_family,
+        enable_reverse_delta=enable_reverse_delta,
+        checkpoint_stride=checkpoint_stride,
+        workers=workers,
+        local_cache=local_cache,
+        want_index_plan=enable_reverse_delta,
+        index_sha256=index_sha256,
+        extra_missing_fields=extra_missing_fields,
+        extra_batch_fields=extra_batch_fields,
+    )
+    if not cas_res.get("ok"):
+        return {
+            "ok": False,
+            "stage": "cas",
+            "status_code": cas_res.get("status_code"),
+            "error_text": cas_res.get("error_text"),
+            "cas_result": cas_res,
+        }
+
+    idx_plan = cas_res.get("index_plan")
+    idx_meta: dict[str, Any] = {
+        **scope_identity,
+        **index_metadata,
+        "sha256": index_sha256,
+    }
+    if idx_plan is not None:
+        idx_meta["rev_chain_len"] = int(idx_plan.get("next_chain_len") or 0)
+
+    idx_resp = client.post(
+        f"{api_prefix}/{index_endpoint.lstrip('/')}",
+        data={"metadata": dumps(idx_meta)},
+        files={"file": (index_filename, index_bytes, "application/octet-stream")},
+    )
+    if idx_resp.status_code not in (200, 201):
+        return {
+            "ok": False,
+            "stage": "index",
+            "status_code": idx_resp.status_code,
+            "error_text": idx_resp.text,
+            "response": idx_resp,
+            "cas_result": cas_res,
+        }
+
+    payload: dict[str, Any] | None = None
+    index_rev: dict[str, Any] | None = None
+    try:
+        parsed = idx_resp.json()
+        if isinstance(parsed, dict):
+            payload = parsed
+            if enable_reverse_delta and idx_plan is not None and payload.get("artifact_id"):
+                index_rev = commit_index_reverse_delta(
+                    client,
+                    api_prefix,
+                    scope_identity,
+                    pack_family=pack_family,
+                    new_index_artifact_id=str(payload["artifact_id"]),
+                    new_index_bytes=index_bytes,
+                    new_index_sha256=index_sha256,
+                    index_plan=idx_plan,
+                    include_pack_family=include_pack_family,
+                    workers=workers,
+                    local_cache=local_cache,
+                )
+    except Exception:
+        payload = None
+
+    return {
+        "ok": True,
+        "cas_result": cas_res,
+        "response": idx_resp,
+        "payload": payload,
+        "index_reverse_delta": index_rev,
+    }

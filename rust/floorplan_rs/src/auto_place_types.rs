@@ -4,6 +4,9 @@ use crate::netlist_graph::RsNetlistGraph;
 use crate::placement_anchors::{
     is_scan_in, pin_base, Ctx, DIR_INOUT, DIR_INPUT, DIR_OUTPUT, ID_MASK, PORT_TAG, ROLE_CLOCK,
 };
+pub use crate::util::{
+    normalize_def_orient, oriented_size, point_in_polygon, round4, transform_local_point,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -698,20 +701,6 @@ pub struct PlacementCandidate {
 
 pub const ALL_DEF_ORIENTS: [&str; 8] = ["N", "W", "S", "E", "FN", "FS", "FW", "FE"];
 
-pub fn normalize_def_orient(orient: &str) -> &'static str {
-    match orient.trim().to_ascii_uppercase().as_str() {
-        "N" | "R0" => "N",
-        "W" | "R90" => "W",
-        "S" | "R180" => "S",
-        "E" | "R270" => "E",
-        "FN" | "MY" => "FN",
-        "FS" | "MX" => "FS",
-        "FW" | "MX90" => "FW",
-        "FE" | "MY90" => "FE",
-        _ => "N",
-    }
-}
-
 pub fn def_to_openroad_orient(orient: &str) -> &'static str {
     match normalize_def_orient(orient) {
         "N" => "R0",
@@ -723,37 +712,6 @@ pub fn def_to_openroad_orient(orient: &str) -> &'static str {
         "FW" => "MX90",
         "FE" => "MY90",
         _ => "R0",
-    }
-}
-
-#[inline]
-pub fn oriented_size(width: f64, height: f64, orient: &str) -> (f64, f64) {
-    match normalize_def_orient(orient) {
-        "E" | "W" | "FE" | "FW" => (height, width),
-        _ => (width, height),
-    }
-}
-
-#[inline]
-pub fn transform_local_point(
-    u: f64,
-    v: f64,
-    width: f64,
-    height: f64,
-    orient: &str,
-    llx: f64,
-    lly: f64,
-) -> (f64, f64) {
-    match normalize_def_orient(orient) {
-        "N" => (llx + u, lly + v),
-        "S" => (llx + width - u, lly + height - v),
-        "FN" => (llx + width - u, lly + v),
-        "FS" => (llx + u, lly + height - v),
-        "W" => (llx + height - v, lly + u),
-        "E" => (llx + v, lly + width - u),
-        "FW" => (llx + v, lly + u),
-        "FE" => (llx + height - v, lly + width - u),
-        _ => (llx + u, lly + v),
     }
 }
 
@@ -791,11 +749,6 @@ impl SplitMix64 {
 }
 
 #[inline]
-pub fn round4(v: f64) -> f64 {
-    (v * 10000.0).round() / 10000.0
-}
-
-#[inline]
 pub fn snap_to_step(v: f64, origin: f64, step: f64) -> f64 {
     if step <= 1e-9 || !step.is_finite() {
         return round4(v);
@@ -815,46 +768,6 @@ pub fn polygon_area(poly: &[[f64; 2]]) -> f64 {
         acc += a[0] * b[1] - b[0] * a[1];
     }
     0.5 * acc.abs()
-}
-
-pub fn point_on_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, eps: f64) -> bool {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let len2 = dx * dx + dy * dy;
-    if len2 <= 1e-12 {
-        return (px - ax).hypot(py - ay) <= eps;
-    }
-    let t = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
-    let cx = ax + t * dx;
-    let cy = ay + t * dy;
-    (px - cx).hypot(py - cy) <= eps
-}
-
-pub fn point_in_polygon(px: f64, py: f64, poly: &[[f64; 2]], eps: f64) -> bool {
-    let n = poly.len();
-    if n < 3 {
-        return false;
-    }
-    for i in 0..n {
-        let a = poly[i];
-        let b = poly[(i + 1) % n];
-        if point_on_segment(px, py, a[0], a[1], b[0], b[1], eps) {
-            return true;
-        }
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = (poly[i][0], poly[i][1]);
-        let (xj, yj) = (poly[j][0], poly[j][1]);
-        let intersect = ((yi > py) != (yj > py))
-            && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-30) + xi);
-        if intersect {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
 }
 
 /// Checks if axis-aligned rectangle `[x0, y0, x1, y1]` lies completely inside `poly`.

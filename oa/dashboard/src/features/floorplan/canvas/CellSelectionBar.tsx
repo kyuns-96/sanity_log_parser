@@ -44,7 +44,6 @@ export interface CellSelectionBarProps {
   onClickModule?: (path: string, options?: boolean | ClickModuleOptions) => void
   onSelectModulesDistinct?: (paths: string[]) => void
   selectedMacros: readonly string[]
-  cellHoverZoomReady: boolean
   cellSelectMode: boolean
   onToggleCellSelectMode: () => void
   selectedCells: ReadonlyMap<string, SelectedCellItem>
@@ -153,7 +152,6 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   onClickModule,
   onSelectModulesDistinct,
   selectedMacros,
-  cellHoverZoomReady,
   cellSelectMode,
   onToggleCellSelectMode,
   selectedCells,
@@ -836,7 +834,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   <span className="fp-cell-mod-crumbs-lbl" title="이 셀이 속한 모듈 전체를 선택해 한 번에 색칠합니다">
                     모듈 확장:
                   </span>
-                  {cellAncestorModules.slice(-3).map((ancPath, idx, arr) => {
+                  {cellAncestorModules.slice(-3).map((ancPath, idx) => {
                     const seg = ancPath.split('/').pop() || ancPath
                     const isTruncatedStart = idx === 0 && cellAncestorModules.length > 3
                     return (

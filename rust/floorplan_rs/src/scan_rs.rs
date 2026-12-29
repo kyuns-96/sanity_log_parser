@@ -1,6 +1,7 @@
 //! High-throughput Rust/Rayon kernels for Floorplan Scan / DFT (`SCANCHAINS` DEF parser,
 //! chain wirelength/MST/macro-crossing metrics, quantized polyline codec, and OCC clustering).
 
+use memmap2::MmapOptions;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -8,36 +9,19 @@ use pyo3::IntoPyObjectExt;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fs::File;
 use std::path::Path;
 
-use crate::util::{build_pool, read_file_bytes_maybe_gz, zlib_compress, zlib_decompress_bounded_strict};
+use crate::util::{
+    build_pool, parse_comp_placement, quantize_coord_u16_even, read_file_bytes_maybe_gz,
+    round_even, split_mmap_semicolon_ranges, stream_def_gz_section_chunks,
+    strip_def_comments_and_quotes, trim_ascii, zlib_compress,
+};
 
 const SCAN_NODE_FLAG_ORDERED: u8 = 0x01;
 const SCAN_NODE_FLAG_CROSS_MACRO: u8 = 0x02;
 const SCAN_NODE_FLAG_LONG_HOP: u8 = 0x04;
 const SCAN_NODE_FLAG_ENDPOINT: u8 = 0x08;
-
-const MAX_SCAN_POLY_RAW_BYTES: usize = 64 * 1024 * 1024;
-
-#[inline]
-fn round_even(v: f64, scale: f64) -> f64 {
-    (v * scale).round_ties_even() / scale
-}
-
-#[inline]
-fn quantize_coord_u16(val: f64, lo: f64, hi: f64) -> u16 {
-    let span = hi - lo;
-    if span <= 1e-12 {
-        return 0;
-    }
-    let norm = ((val - lo) / span).clamp(0.0, 1.0);
-    (norm * 65535.0).round_ties_even().clamp(0.0, 65535.0) as u16
-}
-
-#[inline]
-fn dequantize_coord_u16(q: u16, lo: f64, hi: f64) -> f64 {
-    lo + (q as f64) * (hi - lo) / 65535.0
-}
 
 // ---------------------------------------------------------------------------
 // 1. Streaming DEF `SCANCHAINS` Parser (`scan_def_parser.py` parity)
@@ -437,10 +421,10 @@ pub(crate) fn encode_scan_chain_polyline_inner(
     raw.extend_from_slice(&(n as u32).to_le_bytes());
     raw.extend_from_slice(&1u16.to_le_bytes());
     for &(cx, _) in coords {
-        raw.extend_from_slice(&quantize_coord_u16(cx, x0, x1).to_le_bytes());
+        raw.extend_from_slice(&quantize_coord_u16_even(cx, x0, x1).to_le_bytes());
     }
     for &(_, cy) in coords {
-        raw.extend_from_slice(&quantize_coord_u16(cy, y0, y1).to_le_bytes());
+        raw.extend_from_slice(&quantize_coord_u16_even(cy, y0, y1).to_le_bytes());
     }
     raw.extend_from_slice(flags);
     zlib_compress(&raw, 6)
@@ -457,48 +441,6 @@ pub fn encode_scan_chain_polyline_rs<'py>(
         .allow_threads(|| encode_scan_chain_polyline_inner(&coords_um, &flags, die_bbox_um))
         .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(py, &out).unbind())
-}
-
-#[pyfunction]
-pub fn decode_scan_chain_polyline_rs(
-    py: Python<'_>,
-    comp_bytes: &[u8],
-    die_bbox_um: (f64, f64, f64, f64),
-) -> PyResult<(Vec<(f64, f64)>, Vec<u8>)> {
-    let owned = comp_bytes.to_vec();
-    py.allow_threads(|| -> Result<(Vec<(f64, f64)>, Vec<u8>), String> {
-        let raw = zlib_decompress_bounded_strict(&owned, MAX_SCAN_POLY_RAW_BYTES)?;
-        if raw.len() < 6 {
-            return Err("Truncated scan chain polyline payload.".to_string());
-        }
-        let n = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
-        let ver = u16::from_le_bytes([raw[4], raw[5]]);
-        if ver != 1 {
-            return Err(format!("Unsupported scan chain polyline version {ver}."));
-        }
-        let expected = 6usize
-            .checked_add(n.checked_mul(5).ok_or("Scan chain polyline length overflow.")?)
-            .ok_or("Scan chain polyline length overflow.")?;
-        if raw.len() != expected {
-            return Err("Scan chain polyline length mismatch.".to_string());
-        }
-        let (x0, y0, x1, y1) = die_bbox_um;
-        let x_off = 6;
-        let y_off = 6 + n * 2;
-        let f_off = 6 + n * 4;
-        let mut coords = Vec::with_capacity(n);
-        for i in 0..n {
-            let xq = u16::from_le_bytes([raw[x_off + i * 2], raw[x_off + i * 2 + 1]]);
-            let yq = u16::from_le_bytes([raw[y_off + i * 2], raw[y_off + i * 2 + 1]]);
-            coords.push((
-                round_even(dequantize_coord_u16(xq, x0, x1), 100.0),
-                round_even(dequantize_coord_u16(yq, y0, y1), 100.0),
-            ));
-        }
-        let fs = raw[f_off..f_off + n].to_vec();
-        Ok((coords, fs))
-    })
-    .map_err(PyValueError::new_err)
 }
 
 // ---------------------------------------------------------------------------
@@ -1491,4 +1433,235 @@ pub fn compute_occ_clustering_rs<'py>(
     py_out.set_item("hull_bbox_um", res.8)?;
     py_out.set_item("spread_area_ratio", res.9)?;
     Ok(py_out.unbind())
+}
+
+/// Parallel Rust DEF `COMPONENTS` scanner for `scan_extractor.py`:
+/// resolves exact chain instance coordinates + exact/prefix DFT spec bbox/centroid/count accumulators.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (def_path, comp_ranges, dbu, master_half_wh, needed_insts, exact_specs, prefix_specs, num_specs, num_threads))]
+pub fn scan_def_components_for_scan_rs(
+    py: Python<'_>,
+    def_path: String,
+    comp_ranges: Vec<(usize, usize)>,
+    dbu: f64,
+    master_half_wh: HashMap<Vec<u8>, (f64, f64)>,
+    needed_insts: Vec<Vec<u8>>,
+    exact_specs: HashMap<Vec<u8>, Vec<usize>>,
+    prefix_specs: HashMap<Vec<u8>, Vec<(Vec<u8>, usize)>>,
+    num_specs: usize,
+    num_threads: usize,
+) -> PyResult<(HashMap<String, (f64, f64)>, Vec<[f64; 7]>)> {
+    if needed_insts.is_empty() && exact_specs.is_empty() && prefix_specs.is_empty() {
+        return Ok((
+            HashMap::new(),
+            vec![[0.0, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0, 0.0]; num_specs],
+        ));
+    }
+
+    let res = py.allow_threads(|| -> Result<(HashMap<String, (f64, f64)>, Vec<[f64; 7]>), String> {
+        let need_set: FxHashSet<Vec<u8>> = needed_insts.into_iter().collect();
+        let exact_map: FxHashMap<Vec<u8>, Vec<usize>> = exact_specs.into_iter().collect();
+        let pfx_map: FxHashMap<Vec<u8>, Vec<(Vec<u8>, usize)>> = prefix_specs.into_iter().collect();
+        let mwh_map: FxHashMap<Vec<u8>, (f64, f64)> = master_half_wh.into_iter().collect();
+        let inv_dbu = 1.0 / dbu.max(1.0);
+
+        let empty_acc = || -> Vec<[f64; 7]> {
+            vec![[0.0, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0, 0.0]; num_specs]
+        };
+
+        let scan_slice = |raw_slice: &[u8]| -> (Vec<(String, (f64, f64))>, Vec<[f64; 7]>) {
+            let cleaned = strip_def_comments_and_quotes(raw_slice);
+            let slice: &[u8] = &cleaned;
+            let mut found_coords: Vec<(String, (f64, f64))> = Vec::new();
+            let mut accs = empty_acc();
+            let mut pos = 0usize;
+            let slen = slice.len();
+            let mut clean_i: Vec<u8> = Vec::with_capacity(256);
+            let mut clean_m: Vec<u8> = Vec::with_capacity(128);
+
+            while pos < slen {
+                let next_semi = memchr::memchr(b';', &slice[pos..])
+                    .map(|r| pos + r)
+                    .unwrap_or(slen);
+                let st_s = trim_ascii(&slice[pos..next_semi]);
+                pos = if next_semi < slen { next_semi + 1 } else { slen };
+                if st_s.len() < 6 || st_s[0] != b'-' || !st_s[1].is_ascii_whitespace() {
+                    continue;
+                }
+                let rest = trim_ascii(&st_s[1..]);
+                let mut i = 0usize;
+                while i < rest.len() && !rest[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let raw_inst = &rest[..i];
+                let inst_slice: &[u8] = if memchr::memchr(b'\\', raw_inst).is_none() {
+                    raw_inst
+                } else {
+                    clean_i.clear();
+                    for &b in raw_inst {
+                        if b != b'\\' {
+                            clean_i.push(b);
+                        }
+                    }
+                    &clean_i
+                };
+
+                let is_needed = need_set.contains(inst_slice);
+                let exact_hits = if exact_map.is_empty() {
+                    None
+                } else {
+                    exact_map.get(inst_slice)
+                };
+                let pfx_cands = if pfx_map.is_empty() {
+                    None
+                } else {
+                    memchr::memchr(b'/', inst_slice)
+                        .filter(|&sp| sp > 0)
+                        .and_then(|sp| pfx_map.get(&inst_slice[..sp]))
+                };
+                if !is_needed && exact_hits.is_none() && pfx_cands.is_none() {
+                    continue;
+                }
+                let mut matched_pfx_idxs: Vec<usize> = Vec::new();
+                if let Some(cands) = pfx_cands {
+                    for (hp_slash, sidx) in cands {
+                        if inst_slice.starts_with(hp_slash) {
+                            matched_pfx_idxs.push(*sidx);
+                        }
+                    }
+                }
+                if !is_needed && exact_hits.is_none() && matched_pfx_idxs.is_empty() {
+                    continue;
+                }
+
+                while i < rest.len() && rest[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let m_start = i;
+                while i < rest.len() && !rest[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i <= m_start {
+                    continue;
+                }
+                let raw_master = &rest[m_start..i];
+                let Some((xi, yi, _orient)) = parse_comp_placement(&rest[i..]) else {
+                    continue;
+                };
+                let mut cx = (xi as f64) * inv_dbu;
+                let mut cy = (yi as f64) * inv_dbu;
+                if !mwh_map.is_empty() {
+                    let m_slice: &[u8] = if memchr::memchr(b'\\', raw_master).is_none() {
+                        raw_master
+                    } else {
+                        clean_m.clear();
+                        for &b in raw_master {
+                            if b != b'\\' {
+                                clean_m.push(b);
+                            }
+                        }
+                        &clean_m
+                    };
+                    if let Some(&(hw, hh)) = mwh_map.get(m_slice) {
+                        cx += hw;
+                        cy += hh;
+                    }
+                }
+                if is_needed {
+                    found_coords.push((String::from_utf8_lossy(inst_slice).into_owned(), (cx, cy)));
+                }
+                let upd = |accs: &mut Vec<[f64; 7]>, sidx: usize| {
+                    let a = &mut accs[sidx];
+                    a[0] += 1.0;
+                    if cx < a[1] { a[1] = cx; }
+                    if cy < a[2] { a[2] = cy; }
+                    if cx > a[3] { a[3] = cx; }
+                    if cy > a[4] { a[4] = cy; }
+                    a[5] += cx;
+                    a[6] += cy;
+                };
+                if let Some(eh) = exact_hits {
+                    for &sidx in eh {
+                        upd(&mut accs, sidx);
+                    }
+                }
+                for sidx in matched_pfx_idxs {
+                    upd(&mut accs, sidx);
+                }
+            }
+            (found_coords, accs)
+        };
+
+        let merge_acc = |dst: &mut Vec<[f64; 7]>, src: &[[f64; 7]]| {
+            for (d, s) in dst.iter_mut().zip(src.iter()) {
+                if s[0] > 0.0 {
+                    d[0] += s[0];
+                    if s[1] < d[1] { d[1] = s[1]; }
+                    if s[2] < d[2] { d[2] = s[2]; }
+                    if s[3] > d[3] { d[3] = s[3]; }
+                    if s[4] > d[4] { d[4] = s[4]; }
+                    d[5] += s[5];
+                    d[6] += s[6];
+                }
+            }
+        };
+
+        let is_gz = def_path.to_ascii_lowercase().ends_with(".gz");
+        let mut out_coords: HashMap<String, (f64, f64)> = HashMap::new();
+        let mut out_accs = empty_acc();
+
+        if !is_gz && !comp_ranges.is_empty() {
+            let file = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
+            let meta = file.metadata().map_err(|e| e.to_string())?;
+            if meta.len() == 0 {
+                return Ok((out_coords, out_accs));
+            }
+            let mmap = unsafe { MmapOptions::new().map(&file) }.map_err(|e| e.to_string())?;
+            let data: &[u8] = &mmap;
+            let total: usize = comp_ranges.iter().map(|&(s, e)| e.saturating_sub(s)).sum();
+            let n_threads = num_threads.max(1).min(32);
+            let target_slices = if n_threads >= 2 && total >= 512 * 1024 {
+                n_threads * 2
+            } else {
+                1
+            };
+            let sub_ranges = split_mmap_semicolon_ranges(
+                data,
+                &comp_ranges,
+                target_slices,
+                (total / target_slices.max(1)).max(256 * 1024),
+            );
+            let pool = build_pool(n_threads)?;
+            let parts: Vec<(Vec<(String, (f64, f64))>, Vec<[f64; 7]>)> = pool.install(|| {
+                sub_ranges
+                    .par_iter()
+                    .map(|&(start, end)| scan_slice(&data[start..end]))
+                    .collect()
+            });
+            for (coords, accs) in parts {
+                for (k, v) in coords {
+                    out_coords.insert(k, v);
+                }
+                merge_acc(&mut out_accs, &accs);
+            }
+            return Ok((out_coords, out_accs));
+        }
+
+        stream_def_gz_section_chunks(
+            Path::new(&def_path),
+            b"COMPONENTS",
+            4 * 1024 * 1024,
+            |sl| {
+                let (coords, accs) = scan_slice(sl);
+                for (k, v) in coords {
+                    out_coords.insert(k, v);
+                }
+                merge_acc(&mut out_accs, &accs);
+                Ok(())
+            },
+        )?;
+        Ok((out_coords, out_accs))
+    });
+    res.map_err(PyValueError::new_err)
 }

@@ -32,7 +32,6 @@ import {
   resetRoiToRect,
   type RoiCornerKey,
 } from '../utilProbePolygon'
-import type { CellPackStore } from '../cellPack'
 import type { CanvasTool, DragState } from './types'
 import {
   DASH_CLIP_THRESHOLD_PX,
@@ -135,7 +134,6 @@ interface RoiContextMenuState {
 
 export interface UtilProbeOverlayProps {
   stdUtilContext: StdUtilRasterContext | null
-  cellPackStore: CellPackStore | null
   utilProbes: UtilProbeRegion[]
   utilProbeResults: Map<string, RegionStdUtilResult>
   selectedUtilProbeId: string | null
@@ -206,7 +204,6 @@ function polygonsToSvgPath(polys: readonly [number, number][][]): string {
 
 export function UtilProbeOverlay({
   stdUtilContext,
-  cellPackStore,
   utilProbes,
   utilProbeResults,
   selectedUtilProbeId,

@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import {
   USER_BOUND_PALETTE,
   USER_BOUND_TYPE_LABELS,
@@ -248,12 +249,9 @@ export function CmuBoundWorkbench({
   }
 
   async function copyText(id: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text)
+    if (await copyTextToClipboard(text)) {
       setCopiedId(id)
       window.setTimeout(() => setCopiedId(prev => (prev === id ? null : prev)), 1400)
-    } catch {
-      /* clipboard may be restricted in non-HTTPS contexts */
     }
   }
 

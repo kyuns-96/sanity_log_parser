@@ -15,12 +15,6 @@ export type FacetSplitRequest = FacetSelection & { count: number }
 const FACET_LABELS: Record<FacetKind, string> = { pattern: '패턴', hierarchy: '계층', mode: '모드 · 컨텍스트', code: '룰 코드', severity: '심각도' }
 const FACET_ORDER: FacetKind[] = ['pattern', 'hierarchy', 'mode', 'code', 'severity']
 
-/** Warm the next group's anatomy while the reviewer is still on the current one. */
-export function prefetchGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null) {
-  if (!groupId || revision < 1) return
-  loadGroupAnatomy(base, groupId, revision, eventId, false).catch(() => {})
-}
-
 export function useGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null, snippets = false) {
   const key = groupAnatomyCacheKey(base, groupId, revision, eventId, snippets)
   const [state, setState] = useState<{ key: string; data: GroupAnatomy | null; error: string }>({ key: '', data: null, error: '' })

@@ -1,17 +1,18 @@
+import { downloadText } from '@/lib/download'
+import { clamp, round1 } from '@/lib/math'
 import {
   offsetPolygonHalo,
   orientedSize,
   type Orient,
 } from './floorplanApi'
 import {
-  computeChopSegments,
-  getRulerLegs,
   polygonBbox,
   type Pt,
   type RulerItem,
   type RulerObstacle,
 } from './rulerGeometry'
 import type { ComputedRulerEntry } from './canvas/RulerOverlay'
+import { computeRulerEntry } from './canvas/useRulerToolState'
 import {
   exportTopPlanCsv,
   exportTopPlanTcl,
@@ -21,6 +22,20 @@ import {
   type TopSubblockEntry,
 } from './topFloorplan'
 import type { TopAlignEdge } from './topCommandSchema'
+
+export {
+  bboxIntersectsRect,
+  clipPolygonToRect,
+  clipPolylineToRect,
+  clipSegmentToRect,
+  DASH_CLIP_THRESHOLD_PX,
+  pointInRect,
+  polylinePerimeter,
+  svgPointsAttr,
+  svgRectCorners,
+  type ClippedDashSegment,
+  type SvgClipRect,
+} from './canvas/svgViewportPrimitives'
 
 export type TopCanvasTool = 'inspect' | 'place' | 'polygon' | 'bus' | 'ruler'
 
@@ -82,17 +97,16 @@ export function leafInstName(name: string): string {
 
 export type TopQuickSelectFilter = 'all' | 'subblock' | 'macro' | 'real_db' | 'blackbox' | 'clear'
 
-export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = {
-  inspect: '클릭 선택 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택 · 방향키 이동 · K 자 · F 맞춤 · 배치 버튼으로 이동/편집 진입',
-  place: '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤 · Esc 선택으로',
-  polygon: '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 선택으로',
-  bus: '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · 드래그 화면 이동 · Esc 선택으로',
-  ruler: '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 선택으로',
-}
-
-function round1(v: number): number {
-  return Math.round(v * 10) / 10
-}
+export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = [
+  ['inspect', '클릭 선택 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택 · 방향키 이동 · K 자 · F 맞춤 · 배치 버튼으로 이동/편집 진입'],
+  ['place', '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤 · Esc 선택으로'],
+  ['polygon', '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 선택으로'],
+  ['bus', '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · 드래그 화면 이동 · Esc 선택으로'],
+  ['ruler', '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 선택으로'],
+].reduce((acc, [k, v]) => {
+  acc[k as TopCanvasTool] = v
+  return acc
+}, {} as Record<TopCanvasTool, string>)
 
 export function selectTopSubblocksByFilter(
   subblocks: readonly TopSubblockEntry[],
@@ -162,7 +176,7 @@ export function stackTopSubblocks(
 ): { plan: TopFloorplanPlan; movedCount: number } {
   const targets = plan.subblocks.filter(s => selectedInsts.has(s.inst_name))
   if (targets.length < 2) return { plan, movedCount: 0 }
-  const safeGap = Math.max(0, Math.min(2000, Number.isFinite(gapUm) ? gapUm : 20))
+  const safeGap = clamp(Number.isFinite(gapUm) ? gapUm : 20, 0, 2000)
   const sorted = [...targets].sort((a, b) => {
     const ba = subblockWorldBbox(a)
     const bb = subblockWorldBbox(b)
@@ -306,25 +320,7 @@ export function computeTopRulerEntry(
   ruler: RulerItem,
   obstacles: RulerObstacle[],
 ): ComputedRulerEntry {
-  const legItems = getRulerLegs(ruler)
-  let totalUm = 0
-  const legs = legItems.map(leg => {
-    const allSegs = computeChopSegments(leg, obstacles)
-    const visibleSegs = leg.autoChop && leg.channelsOnly
-      ? allSegs.filter(s => s.kind === 'channel')
-      : allSegs
-    const segsToUse = visibleSegs.length > 0 ? visibleSegs : allSegs
-    for (const s of allSegs) totalUm += s.lengthUm
-    return {
-      x1: leg.x1,
-      y1: leg.y1,
-      x2: leg.x2,
-      y2: leg.y2,
-      allSegs,
-      visibleSegs: segsToUse,
-    }
-  })
-  return { ruler, legs, totalUm }
+  return computeRulerEntry(ruler, obstacles, { fallbackAllWhenEmpty: true })
 }
 
 export function downloadTopPlanExport(
@@ -340,221 +336,5 @@ export function downloadTopPlanExport(
   const ext = format === 'csv' ? 'csv' : 'tcl'
   const suffix = format === 'csv' ? '' : `_${format}`
   const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8'
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${safeBase}${suffix}.${ext}`
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-export interface SvgClipRect {
-  x0: number
-  y0: number
-  x1: number
-  y1: number
-}
-
-export interface ClippedDashSegment {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-  /** Distance from polyline start to (x1, y1) in SVG world units, used to keep dash phase locked during pan/zoom. */
-  offsetDist: number
-}
-
-/**
- * Screen-space perimeter threshold above which dashed strokes are viewport-clipped.
- * Below this threshold the browser generates at most ~500 dash segments; above it
- * (e.g. zoom up to 2000x where a single block perimeter reaches 10^6 screen px),
- * unclipped SVG `stroke-dasharray` forces Skia to tessellate 100k+ off-screen dashes per frame.
- */
-export const DASH_CLIP_THRESHOLD_PX = 4096
-
-export function bboxIntersectsRect(
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  rect: SvgClipRect,
-): boolean {
-  return x1 >= rect.x0 && x0 <= rect.x1 && y1 >= rect.y0 && y0 <= rect.y1
-}
-
-export function pointInRect(x: number, y: number, rect: SvgClipRect): boolean {
-  return x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1
-}
-
-export function clipSegmentToRect(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  rect: SvgClipRect,
-): { x1: number; y1: number; x2: number; y2: number; startDist: number } | null {
-  const dx = x2 - x1
-  const dy = y2 - y1
-  let t0 = 0
-  let t1 = 1
-
-  const clipEdge = (p: number, q: number): boolean => {
-    if (p === 0) return q >= 0
-    const r = q / p
-    if (p < 0) {
-      if (r > t1) return false
-      if (r > t0) t0 = r
-    } else {
-      if (r < t0) return false
-      if (r < t1) t1 = r
-    }
-    return true
-  }
-
-  if (
-    !clipEdge(-dx, x1 - rect.x0) ||
-    !clipEdge(dx, rect.x1 - x1) ||
-    !clipEdge(-dy, y1 - rect.y0) ||
-    !clipEdge(dy, rect.y1 - y1)
-  ) {
-    return null
-  }
-  if (t0 > t1) return null
-  const len = Math.hypot(dx, dy)
-  return {
-    x1: x1 + t0 * dx,
-    y1: y1 + t0 * dy,
-    x2: x1 + t1 * dx,
-    y2: y1 + t1 * dy,
-    startDist: t0 * len,
-  }
-}
-
-export function clipPolylineToRect(
-  pts: readonly [number, number][],
-  closed: boolean,
-  rect: SvgClipRect,
-): ClippedDashSegment[] {
-  const n = pts.length
-  if (n < 2) return []
-  const segCount = closed ? n : n - 1
-  const out: ClippedDashSegment[] = []
-  let cumDist = 0
-  for (let i = 0; i < segCount; i++) {
-    const a = pts[i]
-    const b = pts[(i + 1) % n]
-    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1])
-    if (segLen > 1e-9) {
-      const clipped = clipSegmentToRect(a[0], a[1], b[0], b[1], rect)
-      if (clipped) {
-        out.push({
-          x1: clipped.x1,
-          y1: clipped.y1,
-          x2: clipped.x2,
-          y2: clipped.y2,
-          offsetDist: cumDist + clipped.startDist,
-        })
-      }
-      cumDist += segLen
-    }
-  }
-  return out
-}
-
-export function polylinePerimeter(pts: readonly [number, number][], closed: boolean): number {
-  const n = pts.length
-  if (n < 2) return 0
-  const segCount = closed ? n : n - 1
-  let total = 0
-  for (let i = 0; i < segCount; i++) {
-    const a = pts[i]
-    const b = pts[(i + 1) % n]
-    total += Math.hypot(b[0] - a[0], b[1] - a[1])
-  }
-  return total
-}
-
-export function svgRectCorners(x0: number, y0: number, x1: number, y1: number): [number, number][] {
-  return [
-    [x0, y0],
-    [x1, y0],
-    [x1, y1],
-    [x0, y1],
-  ]
-}
-
-/**
- * Sutherland-Hodgman polygon clip against an axis-aligned SVG viewport rect.
- * Intended for fill-only overlays (e.g. diagonal hatch patterns) so huge off-screen
- * polygons are never rasterized at 2000x zoom.
- */
-export function clipPolygonToRect(
-  pts: readonly [number, number][],
-  rect: SvgClipRect,
-): [number, number][] {
-  if (pts.length < 3) return []
-  let current: [number, number][] = pts.map(([x, y]) => [x, y])
-
-  const clipPass = (
-    inside: (p: [number, number]) => boolean,
-    intersect: (a: [number, number], b: [number, number]) => [number, number],
-  ) => {
-    if (current.length === 0) return
-    const next: [number, number][] = []
-    let prev = current[current.length - 1]
-    let prevIn = inside(prev)
-    for (let i = 0; i < current.length; i++) {
-      const curr = current[i]
-      const currIn = inside(curr)
-      if (currIn) {
-        if (!prevIn) next.push(intersect(prev, curr))
-        next.push(curr)
-      } else if (prevIn) {
-        next.push(intersect(prev, curr))
-      }
-      prev = curr
-      prevIn = currIn
-    }
-    current = next
-  }
-
-  clipPass(
-    p => p[0] >= rect.x0,
-    (a, b) => {
-      const dx = b[0] - a[0]
-      const t = Math.abs(dx) < 1e-12 ? 0 : (rect.x0 - a[0]) / dx
-      return [rect.x0, a[1] + t * (b[1] - a[1])]
-    },
-  )
-  clipPass(
-    p => p[0] <= rect.x1,
-    (a, b) => {
-      const dx = b[0] - a[0]
-      const t = Math.abs(dx) < 1e-12 ? 0 : (rect.x1 - a[0]) / dx
-      return [rect.x1, a[1] + t * (b[1] - a[1])]
-    },
-  )
-  clipPass(
-    p => p[1] >= rect.y0,
-    (a, b) => {
-      const dy = b[1] - a[1]
-      const t = Math.abs(dy) < 1e-12 ? 0 : (rect.y0 - a[1]) / dy
-      return [a[0] + t * (b[0] - a[0]), rect.y0]
-    },
-  )
-  clipPass(
-    p => p[1] <= rect.y1,
-    (a, b) => {
-      const dy = b[1] - a[1]
-      const t = Math.abs(dy) < 1e-12 ? 0 : (rect.y1 - a[1]) / dy
-      return [a[0] + t * (b[0] - a[0]), rect.y1]
-    },
-  )
-
-  return current.length >= 3 ? current : []
-}
-
-export function svgPointsAttr(pts: readonly [number, number][]): string {
-  return pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
+  downloadText(content, `${safeBase}${suffix}.${ext}`, mime)
 }

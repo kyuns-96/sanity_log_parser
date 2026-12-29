@@ -11,7 +11,16 @@
  * - NEVER contains library master names, Vth, drive strength, or PG (`POWER`/`GROUND`) rails.
  */
 
-import { decodeDafpJsonIndex, inflateZlib, PartBodyCache, unpackDafpFrame } from './binaryPackCommon'
+import {
+  decodeDafpJsonIndex,
+  inflateZlib,
+  PartBodyCache,
+  readLeU16Array,
+  readSvarints,
+  readUvarint,
+  readUvarints,
+  unpackDafpFrame,
+} from './binaryPackCommon'
 import {
   CELL_PACK_SIZE_MASK,
   type CellPackCellHit,
@@ -220,58 +229,12 @@ export function decodePinIndexFrame(buf: ArrayBuffer): Promise<PinPackIndex> {
 }
 
 function decodeUvarints(buf: Uint8Array, startPos: number, count: number): { values: number[]; pos: number } {
-  const values = new Array<number>(count)
-  let pos = startPos
-  const n = buf.byteLength
-  for (let i = 0; i < count; i++) {
-    if (pos >= n) throw new Error('Truncated uvarint stream in DAFPPIN1.')
-    let b = buf[pos++]
-    if (b < 0x80) {
-      values[i] = b
-      continue
-    }
-    let val = b & 0x7f
-    let mult = 128
-    let steps = 1
-    while (true) {
-      if (pos >= n) throw new Error('Truncated uvarint stream in DAFPPIN1.')
-      b = buf[pos++]
-      val += (b & 0x7f) * mult
-      if (b < 0x80) break
-      mult *= 128
-      steps++
-      if (steps > 9) throw new Error('Corrupt uvarint overflow in DAFPPIN1.')
-    }
-    values[i] = val
-  }
+  const [values, pos] = readUvarints(buf, startPos, count)
   return { values, pos }
 }
 
 function decodeSvarints(buf: Uint8Array, startPos: number, count: number): { values: number[]; pos: number } {
-  const values = new Array<number>(count)
-  let pos = startPos
-  const n = buf.byteLength
-  for (let i = 0; i < count; i++) {
-    if (pos >= n) throw new Error('Truncated svarint stream in DAFPPIN1.')
-    let b = buf[pos++]
-    if (b < 0x80) {
-      values[i] = (b >> 1) ^ -(b & 1)
-      continue
-    }
-    let u = b & 0x7f
-    let mult = 128
-    let steps = 1
-    while (true) {
-      if (pos >= n) throw new Error('Truncated svarint stream in DAFPPIN1.')
-      b = buf[pos++]
-      u += (b & 0x7f) * mult
-      if (b < 0x80) break
-      mult *= 128
-      steps++
-      if (steps > 9) throw new Error('Corrupt svarint overflow in DAFPPIN1.')
-    }
-    values[i] = (u % 2 === 0) ? (u / 2) : -((u + 1) / 2)
-  }
+  const [values, pos] = readSvarints(buf, startPos, count)
   return { values, pos }
 }
 
@@ -295,9 +258,8 @@ export async function decodePinTemplatesBlock(
   const kCnt = dv.getUint32(20, true)
 
   let pos = PIN_TEMPLATE_BLOCK_HEADER_SIZE
-  const nameCntRes = decodeUvarints(raw, pos, 1)
-  pos = nameCntRes.pos
-  const nameCnt = nameCntRes.values[0]
+  let nameCnt: number
+  ;[nameCnt, pos] = readUvarint(raw, pos)
 
   const pinNames: string[] = new Array(nameCnt)
   if (nameCnt > 0) {
@@ -446,11 +408,7 @@ export async function decodePinChunkBlock(
   if (raw.byteLength !== expectedBytes) {
     throw new Error(`Decoded pin chunk block byte length mismatch (${raw.byteLength} vs ${expectedBytes}).`)
   }
-  const templateIds = new Uint16Array(n)
-  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-  for (let i = 0; i < n; i++) {
-    templateIds[i] = dv.getUint16(i * 2, true)
-  }
+  const templateIds = readLeU16Array(raw, 0, n).slice()
   const orients = new Uint8Array(n)
   const base = n * 2
   for (let i = 0; i < n; i++) {

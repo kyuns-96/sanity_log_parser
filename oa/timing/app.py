@@ -1,16 +1,15 @@
 """Authenticated OA Timing / STA FastAPI router (Zero-DDL, OA CPU/RAM lightweight)."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
-from common.sanity_db import Database as HostDatabase
 from common.timing import TimingSpecInput
 from oa.area_power.app import SafeAreaRoute, build_member_area_service, numeric_json_dumps
+from oa.common_artifacts import host_db_context
 from oa.timing.service import (
     TimingSdcLookupInput,
     TimingWebUploadInput,
@@ -31,18 +30,6 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
         return build_member_area_service(request, identity)
-
-    @contextmanager
-    def _host_db(identity: object):
-        store = getattr(identity, "access", None)
-        if store is not None and getattr(store, "db", None) is not None:
-            yield store.db
-            return
-        try:
-            with HostDatabase("oa") as db:
-                yield db
-        except Exception:
-            yield None
 
     @router.get("/workspace")
     def timing_workspace_route(
@@ -104,7 +91,7 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
         ctx=Depends(context),
     ):
         svc, identity = ctx
-        with _host_db(identity) as host_db:
+        with host_db_context(identity, optional=True) as host_db:
             return json_resp(lookup_timing_sdc_snippets(svc, host_db, tm_summary_id, body))
 
     return router

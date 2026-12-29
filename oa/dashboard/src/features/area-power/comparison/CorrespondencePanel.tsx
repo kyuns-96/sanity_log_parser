@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Download, Plus, Trash2, Upload as UploadIcon } from 'lucide-react'
 import { date, recordSchema, request, type Auth, type TrackingRecord, type Upload } from '../api'
+import { downloadText } from '@/lib/download'
 import { Button, Field } from '../components/workspace'
 import { mappingCsv, readMappingCsv, validateMappingDraft, type MappingDraft } from '../mappingCsv'
 import { MappingSuggestions } from '../MappingSuggestions'
@@ -112,12 +113,7 @@ export function CorrespondencePanel({
 
   function exportMappingTemplate() {
     const rows = mappingDraft.length ? mappingDraft : baselinePath || currentPath ? [{ baselinePath, currentPath, scope: mappingScope }] : []
-    const url = URL.createObjectURL(new Blob([mappingCsv(rows)], { type: 'text/csv;charset=utf-8' }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = 'instance_mapping_template.csv'
-    anchor.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    downloadText(mappingCsv(rows), 'instance_mapping_template.csv', 'text/csv;charset=utf-8')
   }
 
   async function importMapping(file: File) {

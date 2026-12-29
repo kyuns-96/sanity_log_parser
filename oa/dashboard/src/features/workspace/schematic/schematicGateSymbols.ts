@@ -117,10 +117,6 @@ export function isInvertedGate(kind: GateSymbolKind): boolean {
   return kind === 'INV' || kind === 'NAND' || kind === 'NOR' || kind === 'XNOR'
 }
 
-export function gateBubbleRadius(kind: GateSymbolKind): number {
-  return isInvertedGate(kind) || kind === 'AOI' || kind === 'OAI' ? GATE_BUBBLE_RADIUS : 0
-}
-
 /**
  * Compute exact X coordinate on the left body curve/edge of a symbolic gate at vertical coordinate `py`,
  * so input lead-in wires meet concave OR/NOR/XOR/XNOR arcs cleanly with zero floating gaps.

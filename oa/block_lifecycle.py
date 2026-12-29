@@ -156,11 +156,6 @@ def _find_area_block(area_db, aconn, block_id: str):
     return (row["id"], row["project_id"]) if row else (None, None)
 
 
-def _find_area_block_id(area_db, aconn, block_id: str):
-    bid, _ = _find_area_block(area_db, aconn, block_id)
-    return bid
-
-
 def _block_artifact_where(area_bid, block_id: str, project_id: str | None) -> tuple[sql.SQL, tuple[Any, ...]]:
     if area_bid is not None and project_id:
         return (

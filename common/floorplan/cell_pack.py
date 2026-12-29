@@ -19,12 +19,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import math
-import multiprocessing as mp
 import os
 import sys
 from typing import Any, Literal
 from uuid import UUID
-import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -37,7 +35,7 @@ from ._pack_common import (
     is_printable_ascii as _is_printable_text,
     pack_blocks_into_cdc_parts,
 )
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 
 CELL_PACK_MAGIC = b"DAFPCELL"
 
@@ -102,9 +100,6 @@ DriveRasterChannelName = Literal[
     "clk_other",
     "other",
 ]
-# Canonical drive raster channel order (idx 0..7):
-#   0=sub1x(drv=1), 1=d1_d3(drv=2), 2=d4_d7(drv=3), 3=d8_plus(drv=4),
-#   4=clk_d4_d7(drv=3 & clk), 5=clk_d8_plus(drv=4 & clk), 6=clk_other(drv in {1,2} & clk), 7=other(drv=0)
 DRIVE_RASTER_CHANNEL_ORDER: tuple[DriveRasterChannelName, ...] = (
     "sub1x",
     "d1_d3",
@@ -121,12 +116,7 @@ def compute_attr_raster_dims(
     die_bbox_dbu: tuple[int, int, int, int],
     dbu: int,
 ) -> tuple[int, int]:
-    """Compute aspect-ratio-matched square-pixel Vth/Drive raster dimensions targeting <= ~5.0 um/px.
-
-    - <= 2,560 um long side -> 512px (<= 5.0 um/px; keeps small blocks compact)
-    - <= 5,120 um long side -> 1024px (<= 5.0 um/px)
-    -  > 5,120 um long side -> 2048px (e.g. 7500x10000 um -> 1536x2048 = 4.88 um/px)
-    """
+    """Compute aspect-ratio-matched square-pixel Vth/Drive raster dimensions targeting <= ~5.0 um/px."""
     x0, y0, x1, y1 = die_bbox_dbu
     die_w_dbu = max(x1 - x0, 1)
     die_h_dbu = max(y1 - y0, 1)
@@ -149,6 +139,7 @@ def pack_cell_attr(vt_code: int, drv_packed: int = 0) -> int:
     drive_code = 4 if (drv_cls == 3 and (drv_i & 4)) else drv_cls
     clk_bit = CELL_PACK_CLOCK_BIT if (drv_i & 8) else 0
     return clk_bit | ((drive_code & CELL_PACK_DRIVE_MASK) << CELL_PACK_DRIVE_SHIFT) | (int(vt_code) & CELL_PACK_VT_MASK)
+
 
 _CELL_FRAME_SPEC = PackFrameSpec(
     magic=CELL_PACK_MAGIC,
@@ -184,7 +175,6 @@ class CellPackCoverage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     raster: tuple[int, int]
     pixel_um: float = Field(gt=0)
-    # [node_id, part_no, offset, length, bx, by, bw, bh]
     blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
 
 
@@ -193,7 +183,6 @@ class CellPackVtRaster(BaseModel):
     raster: tuple[int, int]
     pixel_um: float = Field(gt=0)
     channels: list[VtRasterChannelName] = Field(default_factory=list, max_length=9)
-    # [channel_idx, part_no, offset, length, bx, by, bw, bh]
     blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
 
 
@@ -202,7 +191,6 @@ class CellPackDriveRaster(BaseModel):
     raster: tuple[int, int]
     pixel_um: float = Field(gt=0)
     channels: list[DriveRasterChannelName] = Field(default_factory=list, max_length=8)
-    # [channel_idx, part_no, offset, length, bx, by, bw, bh]
     blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
 
 
@@ -242,7 +230,6 @@ class CellPackIndex(BaseModel):
     coverage: CellPackCoverage
     vt_raster: CellPackVtRaster | None = None
     drive_raster: CellPackDriveRaster | None = None
-    # [node_id, cx, cy, part_no, offset, length, cell_count]
     chunks: list[tuple[int, int, int, int, int, int, int]] = Field(default_factory=list)
     parts: list[CellPackPartRef] = Field(default_factory=list)
     totals: CellPackTotals
@@ -352,7 +339,6 @@ class BuiltCellPack:
     index: CellPackIndex
     index_bytes: bytes
     index_sha256: str
-    # list of (part_no, frame_bytes, sha256_hex)
     parts: list[tuple[int, bytes, str]]
 
 
@@ -360,7 +346,7 @@ def compute_chunk_quantization(
     die_bbox_dbu: tuple[int, int, int, int],
     chunk_grid: tuple[int, int] = (CHUNK_GRID_SIZE, CHUNK_GRID_SIZE),
 ) -> tuple[tuple[int, int], int]:
-    """Return (chunk_span_dbu, pos_quantum_dbu) for the given die_bbox_dbu and chunk grid."""
+    """Return `(chunk_span_dbu, pos_quantum_dbu)` for the given `die_bbox_dbu` and chunk grid."""
     x0, y0, x1, y1 = die_bbox_dbu
     gx, gy = chunk_grid
     span_x = max(1, math.ceil(max(x1 - x0, 1) / gx))
@@ -412,7 +398,6 @@ def encode_chunk_block(
             ss = array("H", ((v >> 8) & 0xFFFF for v in packed))
             sa = bytearray(v & 0xFF for v in packed)
         else:
-            # C-speed integer sort on packed (y_q << 32 | x_q << 16 | size_idx)
             packed = [(y << 32) | (x << 16) | s for x, y, s in zip(xs, ys, sids)]
             packed.sort()
             sx = array("H", ((v >> 16) & 0xFFFF for v in packed))
@@ -442,12 +427,7 @@ def encode_chunk_block_with_pins(
     attrs: bytearray | bytes | None = None,
     compress_level: int = 6,
 ) -> tuple[bytes, bytes, int]:
-    """Sort cell SoA arrays and companion `(template_id, orient)` arrays with one identical permutation.
-
-    Primary key is `(y_q, x_q, size_idx)` (identical to `encode_chunk_block`), with `(template_id, orient)`
-    as a deterministic tie-breaker so `DAFPCELL` and `DAFPPIN1` chunks stay 100% 1:1 aligned across workers.
-    Returns `(cell_block_bytes, pin_block_bytes, pin_raw_byte_len)`.
-    """
+    """Sort cell SoA arrays and companion `(template_id, orient)` arrays with one identical permutation."""
     from .pin_pack import encode_pin_chunk_block
 
     n = len(xs)
@@ -496,420 +476,6 @@ def encode_chunk_block_with_pins(
     return cell_bytes, pin_bytes, pin_raw_len
 
 
-def _compute_node_coverage_block(
-    node_chunks: list[tuple[int, int, array, array, array]],
-    *,
-    die_bbox_dbu: tuple[int, int, int, int],
-    chunk_span_dbu: tuple[int, int],
-    pos_quantum_dbu: int,
-    size_table_dbu: list[tuple[int, int]],
-    size_area_ratio: list[float],
-    raster: tuple[int, int],
-    cov_buf: array,
-    compress_level: int = 6,
-    has_cell_kinds: bool = False,
-) -> tuple[int, int, int, int, bytes] | None:
-    """Compute cropped L0 coverage u8 raster block `(bx, by, bw, bh, zlib_bytes)` for one node."""
-    rw, rh = raster
-    x0, y0, x1, y1 = die_bbox_dbu
-    die_w = max(x1 - x0, 1)
-    die_h = max(y1 - y0, 1)
-    pix_w = die_w / rw
-    pix_h = die_h / rh
-    inv_pix_w = rw / die_w
-    inv_pix_h = rh / die_h
-    pix_area = pix_w * pix_h
-    span_x, span_y = chunk_span_dbu
-    q = pos_quantum_dbu
-
-    min_px = rw
-    max_px = -1
-    min_py = rh
-    max_py = -1
-
-    sid_mask = CELL_PACK_SIZE_MASK if has_cell_kinds else 0xFFFF
-    touched: list[int] = []
-    touched_app = touched.append
-    for cx, cy, xs, ys, sids in node_chunks:
-        base_x = cx * span_x
-        base_y = cy * span_y
-        for xq, yq, sid_raw in zip(xs, ys, sids):
-            sid = sid_raw & sid_mask
-            w_dbu, h_dbu = size_table_dbu[sid]
-            lx = base_x + xq * q
-            ly = base_y + yq * q
-            if w_dbu <= pix_w and h_dbu <= pix_h:
-                px = int((lx + (w_dbu >> 1)) * inv_pix_w)
-                if px < 0:
-                    px = 0
-                elif px >= rw:
-                    px = rw - 1
-                py = int((ly + (h_dbu >> 1)) * inv_pix_h)
-                if py < 0:
-                    py = 0
-                elif py >= rh:
-                    py = rh - 1
-                pidx = py * rw + px
-                prev = cov_buf[pidx]
-                if prev == 0.0:
-                    touched_app(pidx)
-                cov_buf[pidx] = prev + size_area_ratio[sid]
-                if px < min_px:
-                    min_px = px
-                if px > max_px:
-                    max_px = px
-                if py < min_py:
-                    min_py = py
-                if py > max_py:
-                    max_py = py
-            else:
-                rx = lx + w_dbu
-                ty = ly + h_dbu
-                px0 = max(0, min(rw - 1, int(lx * inv_pix_w)))
-                px1 = max(0, min(rw - 1, int(rx * inv_pix_w)))
-                py0 = max(0, min(rh - 1, int(ly * inv_pix_h)))
-                py1 = max(0, min(rh - 1, int(ty * inv_pix_h)))
-                for py in range(py0, py1 + 1):
-                    py_lo = py * pix_h
-                    oy = min(ty, py_lo + pix_h) - max(ly, py_lo)
-                    if oy <= 0.0:
-                        continue
-                    row_off = py * rw
-                    for px in range(px0, px1 + 1):
-                        px_lo = px * pix_w
-                        ox = min(rx, px_lo + pix_w) - max(lx, px_lo)
-                        if ox > 0.0:
-                            pidx = row_off + px
-                            prev = cov_buf[pidx]
-                            if prev == 0.0:
-                                touched_app(pidx)
-                            cov_buf[pidx] = prev + (ox * oy) / pix_area
-                if px0 < min_px:
-                    min_px = px0
-                if px1 > max_px:
-                    max_px = px1
-                if py0 < min_py:
-                    min_py = py0
-                if py1 > max_py:
-                    max_py = py1
-
-    if max_px < min_px or max_py < min_py:
-        return None
-
-    bw = max_px - min_px + 1
-    bh = max_py - min_py + 1
-    out = bytearray(bw * bh)
-    for pidx in touched:
-        val = cov_buf[pidx]
-        cov_buf[pidx] = 0.0
-        if val > 0.0:
-            py = pidx // rw
-            px = pidx - py * rw
-            iv = int(round(val * 255.0))
-            out[(py - min_py) * bw + (px - min_px)] = 255 if iv > 255 else (1 if iv < 1 else iv)
-
-    return (min_px, min_py, bw, bh, compress_zlib_deterministic(bytes(out), compress_level))
-
-
-def _compute_vt_raster_blocks_py(
-    chunks_by_key: dict[tuple[int, int, int], tuple[array, array, array]],
-    attrs_by_key: dict[tuple[int, int, int], bytearray],
-    *,
-    die_bbox_dbu: tuple[int, int, int, int],
-    chunk_span_dbu: tuple[int, int],
-    pos_quantum_dbu: int,
-    size_table_dbu: list[tuple[int, int]],
-    vt_raster: tuple[int, int],
-    compress_level: int = 6,
-    has_cell_kinds: bool = True,
-) -> list[tuple[VtRasterChannelName, int, int, int, int, bytes]]:
-    """Python fallback computing cropped square-physical-pixel Vth raster blocks (`VT_RASTER_LONG_SIDE=512`)."""
-    vw, vh = vt_raster
-    x0, y0, x1, y1 = die_bbox_dbu
-    die_w = max(x1 - x0, 1)
-    die_h = max(y1 - y0, 1)
-    pix_w = die_w / vw
-    pix_h = die_h / vh
-    inv_pix_w = vw / die_w
-    inv_pix_h = vh / die_h
-    pix_area = max(pix_w * pix_h, 1.0)
-    size_area_ratio = [(w * h) / pix_area for w, h in size_table_dbu]
-    span_x, span_y = chunk_span_dbu
-    q = pos_quantum_dbu
-    sid_mask = CELL_PACK_SIZE_MASK if has_cell_kinds else 0xFFFF
-
-    bufs = [array("f", [0.0]) * (vw * vh) for _ in range(9)]
-    touched_by_vt: list[list[int]] = [[] for _ in range(9)]
-    bounds = [[vw, -1, vh, -1] for _ in range(9)]
-
-    for key, (xs, ys, sids) in chunks_by_key.items():
-        attrs = attrs_by_key.get(key)
-        if attrs is None or len(attrs) != len(xs):
-            continue
-        _, cx, cy = key
-        base_x = cx * span_x
-        base_y = cy * span_y
-        for xq, yq, sid_raw, attr in zip(xs, ys, sids, attrs):
-            vt = attr & CELL_PACK_VT_MASK
-            if vt > 8:
-                continue
-            sid = sid_raw & sid_mask
-            w_dbu, h_dbu = size_table_dbu[sid]
-            lx = base_x + xq * q
-            ly = base_y + yq * q
-            buf = bufs[vt]
-            tlist = touched_by_vt[vt]
-            bnd = bounds[vt]
-            if w_dbu <= pix_w and h_dbu <= pix_h:
-                px = max(0, min(vw - 1, int((lx + (w_dbu >> 1)) * inv_pix_w)))
-                py = max(0, min(vh - 1, int((ly + (h_dbu >> 1)) * inv_pix_h)))
-                pidx = py * vw + px
-                prev = buf[pidx]
-                if prev == 0.0:
-                    tlist.append(pidx)
-                buf[pidx] = prev + size_area_ratio[sid]
-                if px < bnd[0]: bnd[0] = px
-                if px > bnd[1]: bnd[1] = px
-                if py < bnd[2]: bnd[2] = py
-                if py > bnd[3]: bnd[3] = py
-            else:
-                rx = lx + w_dbu
-                ty = ly + h_dbu
-                px0 = max(0, min(vw - 1, int(lx * inv_pix_w)))
-                px1 = max(0, min(vw - 1, int(rx * inv_pix_w)))
-                py0 = max(0, min(vh - 1, int(ly * inv_pix_h)))
-                py1 = max(0, min(vh - 1, int(ty * inv_pix_h)))
-                for py in range(py0, py1 + 1):
-                    py_lo = py * pix_h
-                    oy = min(ty, py_lo + pix_h) - max(ly, py_lo)
-                    if oy <= 0.0:
-                        continue
-                    row_off = py * vw
-                    for px in range(px0, px1 + 1):
-                        px_lo = px * pix_w
-                        ox = min(rx, px_lo + pix_w) - max(lx, px_lo)
-                        if ox > 0.0:
-                            pidx = row_off + px
-                            prev = buf[pidx]
-                            if prev == 0.0:
-                                tlist.append(pidx)
-                            buf[pidx] = prev + (ox * oy) / pix_area
-                if px0 < bnd[0]: bnd[0] = px0
-                if px1 > bnd[1]: bnd[1] = px1
-                if py0 < bnd[2]: bnd[2] = py0
-                if py1 > bnd[3]: bnd[3] = py1
-
-    # Require at least one classified Vth channel (1..8) before emitting vt_raster
-    if not any(bounds[vt][1] >= bounds[vt][0] for vt in range(1, 9)):
-        return []
-
-    out_blocks: list[tuple[VtRasterChannelName, int, int, int, int, bytes]] = []
-    for ch_name, vt_code in VT_RASTER_CHANNEL_ORDER:
-        min_px, max_px, min_py, max_py = bounds[vt_code]
-        if max_px < min_px or max_py < min_py:
-            continue
-        bw = max_px - min_px + 1
-        bh = max_py - min_py + 1
-        raw_out = bytearray(bw * bh)
-        buf = bufs[vt_code]
-        for pidx in touched_by_vt[vt_code]:
-            val = buf[pidx]
-            if val > 0.0:
-                py = pidx // vw
-                px = pidx - py * vw
-                iv = int(round(val * 255.0))
-                raw_out[(py - min_py) * bw + (px - min_px)] = 255 if iv > 255 else (1 if iv < 1 else iv)
-        out_blocks.append((ch_name, min_px, min_py, bw, bh, compress_zlib_deterministic(bytes(raw_out), compress_level)))
-    return out_blocks
-
-
-def _compute_drive_raster_blocks_py(
-    chunks_by_key: dict[tuple[int, int, int], tuple[array, array, array]],
-    attrs_by_key: dict[tuple[int, int, int], bytearray],
-    *,
-    die_bbox_dbu: tuple[int, int, int, int],
-    chunk_span_dbu: tuple[int, int],
-    pos_quantum_dbu: int,
-    size_table_dbu: list[tuple[int, int]],
-    drive_raster: tuple[int, int],
-    compress_level: int = 6,
-    has_cell_kinds: bool = True,
-) -> list[tuple[DriveRasterChannelName, int, int, int, int, bytes]]:
-    """Python fallback computing cropped square-physical-pixel Drive strength raster blocks."""
-    dw_r, dh_r = drive_raster
-    x0, y0, x1, y1 = die_bbox_dbu
-    die_w = max(x1 - x0, 1)
-    die_h = max(y1 - y0, 1)
-    pix_w = die_w / dw_r
-    pix_h = die_h / dh_r
-    inv_pix_w = dw_r / die_w
-    inv_pix_h = dh_r / die_h
-    pix_area = max(pix_w * pix_h, 1.0)
-    size_area_ratio = [(w * h) / pix_area for w, h in size_table_dbu]
-    span_x, span_y = chunk_span_dbu
-    q = pos_quantum_dbu
-    sid_mask = CELL_PACK_SIZE_MASK if has_cell_kinds else 0xFFFF
-
-    bufs = [array("f", [0.0]) * (dw_r * dh_r) for _ in range(8)]
-    touched_by_ch: list[list[int]] = [[] for _ in range(8)]
-    bounds = [[dw_r, -1, dh_r, -1] for _ in range(8)]
-
-    def _accum_chan(ch_idx: int, lx: float, ly: float, w_dbu: int, h_dbu: int, sid: int) -> None:
-        buf = bufs[ch_idx]
-        tlist = touched_by_ch[ch_idx]
-        bnd = bounds[ch_idx]
-        if w_dbu <= pix_w and h_dbu <= pix_h:
-            px = max(0, min(dw_r - 1, int((lx + (w_dbu >> 1)) * inv_pix_w)))
-            py = max(0, min(dh_r - 1, int((ly + (h_dbu >> 1)) * inv_pix_h)))
-            pidx = py * dw_r + px
-            prev = buf[pidx]
-            if prev == 0.0:
-                tlist.append(pidx)
-            buf[pidx] = prev + size_area_ratio[sid]
-            if px < bnd[0]: bnd[0] = px
-            if px > bnd[1]: bnd[1] = px
-            if py < bnd[2]: bnd[2] = py
-            if py > bnd[3]: bnd[3] = py
-        else:
-            rx = lx + w_dbu
-            ty = ly + h_dbu
-            px0 = max(0, min(dw_r - 1, int(lx * inv_pix_w)))
-            px1 = max(0, min(dw_r - 1, int(rx * inv_pix_w)))
-            py0 = max(0, min(dh_r - 1, int(ly * inv_pix_h)))
-            py1 = max(0, min(dh_r - 1, int(ty * inv_pix_h)))
-            for py in range(py0, py1 + 1):
-                py_lo = py * pix_h
-                oy = min(ty, py_lo + pix_h) - max(ly, py_lo)
-                if oy <= 0.0:
-                    continue
-                row_off = py * dw_r
-                for px in range(px0, px1 + 1):
-                    px_lo = px * pix_w
-                    ox = min(rx, px_lo + pix_w) - max(lx, px_lo)
-                    if ox > 0.0:
-                        pidx = row_off + px
-                        prev = buf[pidx]
-                        if prev == 0.0:
-                            tlist.append(pidx)
-                        buf[pidx] = prev + (ox * oy) / pix_area
-            if px0 < bnd[0]: bnd[0] = px0
-            if px1 > bnd[1]: bnd[1] = px1
-            if py0 < bnd[2]: bnd[2] = py0
-            if py1 > bnd[3]: bnd[3] = py1
-
-    for key, (xs, ys, sids) in chunks_by_key.items():
-        attrs = attrs_by_key.get(key)
-        if attrs is None or len(attrs) != len(xs):
-            continue
-        _, cx, cy = key
-        base_x = cx * span_x
-        base_y = cy * span_y
-        for xq, yq, sid_raw, attr in zip(xs, ys, sids, attrs):
-            drv = (attr >> CELL_PACK_DRIVE_SHIFT) & CELL_PACK_DRIVE_MASK
-            is_clk = (attr & CELL_PACK_CLOCK_BIT) != 0
-            sid = sid_raw & sid_mask
-            w_dbu, h_dbu = size_table_dbu[sid]
-            lx = float(base_x + xq * q)
-            ly = float(base_y + yq * q)
-            primary = (drv - 1) if (1 <= drv <= 4) else 7
-            _accum_chan(primary, lx, ly, w_dbu, h_dbu, sid)
-            if is_clk and 1 <= drv <= 4:
-                clk_ch = 4 if drv == 3 else (5 if drv == 4 else 6)
-                _accum_chan(clk_ch, lx, ly, w_dbu, h_dbu, sid)
-
-    # Require at least one classified Drive channel (0..3 -> sub1x..d8_plus) before emitting drive_raster
-    if not any(bounds[c][1] >= bounds[c][0] for c in range(4)):
-        return []
-
-    out_blocks: list[tuple[DriveRasterChannelName, int, int, int, int, bytes]] = []
-    for ch_idx, ch_name in enumerate(DRIVE_RASTER_CHANNEL_ORDER):
-        min_px, max_px, min_py, max_py = bounds[ch_idx]
-        if max_px < min_px or max_py < min_py:
-            continue
-        bw = max_px - min_px + 1
-        bh = max_py - min_py + 1
-        raw_out = bytearray(bw * bh)
-        buf = bufs[ch_idx]
-        for pidx in touched_by_ch[ch_idx]:
-            val = buf[pidx]
-            if val > 0.0:
-                py = pidx // dw_r
-                px = pidx - py * dw_r
-                iv = int(round(val * 255.0))
-                raw_out[(py - min_py) * bw + (px - min_px)] = 255 if iv > 255 else (1 if iv < 1 else iv)
-        out_blocks.append((ch_name, min_px, min_py, bw, bh, compress_zlib_deterministic(bytes(raw_out), compress_level)))
-    return out_blocks
-
-
-_FORK_CELL_PACK_CTX: dict[str, Any] = {}
-
-
-def _encode_cell_pack_task(task: tuple[int, int]) -> Any:
-    kind, idx = task
-    ctx = _FORK_CELL_PACK_CTX
-    if kind == 0:
-        # Coverage block for one node_id
-        nd_id = idx
-        n_chunks = ctx["by_node"][nd_id]
-        rw, rh = ctx["raster"]
-        cov_buf = array("f", [0.0]) * (rw * rh)
-        cov_res = _compute_node_coverage_block(
-            n_chunks,
-            die_bbox_dbu=ctx["die_bbox_dbu"],
-            chunk_span_dbu=ctx["chunk_span_dbu"],
-            pos_quantum_dbu=ctx["pos_quantum_dbu"],
-            size_table_dbu=ctx["size_table_dbu"],
-            size_area_ratio=ctx["size_area_ratio"],
-            raster=ctx["raster"],
-            cov_buf=cov_buf,
-            compress_level=ctx["compress_level"],
-            has_cell_kinds=ctx["effective_has_kinds"],
-        )
-        return (0, nd_id, cov_res)
-
-    # Chunk batch encoding (cell + optional pin blocks)
-    batch = ctx["chunk_batches"][idx]
-    pin_chunks_by_key = ctx["pin_chunks_by_key"]
-    attrs_by_key = ctx["attrs_by_key"]
-    compress_level = ctx["compress_level"]
-    out_items: list[tuple[int, int, int, bytes, int, tuple[bytes, int] | None]] = []
-    out_app = out_items.append
-    for nd_id, cx, cy, xs, ys, sids in batch:
-        n = len(xs)
-        pin_pair = pin_chunks_by_key.get((nd_id, cx, cy)) if pin_chunks_by_key is not None else None
-        attr_arr = attrs_by_key.get((nd_id, cx, cy)) if attrs_by_key is not None else None
-        if n <= MAX_CHUNK_CELLS_PER_BLOCK:
-            if pin_pair is not None:
-                cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
-                    xs, ys, sids, pin_pair[0], pin_pair[1], attrs=attr_arr, compress_level=compress_level
-                )
-                out_app((nd_id, cx, cy, cbytes, n, (pbytes, praw_len)))
-            else:
-                cbytes = encode_chunk_block(xs, ys, sids, attrs=attr_arr, compress_level=compress_level)
-                out_app((nd_id, cx, cy, cbytes, n, None))
-        else:
-            for start in range(0, n, MAX_CHUNK_CELLS_PER_BLOCK):
-                end = min(n, start + MAX_CHUNK_CELLS_PER_BLOCK)
-                a_sub = attr_arr[start:end] if attr_arr is not None else None
-                if pin_pair is not None:
-                    cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
-                        xs[start:end],
-                        ys[start:end],
-                        sids[start:end],
-                        pin_pair[0][start:end],
-                        pin_pair[1][start:end],
-                        attrs=a_sub,
-                        compress_level=compress_level,
-                    )
-                    out_app((nd_id, cx, cy, cbytes, end - start, (pbytes, praw_len)))
-                else:
-                    cbytes = encode_chunk_block(
-                        xs[start:end], ys[start:end], sids[start:end], attrs=a_sub, compress_level=compress_level
-                    )
-                    out_app((nd_id, cx, cy, cbytes, end - start, None))
-    return (1, idx, out_items)
-
-
 def build_cell_pack_artifacts(
     *,
     fp_ver: str,
@@ -931,13 +497,8 @@ def build_cell_pack_artifacts(
     pin_blocks_out: list[tuple[int, int, int, bytes, int, int]] | None = None,
     workers: int | None = None,
 ) -> BuiltCellPack:
-    """Assemble validated `DAFPCELL` v1/v2/v3 index + data part artifacts (each <= 3.5 MiB).
-
-    Blocks inside data parts are strictly ordered by `(vt_raster -> node_id: coverage -> chunk, cy, cx)`
-    so selecting a single instance or zoom-out Vth map downloads the minimum number of data parts.
-    When `has_cell_kinds=True` and `attrs_by_key` is provided (and `len(size_table_dbu) <= 16_383`),
-    emits `format_version=3` with per-cell `u8 attr[n]` (low 4b Vth, high 4b drive) + square-pixel `vt_raster`.
-    """
+    """Assemble validated `DAFPCELL` v1/v2/v3 index + data part artifacts via native Rust (`encode_cell_pack_rs`)."""
+    rs_mod = require_rust_accel()
     explicit_pid = (pack_id or "").strip() or None
     effective_has_kinds = bool(has_cell_kinds and len(size_table_dbu) <= MAX_SIZE_TABLE_V2)
     effective_has_attrs = bool(effective_has_kinds and attrs_by_key is not None)
@@ -963,7 +524,6 @@ def build_cell_pack_artifacts(
     vt_pixel_um = round(max(die_w_dbu / vw, die_h_dbu / vh) / dbu, 4)
     size_area_ratio = [(w * h) / pix_area_dbu2 for w, h in size_table_dbu]
 
-    # Group chunks by node_id ordered by (cy, cx)
     by_node: dict[int, list[tuple[int, int, array, array, array]]] = {}
     for (nid, cx, cy), (xs, ys, sids) in chunks_by_key.items():
         if len(xs) > 0:
@@ -972,9 +532,7 @@ def build_cell_pack_artifacts(
         lst.sort(key=lambda item: (item[1], item[0]))
 
     node_path_by_id = {nd.id: nd.path for nd in nodes}
-    # Collect `(group_key, block_key, comp_bytes)` + metadata, then pack into ECO-stable CDC CAS parts
     pending_blocks: list[tuple[str, str, bytes]] = []
-    # kind_tag: 0 = chunk, 1 = coverage, 2 = vt_raster, 3 = drive_raster
     pending_meta: list[tuple[int, int, int, int, int, tuple[int, int, int, int]]] = []
     vt_channels: list[VtRasterChannelName] = []
     drive_channels: list[DriveRasterChannelName] = []
@@ -1045,8 +603,7 @@ def build_cell_pack_artifacts(
             active_node_ids.append(nd.id)
 
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and active_node_ids:
+    if active_node_ids:
         need_swap = sys.byteorder != "little"
 
         def _u16_le_bytes(arr: array) -> bytes:
@@ -1074,48 +631,21 @@ def build_cell_pack_artifacts(
                 rs_attrs.append(nd_attrs_in)
 
         if effective_has_attrs:
-            try:
-                rs_outs, rs_vt_blks, rs_drv_blks = rs_mod.encode_cell_pack_rs(
-                    rs_inputs,
-                    die_bbox_dbu,
-                    chunk_span_dbu,
-                    pos_quantum_dbu,
-                    size_table_dbu,
-                    size_area_ratio,
-                    raster,
-                    compress_level,
-                    effective_has_kinds,
-                    eff_workers,
-                    rs_attrs,
-                    vt_raster_dims,
-                    vt_raster_dims,
-                )
-            except TypeError:
-                rs_outs, rs_vt_blks = rs_mod.encode_cell_pack_rs(
-                    rs_inputs,
-                    die_bbox_dbu,
-                    chunk_span_dbu,
-                    pos_quantum_dbu,
-                    size_table_dbu,
-                    size_area_ratio,
-                    raster,
-                    compress_level,
-                    effective_has_kinds,
-                    eff_workers,
-                    rs_attrs,
-                    vt_raster_dims,
-                )
-                rs_drv_blks = _compute_drive_raster_blocks_py(
-                    chunks_by_key,
-                    attrs_by_key,  # type: ignore[arg-type]
-                    die_bbox_dbu=die_bbox_dbu,
-                    chunk_span_dbu=chunk_span_dbu,
-                    pos_quantum_dbu=pos_quantum_dbu,
-                    size_table_dbu=size_table_dbu,
-                    drive_raster=vt_raster_dims,
-                    compress_level=compress_level,
-                    has_cell_kinds=effective_has_kinds,
-                )
+            rs_outs, rs_vt_blks, rs_drv_blks = rs_mod.encode_cell_pack_rs(
+                rs_inputs,
+                die_bbox_dbu,
+                chunk_span_dbu,
+                pos_quantum_dbu,
+                size_table_dbu,
+                size_area_ratio,
+                raster,
+                compress_level,
+                effective_has_kinds,
+                eff_workers,
+                rs_attrs,
+                vt_raster_dims,
+                vt_raster_dims,
+            )
             for ch_name, bx, by, bw, bh, cbytes in rs_vt_blks:
                 _stage_vt(ch_name, bx, by, bw, bh, cbytes)
             for ch_name, bx, by, bw, bh, cbytes in rs_drv_blks:
@@ -1141,143 +671,6 @@ def build_cell_pack_artifacts(
                 if pin_res is not None and pin_blocks_out is not None:
                     pin_blocks_out.append((nd_id, cx, cy, pin_res[0], pin_res[1], cnt))
                 _stage_chunk(nd_id, cx, cy, cnt, cbytes)
-    else:
-        if effective_has_attrs and attrs_by_key is not None and active_node_ids:
-            for ch_name, bx, by, bw, bh, cbytes in _compute_vt_raster_blocks_py(
-                chunks_by_key,
-                attrs_by_key,
-                die_bbox_dbu=die_bbox_dbu,
-                chunk_span_dbu=chunk_span_dbu,
-                pos_quantum_dbu=pos_quantum_dbu,
-                size_table_dbu=size_table_dbu,
-                vt_raster=vt_raster_dims,
-                compress_level=compress_level,
-                has_cell_kinds=effective_has_kinds,
-            ):
-                _stage_vt(ch_name, bx, by, bw, bh, cbytes)
-            for ch_name, bx, by, bw, bh, cbytes in _compute_drive_raster_blocks_py(
-                chunks_by_key,
-                attrs_by_key,
-                die_bbox_dbu=die_bbox_dbu,
-                chunk_span_dbu=chunk_span_dbu,
-                pos_quantum_dbu=pos_quantum_dbu,
-                size_table_dbu=size_table_dbu,
-                drive_raster=vt_raster_dims,
-                compress_level=compress_level,
-                has_cell_kinds=effective_has_kinds,
-            ):
-                _stage_drive(ch_name, bx, by, bw, bh, cbytes)
-
-        can_fork = (
-            eff_workers >= 2
-            and total_cells >= 20_000
-            and sys.platform.startswith("linux")
-            and "fork" in mp.get_all_start_methods()
-        )
-        if can_fork and active_node_ids:
-            flat_chunks: list[tuple[int, int, int, array, array, array]] = []
-            for nd_id in active_node_ids:
-                for cx, cy, xs, ys, sids in by_node[nd_id]:
-                    flat_chunks.append((nd_id, cx, cy, xs, ys, sids))
-            n_batches = min(max(eff_workers * 4, 8), max(1, len(flat_chunks)))
-            bstep = max(1, (len(flat_chunks) + n_batches - 1) // n_batches)
-            chunk_batches = [flat_chunks[i : i + bstep] for i in range(0, len(flat_chunks), bstep)]
-
-            tasks: list[tuple[int, int]] = [(0, nd_id) for nd_id in active_node_ids]
-            tasks.extend((1, bi) for bi in range(len(chunk_batches)))
-
-            _FORK_CELL_PACK_CTX.clear()
-            _FORK_CELL_PACK_CTX.update(
-                by_node=by_node,
-                chunk_batches=chunk_batches,
-                pin_chunks_by_key=pin_chunks_by_key if pin_blocks_out is not None else None,
-                attrs_by_key=attrs_by_key if effective_has_attrs else None,
-                die_bbox_dbu=die_bbox_dbu,
-                chunk_span_dbu=chunk_span_dbu,
-                pos_quantum_dbu=pos_quantum_dbu,
-                size_table_dbu=size_table_dbu,
-                size_area_ratio=size_area_ratio,
-                raster=raster,
-                compress_level=compress_level,
-                effective_has_kinds=effective_has_kinds,
-            )
-            try:
-                with mp.get_context("fork").Pool(processes=min(eff_workers, len(tasks))) as pool:
-                    task_results = pool.map(_encode_cell_pack_task, tasks)
-            finally:
-                _FORK_CELL_PACK_CTX.clear()
-
-            cov_by_node: dict[int, tuple[int, int, int, int, bytes] | None] = {}
-            encoded_by_node: dict[int, list[tuple[int, int, bytes, int, tuple[bytes, int] | None]]] = {}
-            for res in task_results:
-                if res[0] == 0:
-                    cov_by_node[res[1]] = res[2]
-                else:
-                    for nd_id, cx, cy, cbytes, cnt, pin_res in res[2]:
-                        encoded_by_node.setdefault(nd_id, []).append((cx, cy, cbytes, cnt, pin_res))
-
-            for nd_id in active_node_ids:
-                cov_res = cov_by_node.get(nd_id)
-                if cov_res is not None:
-                    bx, by, bw, bh, cbytes = cov_res
-                    _stage_cov(nd_id, bx, by, bw, bh, cbytes)
-                for cx, cy, cbytes, cnt, pin_res in encoded_by_node.get(nd_id, ()):
-                    if pin_res is not None and pin_blocks_out is not None:
-                        pin_blocks_out.append((nd_id, cx, cy, pin_res[0], pin_res[1], cnt))
-                    _stage_chunk(nd_id, cx, cy, cnt, cbytes)
-        else:
-            cov_buf = array("f", [0.0]) * (rw * rh)
-            for nd_id in active_node_ids:
-                n_chunks = by_node[nd_id]
-                cov_res = _compute_node_coverage_block(
-                    n_chunks,
-                    die_bbox_dbu=die_bbox_dbu,
-                    chunk_span_dbu=chunk_span_dbu,
-                    pos_quantum_dbu=pos_quantum_dbu,
-                    size_table_dbu=size_table_dbu,
-                    size_area_ratio=size_area_ratio,
-                    raster=raster,
-                    cov_buf=cov_buf,
-                    compress_level=compress_level,
-                    has_cell_kinds=effective_has_kinds,
-                )
-                if cov_res is not None:
-                    bx, by, bw, bh, cbytes = cov_res
-                    _stage_cov(nd_id, bx, by, bw, bh, cbytes)
-
-                for cx, cy, xs, ys, sids in n_chunks:
-                    n = len(xs)
-                    pin_pair = pin_chunks_by_key.get((nd_id, cx, cy)) if (pin_chunks_by_key is not None and pin_blocks_out is not None) else None
-                    attr_arr = attrs_by_key.get((nd_id, cx, cy)) if (effective_has_attrs and attrs_by_key is not None) else None
-                    if n <= MAX_CHUNK_CELLS_PER_BLOCK:
-                        if pin_pair is not None:
-                            cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
-                                xs, ys, sids, pin_pair[0], pin_pair[1], attrs=attr_arr, compress_level=compress_level
-                            )
-                            pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, n))  # type: ignore[union-attr]
-                        else:
-                            cbytes = encode_chunk_block(xs, ys, sids, attrs=attr_arr, compress_level=compress_level)
-                        _stage_chunk(nd_id, cx, cy, n, cbytes)
-                    else:
-                        for start in range(0, n, MAX_CHUNK_CELLS_PER_BLOCK):
-                            end = min(n, start + MAX_CHUNK_CELLS_PER_BLOCK)
-                            a_sub = attr_arr[start:end] if attr_arr is not None else None
-                            if pin_pair is not None:
-                                cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
-                                    xs[start:end],
-                                    ys[start:end],
-                                    sids[start:end],
-                                    pin_pair[0][start:end],
-                                    pin_pair[1][start:end],
-                                    attrs=a_sub,
-                                    compress_level=compress_level,
-                                )
-                                pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, end - start))  # type: ignore[union-attr]
-                            else:
-                                cbytes = encode_chunk_block(
-                                    xs[start:end], ys[start:end], sids[start:end], attrs=a_sub, compress_level=compress_level
-                                )
-                            _stage_chunk(nd_id, cx, cy, end - start, cbytes)
 
     locs, part_bodies = pack_blocks_into_cdc_parts(
         pending_blocks,
@@ -1375,7 +768,7 @@ def assemble_cell_pack_from_rust(
     pack_id: str | None = None,
     compress_level: int = 6,
 ) -> BuiltCellPack:
-    """Wrap pre-encoded Rust CDC `DAFPCELL` v2 parts & metadata into a validated `BuiltCellPack`."""
+    """Wrap pre-encoded Rust CDC `DAFPCELL` v2/v3 parts & metadata into a validated `BuiltCellPack`."""
     explicit_pid = (pack_id or "").strip() or None
     chunk_span_dbu, pos_quantum_dbu = compute_chunk_quantization(die_bbox_dbu)
     nodes = [

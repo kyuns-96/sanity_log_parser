@@ -1,3 +1,5 @@
+import { downloadBlob } from '@/lib/download'
+import { clamp } from '@/lib/math'
 import {
   macroWorldPolygon,
   type CapturedCanvasSnapshot,
@@ -169,10 +171,10 @@ export async function captureFloorplanCanvasSnapshot(
     let resolvedCrop: CaptureStageRect | null = null
     if (opts?.cropStageRect) {
       const r = opts.cropStageRect
-      const rx0 = Math.max(0, Math.min(srcW, Math.min(r.x, r.x + r.w)))
-      const ry0 = Math.max(0, Math.min(srcH, Math.min(r.y, r.y + r.h)))
-      const rx1 = Math.max(0, Math.min(srcW, Math.max(r.x, r.x + r.w)))
-      const ry1 = Math.max(0, Math.min(srcH, Math.max(r.y, r.y + r.h)))
+      const rx0 = clamp(Math.min(r.x, r.x + r.w), 0, srcW)
+      const ry0 = clamp(Math.min(r.y, r.y + r.h), 0, srcH)
+      const rx1 = clamp(Math.max(r.x, r.x + r.w), 0, srcW)
+      const ry1 = clamp(Math.max(r.y, r.y + r.h), 0, srcH)
       if (rx1 - rx0 < 2 || ry1 - ry0 < 2) return null
       resolvedCrop = { x: rx0, y: ry0, w: rx1 - rx0, h: ry1 - ry0 }
     } else if (opts?.cropBboxUm) {
@@ -185,10 +187,10 @@ export async function captureFloorplanCanvasSnapshot(
       const rawSx1 = ((maxX - vbX) / vbW) * srcW
       const rawSy0 = ((-maxY - vbY) / vbH) * srcH
       const rawSy1 = ((-minY - vbY) / vbH) * srcH
-      const rx0 = Math.max(0, Math.min(srcW, Math.min(rawSx0, rawSx1)))
-      const ry0 = Math.max(0, Math.min(srcH, Math.min(rawSy0, rawSy1)))
-      const rx1 = Math.max(0, Math.min(srcW, Math.max(rawSx0, rawSx1)))
-      const ry1 = Math.max(0, Math.min(srcH, Math.max(rawSy0, rawSy1)))
+      const rx0 = clamp(Math.min(rawSx0, rawSx1), 0, srcW)
+      const ry0 = clamp(Math.min(rawSy0, rawSy1), 0, srcH)
+      const rx1 = clamp(Math.max(rawSx0, rawSx1), 0, srcW)
+      const ry1 = clamp(Math.max(rawSy0, rawSy1), 0, srcH)
       if (rx1 - rx0 < 2 || ry1 - ry0 < 2) return null
       resolvedCrop = { x: rx0, y: ry0, w: rx1 - rx0, h: ry1 - ry0 }
     }
@@ -1227,12 +1229,5 @@ export async function copyCanvasCaptureToClipboard(
 
 export function downloadCapturedSnapshot(snapshot: CapturedCanvasSnapshot): void {
   const blob = dataUrlToPngBlob(snapshot.data_url)
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = snapshot.filename || `floorplan_capture_${Date.now().toString(36)}.png`
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+  downloadBlob(blob, snapshot.filename || `floorplan_capture_${Date.now().toString(36)}.png`)
 }

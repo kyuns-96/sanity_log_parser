@@ -23,6 +23,8 @@ import {
   Upload,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { downloadText } from '@/lib/download'
+import { clamp, round1, round2 } from '@/lib/math'
 import type { Orient, PinMarker } from './floorplanApi'
 import {
   TOP_BUS_PROTOCOLS,
@@ -105,16 +107,6 @@ interface TopFloorplanInspectorProps {
 
 const ORIENTS: Orient[] = ['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW']
 const SIDES: ('L' | 'R' | 'B' | 'T')[] = ['L', 'R', 'B', 'T']
-
-function downloadText(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
 
 function fmtArea(um2: number): string {
   if (!Number.isFinite(um2) || um2 <= 0) return '0 µm²'
@@ -372,8 +364,8 @@ export function TopFloorplanInspector({
     if (!sb.orig_db_width || !sb.orig_db_height) return
     const origPoly: [number, number][] | null = bundle.die_polygon && bundle.die_polygon.length >= 3
       ? bundle.die_polygon.map(([px, py]) => [
-          Math.round((px - bundle.die_bbox[0]) * 100) / 100,
-          Math.round((py - bundle.die_bbox[1]) * 100) / 100,
+          round2(px - bundle.die_bbox[0]),
+          round2(py - bundle.die_bbox[1]),
         ])
       : null
     updateSubblock(sb.inst_name, cur => {
@@ -400,7 +392,7 @@ export function TopFloorplanInspector({
   const handleScaleNudge = (sb: TopSubblockEntry, areaFactor: number) => {
     if (sb.kind !== 'subblock') return
     const dimScale = Math.sqrt(areaFactor)
-    handleResizeNumeric(sb, Math.round(sb.width * dimScale * 10) / 10, Math.round(sb.height * dimScale * 10) / 10)
+    handleResizeNumeric(sb, round1(sb.width * dimScale), round1(sb.height * dimScale))
   }
 
   const handleAutoFitUtil = (sb: TopSubblockEntry, axis: 'both' | 'width' | 'height') => {
@@ -473,9 +465,9 @@ export function TopFloorplanInspector({
     if (!selectedSb || !newPinName.trim()) return
     const side = newPinSide
     const existingOnSide = (selectedSb.custom_pins || []).filter(p => p.side === side).length
-    const frac = Math.min(0.88, Math.max(0.12, 0.2 + ((existingOnSide * 0.16) % 0.68)))
-    const px = side === 'L' ? 0 : side === 'R' ? selectedSb.width : Math.round(selectedSb.width * frac * 10) / 10
-    const py = side === 'B' ? 0 : side === 'T' ? selectedSb.height : Math.round(selectedSb.height * frac * 10) / 10
+    const frac = clamp(0.2 + ((existingOnSide * 0.16) % 0.68), 0.12, 0.88)
+    const px = side === 'L' ? 0 : side === 'R' ? selectedSb.width : round1(selectedSb.width * frac)
+    const py = side === 'B' ? 0 : side === 'T' ? selectedSb.height : round1(selectedSb.height * frac)
     const pin: PinMarker = {
       name: newPinName.trim(),
       direction: newPinDir,
@@ -864,7 +856,7 @@ export function TopFloorplanInspector({
                 const u = computeSubblockUtil(sb, plan.target_util_pct)
                 const isSel = sb.inst_name === selectedInst
                 const uCol = utilSeverityColor(u.severity)
-                const barPct = u.stdUtilPct !== null ? Math.min(100, Math.max(0, u.stdUtilPct)) : 0
+                const barPct = u.stdUtilPct !== null ? clamp(u.stdUtilPct, 0, 100) : 0
                 const sbMacroOverflow = macroLayoutsByInst[sb.inst_name]?.overflowCount || 0
                 const hasWarn = collisions.oobSet.has(sb.inst_name) || collisions.overlapSet.has(sb.inst_name) || sbMacroOverflow > 0
                 return (
@@ -1232,7 +1224,7 @@ export function TopFloorplanInspector({
                       <span>X (µm)</span>
                       <TopNumericInput
                         step={10}
-                        value={Math.round(selectedSb.llx * 10) / 10}
+                        value={round1(selectedSb.llx)}
                         disabled={selectedSb.locked}
                         resetKey={selectedSb.inst_name}
                         onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, llx: v }))}
@@ -1242,7 +1234,7 @@ export function TopFloorplanInspector({
                       <span>Y (µm)</span>
                       <TopNumericInput
                         step={10}
-                        value={Math.round(selectedSb.lly * 10) / 10}
+                        value={round1(selectedSb.lly)}
                         disabled={selectedSb.locked}
                         resetKey={selectedSb.inst_name}
                         onCommit={v => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, lly: v }))}
@@ -1253,7 +1245,7 @@ export function TopFloorplanInspector({
                       <TopNumericInput
                         min={20}
                         step={10}
-                        value={Math.round(selectedSb.width * 10) / 10}
+                        value={round1(selectedSb.width)}
                         disabled={selectedSb.locked || selectedSb.kind !== 'subblock'}
                         resetKey={selectedSb.inst_name}
                         onCommit={v => handleResizeNumeric(selectedSb, v, selectedSb.height)}
@@ -1264,7 +1256,7 @@ export function TopFloorplanInspector({
                       <TopNumericInput
                         min={20}
                         step={10}
-                        value={Math.round(selectedSb.height * 10) / 10}
+                        value={round1(selectedSb.height)}
                         disabled={selectedSb.locked || selectedSb.kind !== 'subblock'}
                         resetKey={selectedSb.inst_name}
                         onCommit={v => handleResizeNumeric(selectedSb, selectedSb.width, v)}
@@ -1822,21 +1814,21 @@ export function TopFloorplanInspector({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => downloadText(`${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_top_summary.csv`, exportTopPlanCsv(plan), 'text/csv;charset=utf-8')}
+                  onClick={() => downloadText(exportTopPlanCsv(plan), `${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_top_summary.csv`, 'text/csv;charset=utf-8')}
                 >
                   <Download size={13} /><span>Util · 크기 요약 CSV</span>
                 </Button>
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => downloadText(`${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_innovus.tcl`, exportTopPlanTcl(plan, 'innovus'))}
+                  onClick={() => downloadText(exportTopPlanTcl(plan, 'innovus'), `${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_innovus.tcl`)}
                 >
                   <Download size={13} /><span>Innovus Tcl</span>
                 </Button>
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => downloadText(`${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_icc2.tcl`, exportTopPlanTcl(plan, 'icc2'))}
+                  onClick={() => downloadText(exportTopPlanTcl(plan, 'icc2'), `${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_icc2.tcl`)}
                 >
                   <Download size={13} /><span>ICC2 / FC Tcl</span>
                 </Button>

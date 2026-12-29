@@ -1,4 +1,6 @@
+import { downloadBlob } from '@/lib/download'
 import type { ResponseFormat } from '@/lib/fetchJson'
+import { round1 } from '@/lib/math'
 import type { Orient, PinMarker } from './floorplanApi'
 import { routeTopBusesInFreeSpace } from './topBusRouter'
 import type { TopDrawingUpload } from './topDrawing'
@@ -256,12 +258,7 @@ export async function exportTopPlanToVisio(params: {
     .replace(/[^A-Za-z0-9가-힣._-]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'top_floorplan'
   const filename = `${safeBase}.vsdx`
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1500)
+  downloadBlob(blob, filename)
   return filename
 }
 
@@ -462,8 +459,8 @@ function attachCatalogDefaults(entry: TopSubblockEntry, catalog: TopCatalogData 
     bound_fp_version_id: hasRealDb ? latestFp!.id : null,
     bound_fp_ver: hasRealDb ? latestFp!.fp_ver : null,
     bound_area_upload_id: latestArea?.id ?? null,
-    orig_db_width: hasRealDb && latestFp?.stats?.die_width_um ? Math.round(latestFp.stats.die_width_um * 10) / 10 : entry.orig_db_width,
-    orig_db_height: hasRealDb && latestFp?.stats?.die_height_um ? Math.round(latestFp.stats.die_height_um * 10) / 10 : entry.orig_db_height,
+    orig_db_width: hasRealDb && latestFp?.stats?.die_width_um ? round1(latestFp.stats.die_width_um) : entry.orig_db_width,
+    orig_db_height: hasRealDb && latestFp?.stats?.die_height_um ? round1(latestFp.stats.die_height_um) : entry.orig_db_height,
     est_std_area_um2: estStd,
     est_macro_area_um2: estMac,
     area_source: latestFp?.stats?.std_cell_area_um2 ? 'fp_db' : latestArea?.logic_area ? 'area_db' : entry.area_source,

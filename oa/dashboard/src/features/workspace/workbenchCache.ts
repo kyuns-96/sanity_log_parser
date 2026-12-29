@@ -16,7 +16,6 @@ import type {
 const CACHE_MAX = 512
 const LOCAL_PACK_MAX = 2
 const ENTRY_PREFETCH_TTL_MS = 15_000
-export const LOCAL_PACK_RECORD_LIMIT = 50_000
 
 function setLru<K, V>(map: Map<K, V>, key: K, value: V, max = CACHE_MAX) {
   if (map.has(key)) map.delete(key)
@@ -76,7 +75,7 @@ export function getCachedGroupAnatomy(
   return touchLru(anatomyCache, groupAnatomyCacheKey(base, groupId, revision, eventId, snippets))
 }
 
-export function setCachedGroupAnatomy(
+function setCachedGroupAnatomy(
   base: string,
   groupId: string,
   revision: number,
@@ -119,7 +118,7 @@ export function loadGroupAnatomy(
 const recordsCache = new Map<string, GroupRecords>()
 const recordsInflight = new Map<string, Promise<GroupRecords>>()
 
-export function groupRecordsCacheKey(base: string, groupId: string, revision: number, eventId?: string | null) {
+function groupRecordsCacheKey(base: string, groupId: string, revision: number, eventId?: string | null) {
   return `${base}|${groupId}|${revision}|${eventId || ''}`
 }
 
@@ -128,7 +127,7 @@ export function getCachedGroupRecords(base: string, groupId: string | undefined,
   return touchLru(recordsCache, groupRecordsCacheKey(base, groupId, revision, eventId))
 }
 
-export function setCachedGroupRecords(base: string, groupId: string, revision: number, value: GroupRecords, eventId?: string | null) {
+function setCachedGroupRecords(base: string, groupId: string, revision: number, value: GroupRecords, eventId?: string | null) {
   setLru(recordsCache, groupRecordsCacheKey(base, groupId, revision, eventId), value)
 }
 
@@ -163,18 +162,13 @@ export function loadGroupRecords(
   return withSignal(pending, signal)
 }
 
-export function prefetchGroupRecords(base: string, groupId: string, revision: number, eventId?: string | null) {
-  if (!groupId || revision < 1) return
-  loadGroupRecords(base, groupId, revision, eventId).catch(() => {})
-}
-
 // ---------------------------------------------------------------------------
 // 3. Group rationale — immutable per (report, rev, group, historyOffset)
 // ---------------------------------------------------------------------------
 const rationaleCache = new Map<string, RationaleDetail>()
 const rationaleInflight = new Map<string, Promise<RationaleDetail>>()
 
-export function groupRationaleCacheKey(base: string, groupId: string, revision: number, eventId?: string | null, offset = 0) {
+function groupRationaleCacheKey(base: string, groupId: string, revision: number, eventId?: string | null, offset = 0) {
   return `${base}|${groupId}|${revision}|${eventId || ''}|${offset}`
 }
 
@@ -182,7 +176,7 @@ export function getCachedGroupRationale(base: string, groupId: string, revision:
   return touchLru(rationaleCache, groupRationaleCacheKey(base, groupId, revision, eventId, offset))
 }
 
-export function setCachedGroupRationale(base: string, groupId: string, revision: number, value: RationaleDetail, eventId?: string | null, offset = 0) {
+function setCachedGroupRationale(base: string, groupId: string, revision: number, value: RationaleDetail, eventId?: string | null, offset = 0) {
   setLru(rationaleCache, groupRationaleCacheKey(base, groupId, revision, eventId, offset), value)
 }
 
@@ -217,18 +211,13 @@ export function loadGroupRationale(
   return withSignal(pending, signal)
 }
 
-export function prefetchGroupRationale(base: string, groupId: string, revision: number, eventId?: string | null) {
-  if (!groupId || revision < 1) return
-  loadGroupRationale(base, groupId, revision, eventId, 0).catch(() => {})
-}
-
 // ---------------------------------------------------------------------------
 // 4. Group review — cached while idle, bypassed/invalidated on writes & active AI jobs
 // ---------------------------------------------------------------------------
 const reviewCache = new Map<string, ReportReview>()
 const reviewInflight = new Map<string, Promise<ReportReview>>()
 
-export function groupReviewCacheKey(base: string, clusterRevision: number, compact: boolean) {
+function groupReviewCacheKey(base: string, clusterRevision: number, compact: boolean) {
   return `${base}|${clusterRevision}|${compact ? 'c' : 'f'}`
 }
 
@@ -305,12 +294,6 @@ export function loadGroupReview(
     if (!bypassCache) reviewInflight.set(inflightKey, pending)
   }
   return withSignal(pending, signal)
-}
-
-export function prefetchGroupReview(reportBase: string, groupId: string, clusterRevision: number, production: boolean) {
-  if (!groupId || clusterRevision < 1) return
-  const groupBase = `${reportBase}/groups/${groupId}`
-  loadGroupReview(groupBase, clusterRevision, true, !production).catch(() => {})
 }
 
 // ---------------------------------------------------------------------------
@@ -437,7 +420,7 @@ export type LocalPackLoadResult = {
 const localPackCache = new Map<string, LocalPackLoadResult>()
 const localPackInflight = new Map<string, Promise<LocalPackLoadResult>>()
 
-export function localPackCacheKey(base: string, revision: number, eventId?: string | null, baselineReportId?: string | null) {
+function localPackCacheKey(base: string, revision: number, eventId?: string | null, baselineReportId?: string | null) {
   return `${base}|${revision}|${eventId || ''}|${baselineReportId || ''}`
 }
 
@@ -448,15 +431,6 @@ export function getCachedLocalPackResult(
   baselineReportId?: string | null,
 ): LocalPackLoadResult | null {
   return touchLru(localPackCache, localPackCacheKey(base, revision, eventId, baselineReportId))
-}
-
-export function getCachedLocalPack(
-  base: string,
-  revision: number,
-  eventId?: string | null,
-  baselineReportId?: string | null,
-): IndexedLocalPack | null {
-  return getCachedLocalPackResult(base, revision, eventId, baselineReportId)?.pack ?? null
 }
 
 export function invalidateLocalPackCache(basePrefix?: string) {
@@ -473,7 +447,7 @@ export function invalidateLocalPackCache(basePrefix?: string) {
   }
 }
 
-export function seedLocalPackGroups(
+function seedLocalPackGroups(
   base: string,
   revision: number,
   pack: LocalReportPack,

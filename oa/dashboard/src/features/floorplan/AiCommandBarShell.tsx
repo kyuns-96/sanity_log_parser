@@ -32,6 +32,7 @@ import {
   Zap,
 } from 'lucide-react'
 import type { ResponseFormat } from '@/lib/fetchJson'
+import { extractErrorMessage } from '@/lib/apiErrors'
 import { FloatingLegendPanel } from './FloatingLegendPanel'
 import { AiLiveThinkingCard } from './AiLiveThinkingCard'
 import { AiComputationCards } from './AiComputationCards'
@@ -298,6 +299,187 @@ export function buildAiShellLogEntry<
     warnings: [...(meta.extraWarnings || []), ...(envelope.warnings || [])],
     ...(undoSnapshotId !== undefined ? { undoSnapshotId } : {}),
     ...(capturedSnapshotDataUrl !== undefined ? { capturedSnapshotDataUrl } : {}),
+  }
+}
+
+export interface AiCommandPersistenceActionOutcome<TAction, TTraceItem, TUndoSnap = never> {
+  applied: TTraceItem[]
+  skipped: TTraceItem[]
+  pendingConfirmations: TAction[]
+  undoSnapshot?: TUndoSnap | null
+  capturedSnapshotDataUrl?: string
+}
+
+export interface UseAiCommandPersistenceOptions<
+  THost,
+  TAction,
+  TEnvelope extends EnvelopeWithStandardFields<TAction> & { queries?: TQuery[]; actions?: TAction[] },
+  TQuery,
+  TQueryRaw,
+  TTraceItem = unknown,
+  TUndoSnap = never,
+> {
+  storageKey: string
+  idPrefix?: string
+  hostRef: RefObject<THost | null>
+  initialCollapsed?: boolean
+  enableShortcut?: boolean
+  maxUndoStack?: number
+  onRestoreUndoSnapshot?: (host: THost, snapshot: TUndoSnap) => void
+  buildDigest: (host: THost) => Record<string, unknown>
+  guardCapabilities: (host: THost, envelope: TEnvelope) => TEnvelope
+  runQuery: (host: THost, query: TQuery, signal?: AbortSignal) => Promise<TQueryRaw> | TQueryRaw
+  serializeQuery: (result: TQueryRaw) => { summary: string; payload: Record<string, unknown> }
+  toQueryCard: (result: TQueryRaw) => AiShellQueryCard
+  runActions: (
+    host: THost,
+    actions: TAction[],
+    rawInput: string,
+  ) => Promise<AiCommandPersistenceActionOutcome<TAction, TTraceItem, TUndoSnap>>
+  toAppliedTrace: (item: TTraceItem) => AiShellTraceItem
+  toSkippedTrace: (item: TTraceItem) => AiShellTraceItem
+  confirmTier2Action: (host: THost, action: TAction) => Promise<{ ok: boolean; detail: string }>
+}
+
+export function useAiCommandPersistence<
+  THost,
+  TAction,
+  TEnvelope extends EnvelopeWithStandardFields<TAction> & { queries?: TQuery[]; actions?: TAction[] },
+  TQuery,
+  TQueryRaw,
+  TTraceItem = unknown,
+  TUndoSnap = never,
+>(
+  options: UseAiCommandPersistenceOptions<THost, TAction, TEnvelope, TQuery, TQueryRaw, TTraceItem, TUndoSnap>,
+) {
+  const { storageKey, hostRef, initialCollapsed = true, enableShortcut = false, maxUndoStack = 20 } = options
+  const cfgRef = useRef(options)
+  cfgRef.current = options
+
+  const [collapsed, setCollapsed] = useState(initialCollapsed)
+  const [focusSignal, setFocusSignal] = useState(0)
+  const [undoStack, setUndoStack] = useState<{ id: string; snapshot: TUndoSnap }[]>([])
+
+  useEffect(() => {
+    if (!enableShortcut) return
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCollapsed(false)
+        setFocusSignal(s => s + 1)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [enableShortcut])
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed(v => !v)
+  }, [])
+
+  const undoLatest = useCallback(() => {
+    const host = hostRef.current
+    if (!host) return
+    setUndoStack(prev => {
+      if (!prev.length) return prev
+      const last = prev[prev.length - 1]
+      cfgRef.current.onRestoreUndoSnapshot?.(host, last.snapshot)
+      return prev.slice(0, -1)
+    })
+  }, [hostRef])
+
+  const hasHost = useCallback(() => Boolean(hostRef.current), [hostRef])
+
+  const buildContextDigest = useCallback(
+    () => (hostRef.current ? cfgRef.current.buildDigest(hostRef.current) : {}),
+    [hostRef],
+  )
+
+  const executeQueries = useCallback(async (queries: TQuery[], signal?: AbortSignal) => {
+    const host = hostRef.current!
+    const raw: TQueryRaw[] = []
+    const serialized: Record<string, unknown>[] = []
+    const summaries: string[] = []
+    for (const q of queries) {
+      const qRes = await cfgRef.current.runQuery(host, q, signal)
+      const item = cfgRef.current.serializeQuery(qRes)
+      raw.push(qRes)
+      summaries.push(item.summary)
+      serialized.push(item.payload)
+    }
+    return { raw, serialized, summaries }
+  }, [hostRef])
+
+  const applyEnvelope = useCallback(async (
+    rawInput: string,
+    rawEnvelope: TEnvelope,
+    opts: AiShellApplyMeta<TQueryRaw>,
+  ): Promise<AiShellLogEntry<TAction, TEnvelope, TQueryRaw> | null> => {
+    const host = hostRef.current
+    if (!host) return null
+    const cfg = cfgRef.current
+    const envelope = cfg.guardCapabilities(host, rawEnvelope)
+    const queries: TQueryRaw[] = [...(opts.preExecutedQueries || [])]
+    if (envelope.mode === 'query' && envelope.queries?.length) {
+      for (const q of envelope.queries) {
+        queries.push(await cfg.runQuery(host, q))
+      }
+    }
+
+    let applied: TTraceItem[] = []
+    let skipped: TTraceItem[] = []
+    let pendingConfirmations: AiShellLogEntry<TAction, TEnvelope, TQueryRaw>['pendingConfirmations'] = []
+    let undoSnapshotId: string | undefined
+    let capturedSnapshotDataUrl: string | undefined
+
+    if (envelope.mode === 'execute' && envelope.actions?.length) {
+      const res = await cfg.runActions(host, envelope.actions, rawInput)
+      applied = res.applied
+      skipped = res.skipped
+      capturedSnapshotDataUrl = res.capturedSnapshotDataUrl
+      pendingConfirmations = res.pendingConfirmations.map(a => ({
+        action: a,
+        status: 'pending' as const,
+      }))
+      if (res.undoSnapshot) {
+        undoSnapshotId = `undo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+        const snap = res.undoSnapshot
+        setUndoStack(prev => [...prev.slice(-(maxUndoStack - 1)), { id: undoSnapshotId!, snapshot: snap }])
+      }
+    }
+
+    return buildAiShellLogEntry({
+      idPrefix: cfg.idPrefix,
+      input: rawInput,
+      envelope,
+      meta: opts,
+      applied: applied.map(cfg.toAppliedTrace),
+      skipped: skipped.map(cfg.toSkippedTrace),
+      queryCards: queries.map(cfg.toQueryCard),
+      rawQueries: queries,
+      pendingConfirmations,
+      undoSnapshotId,
+      capturedSnapshotDataUrl,
+    })
+  }, [hostRef, maxUndoStack])
+
+  const confirmTier2 = useCallback(async (action: TAction) => {
+    const host = hostRef.current!
+    return cfgRef.current.confirmTier2Action(host, action)
+  }, [hostRef])
+
+  return {
+    storageKey,
+    collapsed,
+    toggleCollapsed,
+    focusSignal,
+    undoStack,
+    undoLatest,
+    hasHost,
+    buildContextDigest,
+    executeQueries,
+    applyEnvelope,
+    confirmTier2,
   }
 }
 
@@ -896,7 +1078,7 @@ export function AiCommandBarShell<
       }
       const errMsg = timedOut
         ? `OA AI 서버 응답 대기 시간(${Math.round(CLIENT_REQUEST_TIMEOUT_MS / 1000)}초)을 초과했습니다.`
-        : (err instanceof Error ? err.message : 'OA AI 호출에 실패했습니다.')
+        : extractErrorMessage(err, 'OA AI 호출에 실패했습니다.')
 
       if (timedOut || isTransientOaAiError(err)) {
         const localFallback = interpretLocal(text, latestClarification)
@@ -1094,7 +1276,7 @@ export function AiCommandBarShell<
             }
       )))
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '실행 중 오류 발생'
+      const msg = extractErrorMessage(err, '실행 중 오류 발생')
       setEntries(prev => prev.map(e => (
         e.id !== entryId
           ? e

@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, ClipboardCopy, Copy, Tag } from 'lucide-react'
+import { copyTextToClipboard } from '@/lib/clipboard'
 
 export interface InstanceCopyMenuTarget {
   /** Full hierarchical instance path (e.g. `u_top/u_sub/u_alu/u_reg_0`). */
@@ -107,54 +108,6 @@ export function extractLastInstanceName(
       : trimmed
   const idx = normalized.lastIndexOf(sep)
   return idx >= 0 ? normalized.slice(idx + sep.length) : normalized
-}
-
-/**
- * Copy plain text to the system clipboard with an automatic DOM `execCommand('copy')`
- * fallback for internal HTTP (non-secure context) deployments where `navigator.clipboard`
- * is unavailable or restricted.
- */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) return false
-  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    try {
-      await navigator.clipboard.writeText(text)
-      return true
-    } catch {
-      // Fall through to execCommand fallback below.
-    }
-  }
-  if (typeof document === 'undefined' || !document.body) return false
-  const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.setAttribute('readonly', '')
-  ta.setAttribute('aria-hidden', 'true')
-  ta.style.position = 'fixed'
-  ta.style.top = '0'
-  ta.style.left = '-9999px'
-  ta.style.opacity = '0'
-  ta.style.pointerEvents = 'none'
-  document.body.appendChild(ta)
-  let ok = false
-  try {
-    ta.focus({ preventScroll: true })
-    ta.select()
-    ta.setSelectionRange(0, text.length)
-    ok = document.execCommand('copy')
-  } catch {
-    ok = false
-  } finally {
-    document.body.removeChild(ta)
-    if (prevActive && prevActive.isConnected) {
-      try {
-        prevActive.focus({ preventScroll: true })
-      } catch {
-        // Ignore focus restoration failure.
-      }
-    }
-  }
-  return ok
 }
 
 interface InstanceCopyContextMenuProps {

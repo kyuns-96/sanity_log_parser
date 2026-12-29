@@ -59,7 +59,7 @@ export interface FloorplanTopbarProps {
   initialScopeVersionRef: MutableRefObject<string>
   initialUrlStepRef: MutableRefObject<DesignStep | null>
   versionGroups: VersionGroup[]
-  activeVersionGroup: VersionGroup | undefined
+  activeVersionGroup: VersionGroup | null | undefined
   selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
   workspace: FloorplanWorkspaceData | null
   compareOptions: { sameVersion: FloorplanVersionSummary[]; otherVersions: FloorplanVersionSummary[] }

@@ -9,12 +9,12 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { Cable, CircuitBoard, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
+import { clamp } from '@/lib/math'
 import { formatProjectOptionLabel, isProjectTopBlock, useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
   type CanvasCameraSnapshot,
   type CanvasHandle,
-  type CanvasTool,
   type StageContextMenuTarget,
 } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
@@ -24,13 +24,8 @@ import { TopBusPaneView } from './TopBusPaneView'
 import type { PrimarySchematicLink, SchematicTraceHandle } from './schematicTraceApi'
 import {
   DESIGN_STEPS,
-  getStageSpec,
   groupVersionsByCatalog,
   pickLatestStageVersion,
-  resolveVersionStage,
-  type CatalogVersionGroup,
-  type CatalogVersionRowLike,
-  type DesignStep,
 } from './designSteps'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import type { DensityMapMode } from './densityMap'
@@ -41,25 +36,18 @@ import {
   type CellNamePackStore,
   type ResolvedCellNameEntry,
 } from './cellNamePack'
-import type { PinPackStore } from './pinPack'
-import { DEFAULT_PMK_VIEW_STATE, type PmkPackStore, type PmkPackSummary, type PmkViewState } from './pmkPack'
-import type { RoutingPackStore } from './routingPack'
-import {
-  DEFAULT_CTS_VIEW_STATE,
-  type CtsColorMode,
-  type CtsPackStore,
-  type CtsViewState,
+import type { PmkPackStore, PmkPackSummary, PmkViewState } from './pmkPack'
+import type {
+  CtsColorMode,
+  CtsPackStore,
+  CtsViewState,
 } from './ctsPack'
-import { DEFAULT_SCAN_VIEW_STATE, type ScanPackStore, type ScanPanelTab, type ScanViewState } from './scanPack'
-import { useCoreFloorplanPackLoaders } from './page/useFloorplanPackLoaders'
-import {
-  floorplanRequest,
-  type ColorBy,
-  type FloorplanMetricsData,
-  type FloorplanScene,
-  type FloorplanVersionDetail,
-  type FloorplanWorkspaceData,
-  type MacroOverride,
+import type { ScanPackStore, ScanPanelTab, ScanViewState } from './scanPack'
+import type {
+  ColorBy,
+  FloorplanMetricsData,
+  FloorplanScene,
+  FloorplanWorkspaceData,
 } from './floorplanApi'
 import {
   MAX_SPLIT_PANES,
@@ -70,12 +58,20 @@ import {
   type SplitDividerRect,
 } from './splitLayout'
 import type { PaneCommandAccessor } from './floorplanCommandEngine'
+import {
+  EMPTY_DATAPATHS,
+  EMPTY_OVERRIDES_MAP,
+  EMPTY_REVIEW_PINS,
+  NOOP,
+  NOOP_ASYNC,
+  applyPaneInitialViewToCanvas,
+} from './page/pageHelpers'
+import {
+  pickPreferredFpId,
+  useFloorplanVersionSession,
+} from './page/useFloorplanVersionSession'
 
-const EMPTY_OVERRIDES = new Map<string, MacroOverride>()
-const EMPTY_DATAPATHS: never[] = []
-const EMPTY_REVIEW_PINS: never[] = []
-const NOOP = () => {}
-const NOOP_ASYNC = async () => {}
+export { pickPreferredFpId }
 
 export interface PaneInitialViewConfig {
   densityMap?: DensityMapMode
@@ -207,14 +203,6 @@ export interface SplitPaneInspectorBinding {
   selectedUploadId: string
   onSelectUploadId: (id: string) => void
   detailLoadSeq: number
-}
-
-export function pickPreferredFpId<T extends CatalogVersionRowLike>(groups: CatalogVersionGroup<T>[], preferredStep?: DesignStep | null): string {
-  const grp = groups[0]
-  if (!grp) return ''
-  if (preferredStep && grp.stepsByKey[preferredStep]) return grp.stepsByKey[preferredStep]!.id
-  const chosen = pickLatestStageVersion(grp.items)
-  return chosen?.id || ''
 }
 
 interface SplitPaneHeaderProps {
@@ -535,12 +523,12 @@ export function SplitDividerHandle({
       const parentLeft = rect.left + parentRect.x0 * rect.width
       const parentWidth = Math.max(1, (parentRect.x1 - parentRect.x0) * rect.width)
       const nextRatio = (e.clientX - parentLeft) / parentWidth
-      onRatioChange(divider.branchId, Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, nextRatio)))
+      onRatioChange(divider.branchId, clamp(nextRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO))
     } else {
       const parentTop = rect.top + parentRect.y0 * rect.height
       const parentHeight = Math.max(1, (parentRect.y1 - parentRect.y0) * rect.height)
       const nextRatio = (e.clientY - parentTop) / parentHeight
-      onRatioChange(divider.branchId, Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, nextRatio)))
+      onRatioChange(divider.branchId, clamp(nextRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO))
     }
   }
 
@@ -658,62 +646,16 @@ export function SecondarySplitPane({
   onTopBusResolvedColors,
 }: SecondarySplitPaneProps) {
   const [paneMode, setPaneMode] = useState<SplitPaneViewMode>(initialSource.initialViewMode || 'layout')
+  const paneModeRef = useRef<SplitPaneViewMode>(paneMode)
+  paneModeRef.current = paneMode
   const [initialCtsGraphMode, setInitialCtsGraphMode] = useState<CtsTreeGraphMode>(initialSource.initialCtsGraphMode || 'latency')
   const [projectId, setProjectId] = useState(initialSource.projectId || projects[0]?.id || '')
   const [selectedBlockId, setSelectedBlockId] = useState(initialSource.blockId || '')
-  const [selectedFpId, setSelectedFpId] = useState(initialSource.fpId || '')
-  const [selectedUploadId, setSelectedUploadId] = useState('')
-  const pendingFpIdRef = useRef(initialSource.fpId || '')
-  const pendingStepRef = useRef(initialSource.preferredStep || '')
+  const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>(
+    initialSource.initialViewMode === 'cts_tree' ? 'cts' : 'layout',
+  )
   const pendingViewRef = useRef<PaneInitialViewConfig | null>(initialSource.initialView || null)
   const lastApplyNonceRef = useRef<number>(initialSource.applyNonce ?? 0)
-  const autoUploadIdRef = useRef('')
-  const loadedFpIdRef = useRef('')
-  const wsReqSeqRef = useRef(0)
-  const detailReqSeqRef = useRef(0)
-
-  const [workspace, setWorkspace] = useState<FloorplanWorkspaceData | null>(null)
-  const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
-  const [wsLoading, setWsLoading] = useState(false)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
-  const [cellPackLoading, setCellPackLoading] = useState(false)
-  const [cellPackStreaming, setCellPackStreaming] = useState(false)
-  const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
-  const [pinPackStore, setPinPackStore] = useState<PinPackStore | null>(null)
-  const [pmkPackStore, setPmkPackStore] = useState<PmkPackStore | null>(null)
-  const [pmkPackLoading, setPmkPackLoading] = useState(false)
-  const [pmkPackRequested, setPmkPackRequested] = useState(false)
-  const [pmkView, setPmkView] = useState<PmkViewState>(() => ({ ...DEFAULT_PMK_VIEW_STATE }))
-  const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
-  const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
-  const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
-  const [ctsPackLoading, setCtsPackLoading] = useState(false)
-  const [scanPackStore, setScanPackStore] = useState<ScanPackStore | null>(null)
-  const [scanPackLoading, setScanPackLoading] = useState(false)
-  const [scanView, setScanView] = useState<ScanViewState>(() => ({ ...DEFAULT_SCAN_VIEW_STATE }))
-  const [scanPanelTab, setScanPanelTab] = useState<ScanPanelTab>('occ')
-  const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
-  const [routingPackRequested, setRoutingPackRequested] = useState(false)
-  const [error, setError] = useState('')
-  const [detailLoadSeq, setDetailLoadSeq] = useState(0)
-
-  // Interactive viewer state for this pane
-  const [tool, setTool] = useState<CanvasTool>('inspect')
-  const [selectedInst, setSelectedInst] = useState('')
-  const [selectedModule, setSelectedModule] = useState('')
-  const [selectedModules, setSelectedModules] = useState<string[]>([])
-  const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
-  const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set())
-  const [colorBy, setColorBy] = useState<ColorBy>('kind')
-  const [selectedBistGroup, setSelectedBistGroup] = useState('')
-  const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
-  const [ctsPanelTab, setCtsPanelTab] = useState<CtsPanelTab>('overview')
-  const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
-  const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
-  const [activeDensityMap, setActiveDensityMap] = useState<DensityMapMode>('off')
-  const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
-  const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>(initialSource.initialViewMode === 'cts_tree' ? 'cts' : 'layout')
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
   const schematicHandleRef = useRef<SchematicTraceHandle | null>(null)
 
@@ -734,6 +676,104 @@ export function SecondarySplitPane({
 
   const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
   const isTopBlock = isProjectTopBlock(project, selectedBlock)
+
+  const session = useFloorplanVersionSession({
+    authRequest,
+    areaProjectId,
+    projectId: project?.id,
+    projectName: project?.name,
+    processName: project?.process,
+    selectedBlockId,
+    selectedBlockName: selectedBlock?.name,
+    isTopBlock,
+    initialFpId: initialSource.fpId || '',
+    initialPreferredStep: initialSource.preferredStep || '',
+    skipWorkspaceFetch: paneMode === 'top_bus',
+    skipDetailFetch: paneMode === 'top_bus',
+    skipDetailForFpId: paneMode === 'schematic' && primarySchematicLink?.fpId ? primarySchematicLink.fpId : null,
+    skipPackLoaders: paneMode === 'schematic' || paneMode === 'top_bus',
+    clearDetailOnEmptyFpId: true,
+    callbacks: {
+      onResetCtsUi: () => {
+        session.setCtsPanelTab(prev => (paneModeRef.current === 'cts_tree' && prev === 'sinks' ? 'sinks' : 'overview'))
+        session.setCtsHoveredNodeId(null)
+        session.setCtsHoveredSinkIdx(null)
+      },
+    },
+  })
+
+  const {
+    workspace,
+    setWorkspace,
+    selectedFpId,
+    setSelectedFpId,
+    activeDensityMap,
+    setActiveDensityMap,
+    selectedUploadId,
+    setSelectedUploadId,
+    detail,
+    cellPackStore,
+    cellPackLoading,
+    cellPackStreaming,
+    cellNamePackStore,
+    pinPackStore,
+    pmkPackStore,
+    pmkPackLoading,
+    setPmkPackRequested,
+    pmkView,
+    setPmkView,
+    cellKindFilter,
+    setCellKindFilter,
+    highlightedCell,
+    setHighlightedCell,
+    ctsPackStore,
+    ctsPackLoading,
+    ctsView,
+    setCtsView,
+    ctsPanelTab,
+    setCtsPanelTab,
+    ctsHoveredNodeId,
+    setCtsHoveredNodeId,
+    ctsHoveredSinkIdx,
+    setCtsHoveredSinkIdx,
+    scanPackStore,
+    scanPackLoading,
+    scanView,
+    setScanView,
+    scanPanelTab,
+    setScanPanelTab,
+    routingPackStore,
+    setRoutingPackRequested,
+    workspaceLoading: wsLoading,
+    detailLoading,
+    error,
+    detailLoadSeq,
+    setDetailLoadSeq,
+    tool,
+    setTool,
+    selectedInst,
+    setSelectedInst,
+    selectedModule,
+    setSelectedModule,
+    selectedModules,
+    setSelectedModules,
+    moduleLayers,
+    setModuleLayers,
+    selectedSet,
+    setSelectedSet,
+    colorBy,
+    setColorBy,
+    selectedBistGroup,
+    setSelectedBistGroup,
+    vtSplitLlp,
+    setVtSplitLlp,
+    pendingFpIdRef,
+    pendingStepRef,
+    blockUploads,
+    activeIsTop,
+    contextText,
+  } = session
+
   const paneProjectKey = workspace?.project_id || areaProjectId || project?.id || 'none'
   const paneTargetOverrideKey = selectedBlockId ? `${paneProjectKey}::${selectedBlockId}` : ''
   const paneTargetLvtPct: number | null =
@@ -745,6 +785,7 @@ export function SecondarySplitPane({
   useEffect(() => {
     setPaneVtTargetDraft(null)
   }, [paneProjectKey, selectedBlockId])
+
   const handleSavePaneTargetLvt = useCallback(async (next: number | null) => {
     if (!selectedBlockId || !onSaveBlockTargetLvt) return
     await onSaveBlockTargetLvt(paneProjectKey, selectedBlockId, next)
@@ -756,228 +797,7 @@ export function SecondarySplitPane({
         [selectedBlockId]: { target_lvt_pct: next },
       },
     } : prev)
-  }, [onSaveBlockTargetLvt, paneProjectKey, selectedBlockId])
-
-  const isLinkedToPrimarySchematicMode = Boolean(
-    paneMode === 'schematic'
-    && primarySchematicLink
-    && primarySchematicLink.fpId
-    && selectedFpId === primarySchematicLink.fpId,
-  )
-
-  // Load workspace for this pane's (projectId, selectedBlockId)
-  useEffect(() => {
-    if (paneMode === 'top_bus') {
-      wsReqSeqRef.current += 1
-      setWsLoading(false)
-      return
-    }
-    if (!areaProjectId) {
-      wsReqSeqRef.current += 1
-      setWorkspace(null)
-      setDetail(null)
-      setWsLoading(false)
-      return
-    }
-    const reqSeq = ++wsReqSeqRef.current
-    const ctrl = new AbortController()
-    setWsLoading(true)
-    setError('')
-    const targetProj = areaProjectId
-    const qs = selectedBlockId ? `?block_id=${encodeURIComponent(selectedBlockId)}` : ''
-    void floorplanRequest<FloorplanWorkspaceData>(
-      authRequest,
-      `/projects/${encodeURIComponent(targetProj)}/workspace${qs}`,
-      undefined,
-      ctrl.signal,
-    )
-      .then(ws => {
-        if (ctrl.signal.aborted || wsReqSeqRef.current !== reqSeq) return
-        setWorkspace(ws)
-        if (ws.versions.length > 0) {
-          setSelectedFpId(prev => {
-            const pending = pendingFpIdRef.current
-            if (pending && ws.versions.some(v => v.id === pending)) {
-              pendingFpIdRef.current = ''
-              pendingStepRef.current = ''
-              return pending
-            }
-            const pStep = pendingStepRef.current.trim().toLowerCase()
-            if (pStep) {
-              const norm = pStep.replace(/번$/, '').replace(/\s+/g, '')
-              const ecoMatch = norm.match(/eco[_-]?0*(\d+)/)
-              const targetEcoNum = ecoMatch ? Number(ecoMatch[1]) : null
-              const hit = ws.versions.find(v => {
-                const st = (resolveVersionStage(v) || v.design_stage || v.step || '').toLowerCase()
-                const ver = (v.fp_ver || '').toLowerCase()
-                const eco = (v.eco_num || v.linked_eco_num || '').toLowerCase()
-                if (targetEcoNum !== null) {
-                  const re = new RegExp(`(?:^|[^0-9])eco[_-]?0*${targetEcoNum}(?:$|[^0-9])`, 'i')
-                  const ecoDigits = eco.replace(/^eco[_-]?/i, '').replace(/^0+/, '') || (eco === '0' ? '0' : '')
-                  return re.test(st) || re.test(ver) || ecoDigits === String(targetEcoNum)
-                }
-                return st === norm || ver === norm || eco === norm || st.includes(norm) || ver.includes(norm)
-              })
-              pendingFpIdRef.current = ''
-              pendingStepRef.current = ''
-              if (hit) return hit.id
-            }
-            pendingFpIdRef.current = ''
-            if (ws.versions.some(v => v.id === prev)) return prev
-            const groups = groupVersionsByCatalog(ws.versions)
-            return pickPreferredFpId(groups) || ws.versions[0].id
-          })
-        } else {
-          pendingFpIdRef.current = ''
-          setSelectedFpId('')
-          setDetail(null)
-        }
-      })
-      .catch(err => {
-        if (!ctrl.signal.aborted && wsReqSeqRef.current === reqSeq) {
-          setError(err instanceof Error ? err.message : 'Floorplan 현황을 불러오지 못했습니다.')
-        }
-      })
-      .finally(() => {
-        if (wsReqSeqRef.current === reqSeq) setWsLoading(false)
-      })
-    return () => {
-      ctrl.abort()
-      if (wsReqSeqRef.current === reqSeq) setWsLoading(false)
-    }
-  }, [areaProjectId, authRequest, paneMode, project?.id, selectedBlockId])
-
-  // Load version detail for selectedFpId (skipped for top_bus and primary-linked schematic panes)
-  useEffect(() => {
-    if (paneMode === 'top_bus' || isLinkedToPrimarySchematicMode) {
-      detailReqSeqRef.current += 1
-      setDetailLoading(false)
-      return
-    }
-    if (!selectedFpId) {
-      detailReqSeqRef.current += 1
-      loadedFpIdRef.current = ''
-      setDetail(null)
-      setDetailLoading(false)
-      return
-    }
-    if (loadedFpIdRef.current === selectedFpId && selectedUploadId && autoUploadIdRef.current === selectedUploadId) {
-      autoUploadIdRef.current = ''
-      return
-    }
-    const reqSeq = ++detailReqSeqRef.current
-    const ctrl = new AbortController()
-    setDetailLoading(true)
-    setError('')
-    const params = new URLSearchParams()
-    if (selectedUploadId) params.set('area_upload_id', selectedUploadId)
-    if (project?.process) params.set('process', project.process)
-    const qs = params.toString() ? `?${params.toString()}` : ''
-    void floorplanRequest<FloorplanVersionDetail>(
-      authRequest,
-      `/versions/${encodeURIComponent(selectedFpId)}${qs}`,
-      undefined,
-      ctrl.signal,
-    )
-      .then(d => {
-        if (ctrl.signal.aborted || detailReqSeqRef.current !== reqSeq) return
-        const sameFp = loadedFpIdRef.current === selectedFpId
-        loadedFpIdRef.current = selectedFpId
-        setDetail(d)
-        if (d.scene && paneMode !== 'schematic') {
-          if (d.cell_pack) setCellPackLoading(true)
-          if (d.cts_pack) setCtsPackLoading(true)
-        }
-        if (!sameFp) {
-          setSelectedInst('')
-          setSelectedModule('')
-          setSelectedModules([])
-          setModuleLayers([])
-          setSelectedSet(new Set())
-          setColorBy('kind')
-          setSelectedBistGroup('')
-          setDetailLoadSeq(n => n + 1)
-        }
-        if (d.metrics?.upload_id && !selectedUploadId) {
-          autoUploadIdRef.current = d.metrics.upload_id
-          setSelectedUploadId(d.metrics.upload_id)
-        }
-      })
-      .catch(err => {
-        if (!ctrl.signal.aborted && detailReqSeqRef.current === reqSeq) {
-          setError(err instanceof Error ? err.message : '버전 상세 조회 실패')
-        }
-      })
-      .finally(() => {
-        if (detailReqSeqRef.current === reqSeq) {
-          setDetailLoading(false)
-        }
-      })
-    return () => {
-      ctrl.abort()
-      if (detailReqSeqRef.current === reqSeq) setDetailLoading(false)
-    }
-  }, [authRequest, isLinkedToPrimarySchematicMode, paneMode, project?.process, selectedFpId, selectedUploadId])
-
-  // Schematic / TOP Bus panes do not render a FloorplanCanvas — never download duplicate heavy packs (DAFPCELL/NAME/PIN/CTS/SCAN/RTG)
-  const detailForPackLoaders = paneMode === 'schematic' || paneMode === 'top_bus' ? null : detail
-
-  useCoreFloorplanPackLoaders({
-    request: authRequest,
-    detail: detailForPackLoaders,
-    cellPackStore,
-    setCellPackLoading,
-    setCellPackStore,
-    setCellPackStreaming,
-    setHighlightedCell,
-    setCellKindFilter,
-    setCellNamePackStore,
-    setPinPackStore,
-    pmkView,
-    setPmkView,
-    pmkPackRequested,
-    setPmkPackRequested,
-    setPmkPackLoading,
-    setPmkPackStore,
-    setCtsView,
-    setCtsPackLoading,
-    setCtsPackStore,
-    setScanView,
-    setScanPackLoading,
-    setScanPackStore,
-    onResetCtsUi: () => {
-      setCtsPanelTab(prev => (stateRef.current.paneMode === 'cts_tree' && prev === 'sinks' ? 'sinks' : 'overview'))
-      setCtsHoveredNodeId(null)
-      setCtsHoveredSinkIdx(null)
-    },
-    setRoutingPackRequested,
-    routingPackRequested,
-    activeDensityMap,
-    setRoutingPackStore,
-  })
-
-  const activeIsTop = detail ? (detail.fp_version.scope_kind === 'top' || isTopBlock) : isTopBlock
-  const blockUploads = useMemo(
-    () => (workspace?.available_area_uploads || []).filter(u => !selectedBlockId || u.block_id === selectedBlockId),
-    [workspace?.available_area_uploads, selectedBlockId],
-  )
-
-  const contextText = useMemo(() => {
-    const parts: string[] = []
-    if (project?.name) parts.push(project.name)
-    if (selectedBlock?.name && selectedBlock.name.trim() !== project?.name?.trim()) {
-      parts.push(selectedBlock.name)
-    } else if (selectedBlock?.name) {
-      parts.push(`${selectedBlock.name} (TOP)`)
-    }
-    const row = (workspace?.versions || []).find(v => v.id === selectedFpId)
-    if (row) {
-      const st = resolveVersionStage(row)
-      if (st) parts.push(getStageSpec(row.eco_num || st).label)
-      else if (row.fp_ver) parts.push(row.fp_ver)
-    }
-    return parts.join(' · ')
-  }, [project?.name, selectedBlock?.name, workspace?.versions, selectedFpId])
+  }, [onSaveBlockTargetLvt, paneProjectKey, selectedBlockId, setWorkspace])
 
   // Viewer callbacks
   const toggleModuleLayer = useCallback((path: string) => {
@@ -998,7 +818,7 @@ export function SecondarySplitPane({
       setSelectedModule('')
       return [...prev, { path, color }]
     })
-  }, [])
+  }, [setModuleLayers, setSelectedModule, setSelectedModules])
 
   const handleSelectModule = useCallback((path: string) => {
     setSelectedModule(path)
@@ -1014,7 +834,7 @@ export function SecondarySplitPane({
         return [...prev, { path: resolvedPath, color }]
       })
     }
-  }, [cellPackStore, cellNamePackStore])
+  }, [cellPackStore, cellNamePackStore, setModuleLayers, setSelectedModule])
 
   const handleToggleAllInstances = useCallback(() => {
     if (!cellPackStore) return
@@ -1028,7 +848,7 @@ export function SecondarySplitPane({
       return targets.map((t, idx) => ({ path: t.node.path, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] }))
     })
     setSelectedModule('')
-  }, [cellPackStore])
+  }, [cellPackStore, setModuleLayers, setSelectedModule])
 
   const handleCtsViewChange = useCallback((next: CtsViewState) => {
     setCtsView(prev => {
@@ -1037,7 +857,7 @@ export function SecondarySplitPane({
       }
       return next
     })
-  }, [])
+  }, [setCtsView])
 
   const handleToggleDensityMap = useCallback((mode: DensityMapMode) => {
     setActiveDensityMap(prev => {
@@ -1048,7 +868,7 @@ export function SecondarySplitPane({
       canvasHandleRef.current?.applyViewState({ densityMap: next })
       return next
     })
-  }, [])
+  }, [setActiveDensityMap, setCtsView])
 
   const handleInspectorTabChange = useCallback((nextTab: InspectorTab) => {
     if (nextTab === 'review') return
@@ -1058,7 +878,7 @@ export function SecondarySplitPane({
   const handleEnterHardMacroTab = useCallback(() => {
     setInspectorTab('layout')
     setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
-  }, [])
+  }, [setCtsView])
 
   const handleEnterCtsTab = useCallback(() => {
     setInspectorTab('cts')
@@ -1069,7 +889,7 @@ export function SecondarySplitPane({
         return { ...prev, enabled: true, colorBy: nextColorBy }
       })
     }
-  }, [ctsPackStore])
+  }, [ctsPackStore, setCtsView])
 
   const handleOpenCtsSubTab = useCallback((target: 'sinks' | 'tree', toggleToOverview = false) => {
     onFocus()
@@ -1080,7 +900,7 @@ export function SecondarySplitPane({
     }
     setCtsPanelTab(target)
     setInspectorTab('cts')
-  }, [ctsPanelTab, floatingNavCollapsed, inspectorTab, isFullscreen, onFocus, onOpenFloatingNav])
+  }, [ctsPanelTab, floatingNavCollapsed, inspectorTab, isFullscreen, onFocus, onOpenFloatingNav, setCtsPanelTab])
 
   // React to programmatic `split.compare` updates targeting this pane
   useEffect(() => {
@@ -1101,7 +921,6 @@ export function SecondarySplitPane({
     if (initialSource.fpId && initialSource.fpId !== selectedFpId) {
       setSelectedFpId(initialSource.fpId)
     } else if (initialSource.initialView && detail?.scene && canvasHandleRef.current) {
-      // Same DB already loaded: force pending view effect to re-run
       setDetailLoadSeq(n => n + 1)
     }
   }, [
@@ -1117,54 +936,55 @@ export function SecondarySplitPane({
     selectedBlockId,
     selectedFpId,
     detail?.scene,
+    pendingFpIdRef,
+    pendingStepRef,
+    setDetailLoadSeq,
+    setSelectedFpId,
   ])
 
   // Apply queued initial view (densityMap / CTS / colorBy) right after DB detail + required pack load
   useEffect(() => {
     const pending = pendingViewRef.current
-    if (!pending || !detail?.scene || !canvasHandleRef.current) return
-    if (pendingFpIdRef.current && detail.fp_version.id !== pendingFpIdRef.current) return
-    if (pending.densityMap === 'routing_density' && detail.routing_pack && !routingPackStore) {
-      setRoutingPackRequested(true)
-      return
+    if (!pending || !detail || pendingStepRef.current) return
+    const applied = applyPaneInitialViewToCanvas({
+      view: pending,
+      detail,
+      expectedFpId: pendingFpIdRef.current || selectedFpId,
+      canvasHandle: canvasHandleRef.current,
+      routingPackStore,
+      ctsPackStore,
+      setRoutingPackRequested,
+      setColorBy,
+      setActiveDensityMap,
+      onEnableCts: ctsColorBy => {
+        setCtsView(prev => ({
+          ...prev,
+          enabled: true,
+          ...(ctsColorBy ? { colorBy: ctsColorBy } : {}),
+        }))
+        setInspectorTab('cts')
+      },
+      onDisableOverlaysForDensity: () => {
+        setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
+      },
+    })
+    if (applied) {
+      pendingViewRef.current = null
+      pendingFpIdRef.current = ''
     }
-    if (pending.ctsEnabled && detail.cts_pack && !ctsPackStore) return
-
-    pendingViewRef.current = null
-    pendingFpIdRef.current = ''
-    if (pending.colorBy) setColorBy(pending.colorBy)
-    if (pending.ctsEnabled && ctsPackStore) {
-      setActiveDensityMap('off')
-      canvasHandleRef.current.applyViewState({ densityMap: 'off' })
-      setCtsView(prev => ({
-        ...prev,
-        enabled: true,
-        ...(pending.ctsColorBy ? { colorBy: pending.ctsColorBy } : {}),
-      }))
-      setInspectorTab('cts')
-    } else if (pending.densityMap !== undefined) {
-      const dm = pending.densityMap
-      if (dm !== 'off') setCtsView(prev => (prev.enabled ? { ...prev, enabled: false } : prev))
-      setActiveDensityMap(dm)
-      canvasHandleRef.current.applyViewState({ densityMap: dm })
-      let rLayerId: number | undefined
-      if (dm === 'routing_density' && routingPackStore && pending.routingLayer !== undefined) {
-        if (typeof pending.routingLayer === 'number') {
-          rLayerId = pending.routingLayer
-        } else {
-          const s = pending.routingLayer.trim().toLowerCase()
-          const hit = routingPackStore.index.layers.find(l => l.name.toLowerCase() === s || l.kind === s)
-            || routingPackStore.index.layers.find(l => l.name.toLowerCase().includes(s))
-          if (hit) rLayerId = hit.id
-        }
-      }
-      canvasHandleRef.current.setHeatmapOptions({
-        ...(pending.vtMinLvtPct !== undefined ? { vtMinLvtPct: pending.vtMinLvtPct } : {}),
-        ...(rLayerId !== undefined ? { routingLayerId: rLayerId } : {}),
-        ...(pending.routingMinPct !== undefined ? { routingMinPct: pending.routingMinPct } : {}),
-      })
-    }
-  }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq])
+  }, [
+    detail,
+    routingPackStore,
+    ctsPackStore,
+    detailLoadSeq,
+    selectedFpId,
+    pendingFpIdRef,
+    pendingStepRef,
+    setActiveDensityMap,
+    setColorBy,
+    setCtsView,
+    setRoutingPackRequested,
+  ])
 
   // Register lightweight controller ref in parent
   const paneSnapshot = {
@@ -1290,7 +1110,25 @@ export function SecondarySplitPane({
       },
     })
     return () => onRegisterController(paneId, null)
-  }, [paneId, onRegisterController])
+  }, [
+    paneId,
+    onRegisterController,
+    setActiveDensityMap,
+    setCellKindFilter,
+    setColorBy,
+    setCtsPanelTab,
+    setHighlightedCell,
+    setModuleLayers,
+    setPmkPackRequested,
+    setPmkView,
+    setRoutingPackRequested,
+    setScanPanelTab,
+    setScanView,
+    setSelectedFpId,
+    setSelectedInst,
+    setSelectedModule,
+    setSelectedModules,
+  ])
 
   // Sync live inspector binding to parent ONLY while this pane is focused
   const isBusy = wsLoading || detailLoading || cellPackLoading || ctsPackLoading
@@ -1392,7 +1230,9 @@ export function SecondarySplitPane({
     cellPackLoading,
     cellNamePackStore,
     cellKindFilter,
+    setCellKindFilter,
     highlightedCell,
+    setHighlightedCell,
     ctsPackStore,
     ctsPackLoading,
     ctsView,
@@ -1400,27 +1240,38 @@ export function SecondarySplitPane({
     scanPackStore,
     scanPackLoading,
     scanView,
+    setScanView,
     scanPanelTab,
+    setScanPanelTab,
     detail?.pmk_pack,
     pmkPackStore,
     pmkPackLoading,
     pmkView,
+    setPmkView,
     inspectorTab,
     handleInspectorTabChange,
     handleEnterHardMacroTab,
     handleEnterCtsTab,
     ctsPanelTab,
+    setCtsPanelTab,
     ctsHoveredNodeId,
+    setCtsHoveredNodeId,
     ctsHoveredSinkIdx,
+    setCtsHoveredSinkIdx,
     handleToggleAllInstances,
     activeIsTop,
     selectedInst,
+    setSelectedInst,
     selectedModule,
+    setSelectedModule,
     selectedModules,
+    setSelectedModules,
     handleSelectModule,
     moduleLayers,
+    setModuleLayers,
     toggleModuleLayer,
     selectedSet,
+    setSelectedSet,
     activeDensityMap,
     handleToggleDensityMap,
     paneTargetLvtPct,
@@ -1428,8 +1279,10 @@ export function SecondarySplitPane({
     handleSavePaneTargetLvt,
     paneVtTargetDraft,
     vtSplitLlp,
+    setVtSplitLlp,
     blockUploads,
     selectedUploadId,
+    setSelectedUploadId,
     detailLoadSeq,
     onInspectorBindingChange,
   ])
@@ -1748,7 +1601,7 @@ export function SecondarySplitPane({
           colorBy={colorBy}
           onColorByChange={setColorBy}
           userBounds={detail.review?.user_bounds || []}
-          overrides={EMPTY_OVERRIDES}
+          overrides={EMPTY_OVERRIDES_MAP}
           onOverridesChange={NOOP}
           datapaths={EMPTY_DATAPATHS}
           reviewPins={EMPTY_REVIEW_PINS}

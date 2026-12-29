@@ -25,6 +25,8 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { extractErrorMessage } from '@/lib/apiErrors'
+import { downloadBlob } from '@/lib/download'
 import { formatKoDateTime } from '@/lib/utils'
 
 type InventoryUpload = {
@@ -228,14 +230,9 @@ export default function VersionInventoryPage() {
   async function downloadUpload(upload: InventoryUpload) {
     try {
       const blob = await auth.request<Blob>(`/api/area-power/uploads/${encodeURIComponent(upload.id)}/download`, undefined, 'blob')
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `${upload.id}.csv.gz`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `${upload.id}.csv.gz`)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(extractErrorMessage(cause, String(cause)))
     }
   }
 

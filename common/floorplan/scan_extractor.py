@@ -18,23 +18,18 @@ from pathlib import Path
 import re
 from typing import Any
 
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 from .cts_pack import BuiltCtsPack
-from .models import FloorplanScene, MacroBox, PinMarker, oriented_size
+from .models import FloorplanScene, PinMarker, oriented_size
 from .scan_def_parser import ParsedScanChain, parse_scanchains_from_bytes, parse_scanchains_from_def
 from .scan_pack import (
     BuiltScanPack,
-    SCAN_NODE_FLAG_CROSS_MACRO,
-    SCAN_NODE_FLAG_ENDPOINT,
-    SCAN_NODE_FLAG_LONG_HOP,
-    SCAN_NODE_FLAG_ORDERED,
     ScanChainSummary,
     ScanElementEntry,
     ScanLongHopEntry,
     ScanPackTotals,
     ScanPartitionSummary,
     build_scan_pack_artifacts,
-    encode_scan_chain_polyline,
 )
 from .scan_resolver import (
     FloorplanScanResolver,
@@ -50,7 +45,6 @@ _PLACED_COORD_RE = re.compile(
     re.IGNORECASE,
 )
 _DBU_RE = re.compile(r"^\s*UNITS\s+DISTANCE\s+MICRONS\s+(\d+)", re.IGNORECASE)
-_DIVIDER_RE = re.compile(r'^\s*DIVIDERCHAR\s+"([^"]+)"', re.IGNORECASE)
 
 
 def _unescape(tok: str) -> str:
@@ -116,105 +110,6 @@ def iter_def_placed_components(
                         x_um += 0.5 * w
                         y_um += 0.5 * h
             yield inst_name, master, x_um, y_um
-
-
-def _segment_intersects_aabb(
-    x0: float,
-    y0: float,
-    x1: float,
-    y1: float,
-    bx0: float,
-    by0: float,
-    bx1: float,
-    by1: float,
-) -> bool:
-    """Liang-Barsky segment vs interior AABB intersection test."""
-    if max(x0, x1) <= bx0 or min(x0, x1) >= bx1 or max(y0, y1) <= by0 or min(y0, y1) >= by1:
-        return False
-    dx = x1 - x0
-    dy = y1 - y0
-    t0 = 0.0
-    t1 = 1.0
-    for p, q in ((-dx, x0 - bx0), (dx, bx1 - x0), (-dy, y0 - by0), (dy, by1 - y0)):
-        if abs(p) < 1e-12:
-            if q <= 0.0:
-                return False
-        else:
-            r = q / p
-            if p < 0.0:
-                if r > t1:
-                    return False
-                if r > t0:
-                    t0 = r
-            else:
-                if r < t0:
-                    return False
-                if r < t1:
-                    t1 = r
-    return t1 > t0 + 1e-9
-
-
-def _compute_mst_manhattan_lb(coords: list[tuple[float, float]]) -> float:
-    """Compute Manhattan MST lower bound (exact Prim for n <= 512, spatial nearest-neighbor for larger chains)."""
-    n = len(coords)
-    if n <= 1:
-        return 0.0
-    if n <= 512:
-        in_tree = [False] * n
-        min_d = [float("inf")] * n
-        min_d[0] = 0.0
-        total = 0.0
-        for _ in range(n):
-            u = -1
-            best = float("inf")
-            for i in range(n):
-                if not in_tree[i] and min_d[i] < best:
-                    best = min_d[i]
-                    u = i
-            if u < 0:
-                break
-            in_tree[u] = True
-            total += best
-            ux, uy = coords[u]
-            for v in range(n):
-                if not in_tree[v]:
-                    d = abs(ux - coords[v][0]) + abs(uy - coords[v][1])
-                    if d < min_d[v]:
-                        min_d[v] = d
-        return total
-
-    # Large chain fast O(n log n) approximation: sort by Morton-like diagonal strips & sum nearest neighbor
-    # This gives a tight, fast lower bound for detour estimation on 1k-50k FF chains.
-    xs = [c[0] for c in coords]
-    ys = [c[1] for c in coords]
-    span = max(1.0, max(max(xs) - min(xs), max(ys) - min(ys)))
-    cell = max(1.0, span / math.sqrt(n))
-    buckets: dict[tuple[int, int], list[int]] = {}
-    for i, (cx, cy) in enumerate(coords):
-        key = (int(cx // cell), int(cy // cell))
-        buckets.setdefault(key, []).append(i)
-    nn_sum = 0.0
-    for i, (cx, cy) in enumerate(coords):
-        gx, gy = int(cx // cell), int(cy // cell)
-        best = float("inf")
-        for r in (1, 2, 4):
-            for dx in range(-r, r + 1):
-                for dy in range(-r, r + 1):
-                    cand = buckets.get((gx + dx, gy + dy))
-                    if not cand:
-                        continue
-                    for j in cand:
-                        if j == i:
-                            continue
-                        d = abs(cx - coords[j][0]) + abs(cy - coords[j][1])
-                        if d < best:
-                            best = d
-            if best < float("inf"):
-                break
-        if best < float("inf"):
-            nn_sum += best
-    # Sum of directed NN distances <= 2 * MST; divide by 1.15 for a realistic single-path LB
-    return nn_sum / 1.15
 
 
 def _point_in_narrow_macro_channel(
@@ -290,10 +185,7 @@ def extract_and_build_scan_pack(
     def_section_index: Any = None,
     workers: int | None = None,
 ) -> BuiltScanPack | None:
-    """Extract Scan / DFT elements and Scan Chain physical geometry locally and build a `DAFPSCAN` v1 pack.
-
-    Returns `None` when neither Scan DEF chains nor DFT elements (OCC/EDT/WBR/Lockup/etc.) are found.
-    """
+    """Extract Scan / DFT elements and Scan Chain physical geometry locally and build a `DAFPSCAN` v1 pack."""
     die_bbox = (
         float(scene.die_bbox[0]),
         float(scene.die_bbox[1]),
@@ -302,7 +194,6 @@ def extract_and_build_scan_pack(
     )
     die_diag = math.hypot(max(1.0, die_bbox[2] - die_bbox[0]), max(1.0, die_bbox[3] - die_bbox[1]))
 
-    # 1. Gather CLI + resolver scan DEF paths and DFT element specs
     all_scan_defs: list[Path] = [Path(p) for p in scan_def_paths if p]
     all_specs: list[ScanElementSpec] = list(explicit_specs)
     eff_source_tool: ScanSourceTool = source_tool
@@ -347,7 +238,6 @@ def extract_and_build_scan_pack(
         if res_tool != "def" or eff_source_tool == "def":
             eff_source_tool = res_tool
 
-    # Deduplicate scan DEF paths preserving order
     unique_scan_defs: list[Path] = []
     seen_def_paths: set[Path] = set()
     for p in all_scan_defs:
@@ -356,7 +246,6 @@ def extract_and_build_scan_pack(
             seen_def_paths.add(rp)
             unique_scan_defs.append(rp)
 
-    # 2. Parse SCANCHAINS from standalone Scan DEFs (or indexed inline SCANCHAINS in main DEF)
     parsed_chains: list[ParsedScanChain] = []
     has_scan_def = False
     if unique_scan_defs:
@@ -397,9 +286,6 @@ def extract_and_build_scan_pack(
     if not parsed_chains and not all_specs:
         return None
 
-    # 3. Single streaming pass over main DEF COMPONENTS to resolve:
-    #    - coordinates of all scan chain nodes + start/stop instances
-    #    - bboxes/centroids/counts of all ScanElementSpec hierarchy prefixes & exact instances
     needed_chain_insts: set[str] = set()
     for ch in parsed_chains:
         if ch.start_inst and not ch.start_is_pin:
@@ -409,30 +295,24 @@ def extract_and_build_scan_pack(
         for nd in ch.nodes:
             needed_chain_insts.add(nd.inst_name)
 
-    # Build exact & prefix matchers for ScanElementSpec
     exact_spec_idx: dict[str, list[int]] = {}
-    prefix_specs: list[tuple[str, str, int]] = []  # (prefix_exact, prefix_slash, spec_idx)
+    prefix_specs: list[tuple[str, str, int]] = []
     for idx, sp in enumerate(all_specs):
         hp = sp.hier_path.strip("/")
         exact_spec_idx.setdefault(hp, []).append(idx)
         prefix_specs.append((hp, hp + "/", idx))
-    # Index prefix specs by first path segment for O(1) rejection of non-DFT cells
     prefix_by_root: dict[str, list[tuple[str, int]]] = {}
     for hp, hp_slash, idx in prefix_specs:
         root_seg = hp.split("/", 1)[0]
         prefix_by_root.setdefault(root_seg, []).append((hp_slash, idx))
 
-    # Accumulators per spec: [count, min_x, min_y, max_x, max_y, sum_x, sum_y]
     spec_acc: list[list[float]] = [[0.0, float("inf"), float("inf"), float("-inf"), float("-inf"), 0.0, 0.0] for _ in all_specs]
     inst_coords: dict[str, tuple[float, float]] = {}
 
-    # Seed macro coordinates too (in case a scan start/stop or DFT block is a Hard Macro)
-    macro_coords: dict[str, tuple[float, float, float, float]] = {}
     for m in scene.macros:
         ow, oh = oriented_size(m.width, m.height, m.orient)
         mx0, my0, mx1, my1 = m.llx, m.lly, m.llx + ow, m.lly + oh
         mcx, mcy = 0.5 * (mx0 + mx1), 0.5 * (my0 + my1)
-        macro_coords[m.inst_name] = (mx0, my0, mx1, my1)
         if m.inst_name in needed_chain_insts:
             inst_coords[m.inst_name] = (mcx, mcy)
         if m.inst_name in exact_spec_idx:
@@ -446,106 +326,58 @@ def extract_and_build_scan_pack(
                 acc[5] += mcx
                 acc[6] += mcy
 
-    # Stream main DEF COMPONENTS once (Rust parallel mmap / .def.gz fast path with Python fallback)
+    rs_mod = require_rust_accel()
     if needed_chain_insts or all_specs:
-        rs_mod = get_rust_accel()
-        used_rust_comp = False
-        if rs_mod is not None and hasattr(rs_mod, "scan_def_components_for_scan_rs"):
-            comp_ranges_rs = (
-                list(getattr(def_section_index, "comp_ranges", ()) or ())
-                if def_section_index is not None
-                else []
-            )
-            dbu_rs = float(getattr(def_section_index, "dbu", 0.0) or 0.0) if def_section_index is not None else 0.0
-            if dbu_rs <= 0.0:
-                if hasattr(rs_mod, "index_def_sections_rs"):
-                    idx_tmp = rs_mod.index_def_sections_rs(str(def_path))
-                    dbu_rs = float(idx_tmp.get("dbu") or 1000.0)
-                    if not comp_ranges_rs:
-                        comp_ranges_rs = list(idx_tmp.get("comp_ranges") or ())
-                else:
-                    dbu_rs = 1000.0
-            master_half_wh: dict[bytes, tuple[float, float]] = {}
-            if lef_macros:
-                for mname, minfo in lef_macros.items():
-                    if not minfo:
-                        continue
-                    w = float(minfo.get("width") or minfo.get("width_um") or 0.0)
-                    h = float(minfo.get("height") or minfo.get("height_um") or 0.0)
-                    if w > 0.0 and h > 0.0:
-                        master_half_wh[mname.encode("utf-8")] = (0.5 * w, 0.5 * h)
-            needed_b = [s.encode("utf-8") for s in needed_chain_insts]
-            exact_b = {k.encode("utf-8"): v for k, v in exact_spec_idx.items()}
-            prefix_b = {
-                k.encode("utf-8"): [(hp_s.encode("utf-8"), sidx) for hp_s, sidx in v]
-                for k, v in prefix_by_root.items()
-            }
-            eff_w = min(workers or (os.cpu_count() or 4), 16)
-            rs_coords, rs_accs = rs_mod.scan_def_components_for_scan_rs(
-                str(def_path),
-                comp_ranges_rs,
-                dbu_rs,
-                master_half_wh,
-                needed_b,
-                exact_b,
-                prefix_b,
-                len(all_specs),
-                eff_w,
-            )
-            inst_coords.update(rs_coords)
-            for sidx, r_acc in enumerate(rs_accs):
-                if r_acc[0] > 0.0:
-                    acc = spec_acc[sidx]
-                    acc[0] += r_acc[0]
-                    acc[1] = min(acc[1], r_acc[1])
-                    acc[2] = min(acc[2], r_acc[2])
-                    acc[3] = max(acc[3], r_acc[3])
-                    acc[4] = max(acc[4], r_acc[4])
-                    acc[5] += r_acc[5]
-                    acc[6] += r_acc[6]
-            used_rust_comp = True
+        comp_ranges_rs = (
+            list(getattr(def_section_index, "comp_ranges", ()) or ())
+            if def_section_index is not None
+            else []
+        )
+        dbu_rs = float(getattr(def_section_index, "dbu", 0.0) or 0.0) if def_section_index is not None else 0.0
+        if dbu_rs <= 0.0:
+            idx_tmp = rs_mod.index_def_sections_rs(str(def_path))
+            dbu_rs = float(idx_tmp.get("dbu") or 1000.0)
+            if not comp_ranges_rs:
+                comp_ranges_rs = list(idx_tmp.get("comp_ranges") or ())
+        master_half_wh: dict[bytes, tuple[float, float]] = {}
+        if lef_macros:
+            for mname, minfo in lef_macros.items():
+                if not minfo:
+                    continue
+                w = float(minfo.get("width") or minfo.get("width_um") or 0.0)
+                h = float(minfo.get("height") or minfo.get("height_um") or 0.0)
+                if w > 0.0 and h > 0.0:
+                    master_half_wh[mname.encode("utf-8")] = (0.5 * w, 0.5 * h)
+        needed_b = [s.encode("utf-8") for s in needed_chain_insts]
+        exact_b = {k.encode("utf-8"): v for k, v in exact_spec_idx.items()}
+        prefix_b = {
+            k.encode("utf-8"): [(hp_s.encode("utf-8"), sidx) for hp_s, sidx in v]
+            for k, v in prefix_by_root.items()
+        }
+        eff_w = min(workers or (os.cpu_count() or 4), 16)
+        rs_coords, rs_accs = rs_mod.scan_def_components_for_scan_rs(
+            str(def_path),
+            comp_ranges_rs,
+            dbu_rs,
+            master_half_wh,
+            needed_b,
+            exact_b,
+            prefix_b,
+            len(all_specs),
+            eff_w,
+        )
+        inst_coords.update(rs_coords)
+        for sidx, r_acc in enumerate(rs_accs):
+            if r_acc[0] > 0.0:
+                acc = spec_acc[sidx]
+                acc[0] += r_acc[0]
+                acc[1] = min(acc[1], r_acc[1])
+                acc[2] = min(acc[2], r_acc[2])
+                acc[3] = max(acc[3], r_acc[3])
+                acc[4] = max(acc[4], r_acc[4])
+                acc[5] += r_acc[5]
+                acc[6] += r_acc[6]
 
-        if not used_rust_comp:
-            for inst_name, _master, cx, cy in iter_def_placed_components(def_path, lef_macros=lef_macros):
-                if inst_name in needed_chain_insts:
-                    inst_coords[inst_name] = (cx, cy)
-                if exact_spec_idx:
-                    hit_exact = exact_spec_idx.get(inst_name)
-                    if hit_exact:
-                        for sidx in hit_exact:
-                            acc = spec_acc[sidx]
-                            acc[0] += 1.0
-                            if cx < acc[1]:
-                                acc[1] = cx
-                            if cy < acc[2]:
-                                acc[2] = cy
-                            if cx > acc[3]:
-                                acc[3] = cx
-                            if cy > acc[4]:
-                                acc[4] = cy
-                            acc[5] += cx
-                            acc[6] += cy
-                if prefix_by_root:
-                    slash_pos = inst_name.find("/")
-                    if slash_pos > 0:
-                        cand = prefix_by_root.get(inst_name[:slash_pos])
-                        if cand:
-                            for hp_slash, sidx in cand:
-                                if inst_name.startswith(hp_slash):
-                                    acc = spec_acc[sidx]
-                                    acc[0] += 1.0
-                                    if cx < acc[1]:
-                                        acc[1] = cx
-                                    if cy < acc[2]:
-                                        acc[2] = cy
-                                    if cx > acc[3]:
-                                        acc[3] = cx
-                                    if cy > acc[4]:
-                                        acc[4] = cy
-                                    acc[5] += cx
-                                    acc[6] += cy
-
-    # 4. Prepare Pin & Macro spatial helpers
     pin_by_name: dict[str, PinMarker] = {p.name: p for p in scene.pins}
     all_pins_xy: list[tuple[str, float, float]] = [(p.name, float(p.x), float(p.y)) for p in scene.pins]
     hard_macros_strict: list[tuple[float, float, float, float, str]] = []
@@ -563,7 +395,6 @@ def extract_and_build_scan_pack(
 
     cts_anchors = _extract_cts_clock_anchors(cts_pack)
 
-    # 5. Build ScanElementEntry lists (OCC separated from other DFT elements)
     occ_elements: list[ScanElementEntry] = []
     dft_elements: list[ScanElementEntry] = []
     occ_id_seq = 0
@@ -579,7 +410,6 @@ def extract_and_build_scan_pack(
         cy = acc[6] / cnt
         intra_span = math.hypot(max(0.0, bx1 - bx0), max(0.0, by1 - by0))
 
-        # Match CTS clock domain anchor if available
         cts_root_um: tuple[float, float] | None = None
         cts_dist_um: float | None = None
         if sp.clock_domain and cts_anchors:
@@ -594,7 +424,6 @@ def extract_and_build_scan_pack(
                 cts_root_um = (round(anchor[0], 2), round(anchor[1], 2))
                 cts_dist_um = round(abs(cx - anchor[0]) + abs(cy - anchor[1]), 2)
 
-        # Match related pin or nearest boundary pin (especially useful for EDT & WBR)
         nearest_pin_name: str | None = None
         nearest_pin_um: float | None = None
         nearest_pin_pos_um: tuple[float, float] | None = None
@@ -655,7 +484,6 @@ def extract_and_build_scan_pack(
         else:
             dft_elements.append(entry)
 
-    # 6. Compute Scan Chain physical metrics & polylines
     long_hop_thresh = round(max(50.0, die_diag * 0.08), 1)
     chains_with_polylines: list[tuple[ScanChainSummary, bytes | None]] = []
     top_long_hops: list[ScanLongHopEntry] = []
@@ -674,8 +502,7 @@ def extract_and_build_scan_pack(
     total_long_hops = 0
     total_cross_macro = 0
 
-    rs_scan_mod = get_rust_accel()
-    if rs_scan_mod is not None and hasattr(rs_scan_mod, "compute_scan_chains_metrics_rs") and parsed_chains:
+    if parsed_chains:
         rs_chains_in = [
             (
                 ch.name,
@@ -693,7 +520,7 @@ def extract_and_build_scan_pack(
         ]
         pin_coords_rs = {p.name: (float(p.x), float(p.y)) for p in scene.pins}
         eff_w = min(workers or (os.cpu_count() or 4), 16)
-        rs_out = rs_scan_mod.compute_scan_chains_metrics_rs(
+        rs_out = rs_mod.compute_scan_chains_metrics_rs(
             rs_chains_in,
             inst_coords,
             pin_coords_rs,
@@ -765,219 +592,6 @@ def extract_and_build_scan_pack(
         g_max = float(rs_out["g_max"])
         total_long_hops = int(rs_out["total_long_hops"])
         total_cross_macro = int(rs_out["total_cross_macro"])
-    elif parsed_chains:
-        all_hop_dists: list[float] = []
-        long_hop_candidates: list[ScanLongHopEntry] = []
-        part_acc: dict[str, dict[str, Any]] = {}
-        matched_scan_ff_set: set[str] = set()
-        chain_bit_counts: list[int] = []
-        detour_list: list[float] = []
-
-        for cid, ch in enumerate(parsed_chains):
-            poly_coords: list[tuple[float, float]] = []
-            poly_flags: list[int] = []
-            ff_coords: list[tuple[float, float]] = []
-
-            start_label: str | None = None
-            if ch.start_is_pin and ch.start_pin:
-                start_label = f"PIN:{ch.start_pin}"
-                pm = pin_by_name.get(ch.start_pin)
-                if pm is not None:
-                    poly_coords.append((float(pm.x), float(pm.y)))
-                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-            elif ch.start_inst:
-                start_label = ch.start_inst
-                xy = inst_coords.get(ch.start_inst)
-                if xy is not None:
-                    poly_coords.append(xy)
-                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-
-            ordered_cnt = 0
-            floating_cnt = 0
-            unresolved_cnt = 0
-            chain_bits = 0
-            for nd in ch.nodes:
-                chain_bits += nd.bits
-                if nd.is_ordered:
-                    ordered_cnt += 1
-                else:
-                    floating_cnt += 1
-                xy = inst_coords.get(nd.inst_name)
-                if xy is None:
-                    unresolved_cnt += 1
-                    continue
-                matched_scan_ff_set.add(nd.inst_name)
-                ff_coords.append(xy)
-                poly_coords.append(xy)
-                poly_flags.append(SCAN_NODE_FLAG_ORDERED if nd.is_ordered else 0)
-
-            stop_label: str | None = None
-            if ch.stop_is_pin and ch.stop_pin:
-                stop_label = f"PIN:{ch.stop_pin}"
-                pm = pin_by_name.get(ch.stop_pin)
-                if pm is not None:
-                    poly_coords.append((float(pm.x), float(pm.y)))
-                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-            elif ch.stop_inst:
-                stop_label = ch.stop_inst
-                xy = inst_coords.get(ch.stop_inst)
-                if xy is not None:
-                    poly_coords.append(xy)
-                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-
-            unresolved_total += unresolved_cnt
-            total_scan_bits += chain_bits
-            if chain_bits > 0:
-                chain_bit_counts.append(chain_bits)
-
-            hop_dists: list[float] = []
-            ch_wl = 0.0
-            ch_long = 0
-            ch_cross = 0
-            for h_idx in range(len(poly_coords) - 1):
-                x0, y0 = poly_coords[h_idx]
-                x1, y1 = poly_coords[h_idx + 1]
-                d_man = abs(x1 - x0) + abs(y1 - y0)
-                ch_wl += d_man
-                hop_dists.append(d_man)
-                all_hop_dists.append(d_man)
-
-                crossed_name: str | None = None
-                if hard_macros_strict and d_man > 2.0:
-                    for mx0, my0, mx1, my1, mname in hard_macros_strict:
-                        if _segment_intersects_aabb(x0, y0, x1, y1, mx0, my0, mx1, my1):
-                            crossed_name = mname
-                            break
-                is_cross = crossed_name is not None
-                is_long = d_man >= long_hop_thresh
-                if is_cross:
-                    ch_cross += 1
-                    poly_flags[h_idx] |= SCAN_NODE_FLAG_CROSS_MACRO
-                if is_long:
-                    ch_long += 1
-                    poly_flags[h_idx] |= SCAN_NODE_FLAG_LONG_HOP
-                if is_long or is_cross:
-                    long_hop_candidates.append(
-                        ScanLongHopEntry(
-                            chain_id=cid,
-                            chain_name=ch.name,
-                            hop_index=h_idx,
-                            x0_um=round(x0, 2),
-                            y0_um=round(y0, 2),
-                            x1_um=round(x1, 2),
-                            y1_um=round(y1, 2),
-                            manhattan_um=round(d_man, 2),
-                            crosses_macro=is_cross,
-                            crossed_macro_name=crossed_name,
-                        )
-                    )
-
-            mst_lb = _compute_mst_manhattan_lb(poly_coords) if len(poly_coords) >= 2 else 0.0
-            detour = round(max(1.0, ch_wl / max(mst_lb, 1.0)), 2) if len(poly_coords) >= 2 and ch_wl > 0 else 1.0
-            if len(poly_coords) >= 2:
-                detour_list.append(detour)
-
-            mean_hop = (ch_wl / len(hop_dists)) if hop_dists else 0.0
-            if hop_dists:
-                sh = sorted(hop_dists)
-                p95_hop = sh[min(len(sh) - 1, int(0.95 * (len(sh) - 1)))]
-                max_hop = sh[-1]
-            else:
-                p95_hop = 0.0
-                max_hop = 0.0
-
-            cbbox: tuple[float, float, float, float] | None = None
-            if poly_coords:
-                xs = [c[0] for c in poly_coords]
-                ys = [c[1] for c in poly_coords]
-                cbbox = (round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2))
-
-            poly_bytes = (
-                encode_scan_chain_polyline(poly_coords, poly_flags, die_bbox)
-                if len(poly_coords) >= 2
-                else None
-            )
-
-            total_wl += ch_wl
-            total_long_hops += ch_long
-            total_cross_macro += ch_cross
-
-            pname = ch.partition or "default"
-            pa = part_acc.setdefault(
-                pname,
-                {"chains": 0, "ffs": 0, "bits": 0, "wl": 0.0, "bbox": None},
-            )
-            pa["chains"] += 1
-            pa["ffs"] += len(ch.nodes)
-            pa["bits"] += chain_bits
-            pa["wl"] += ch_wl
-            if cbbox is not None:
-                prev_b = pa["bbox"]
-                if prev_b is None:
-                    pa["bbox"] = list(cbbox)
-                else:
-                    prev_b[0] = min(prev_b[0], cbbox[0])
-                    prev_b[1] = min(prev_b[1], cbbox[1])
-                    prev_b[2] = max(prev_b[2], cbbox[2])
-                    prev_b[3] = max(prev_b[3], cbbox[3])
-
-            summary = ScanChainSummary(
-                id=cid,
-                name=ch.name[:200],
-                partition=ch.partition[:160] if ch.partition else None,
-                start_name=start_label[:200] if start_label else None,
-                stop_name=stop_label[:200] if stop_label else None,
-                node_count=len(poly_coords),
-                ff_count=len(ch.nodes),
-                bit_count=chain_bits,
-                ordered_count=ordered_cnt,
-                floating_count=floating_cnt,
-                unresolved_count=unresolved_cnt,
-                bbox_um=cbbox,
-                total_wl_um=round(ch_wl, 2),
-                mst_lb_um=round(mst_lb, 2),
-                detour_ratio=detour,
-                mean_hop_um=round(mean_hop, 2),
-                p95_hop_um=round(p95_hop, 2),
-                max_hop_um=round(max_hop, 2),
-                long_hop_count=ch_long,
-                cross_macro_hop_count=ch_cross,
-            )
-            chains_with_polylines.append((summary, poly_bytes))
-
-        long_hop_candidates.sort(key=lambda h: (not h.crosses_macro, -h.manhattan_um))
-        top_long_hops = long_hop_candidates[:400]
-        partitions = [
-            ScanPartitionSummary(
-                name=pname[:160],
-                chain_count=int(pa["chains"]),
-                ff_count=int(pa["ffs"]),
-                bit_count=int(pa["bits"]),
-                total_wl_um=round(float(pa["wl"]), 2),
-                bbox_um=(
-                    round(pa["bbox"][0], 2),
-                    round(pa["bbox"][1], 2),
-                    round(pa["bbox"][2], 2),
-                    round(pa["bbox"][3], 2),
-                )
-                if pa["bbox"] is not None
-                else None,
-            )
-            for pname, pa in sorted(part_acc.items(), key=lambda kv: (-kv[1]["chains"], kv[0]))
-        ]
-        matched_n = len(matched_scan_ff_set)
-        min_bits = min(chain_bit_counts) if chain_bit_counts else 0
-        max_bits = max(chain_bit_counts) if chain_bit_counts else 0
-        if chain_bit_counts:
-            sb = sorted(chain_bit_counts)
-            mid = len(sb) // 2
-            median_bits = float(sb[mid] if len(sb) % 2 == 1 else 0.5 * (sb[mid - 1] + sb[mid]))
-            imbalance_pct = round(((max_bits - min_bits) / max_bits) * 100.0, 2) if max_bits > 0 else 0.0
-        if all_hop_dists:
-            sah = sorted(all_hop_dists)
-            g_p95 = round(sah[min(len(sah) - 1, int(0.95 * (len(sah) - 1)))], 2)
-            g_max = round(sah[-1], 2)
-        mean_detour = round(sum(detour_list) / len(detour_list), 2) if detour_list else 1.0
 
     non_scan_ffs: int | None = None
     scan_cov_pct: float | None = None

@@ -10,7 +10,6 @@
 .fp-custom-shot-foot input[type="text"] { flex: 1; min-width: 0; height: 26px; padding: 0 7px; font-size: var(--text-caption); }
 .fp-chk-thumb.is-wide { width: 148px; height: 92px; }
 .fp-chk-thumb.is-wide img { object-fit: contain; background: #fff; }
-.fp-scope-switch button { display: inline-flex; align-items: center; gap: 4px; }
 
 /* ── Step-by-Step Checklist Wizard & Step 1 Data Chain Workbench ──────────── */
 .fp-wiz-body { gap: 8px; }

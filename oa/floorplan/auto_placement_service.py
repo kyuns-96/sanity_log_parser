@@ -15,10 +15,8 @@ from common.floorplan.auto_placement_pack import (
     PnrFeedbackModel,
     SaveAutoPlacementDecisionInput,
     build_auto_placement_input,
-    evaluate_placement_metrics,
     synthesize_input_pack_from_scene,
 )
-from common.floorplan.models import MacroOverride
 from oa.floorplan.auto_placement_store import (
     MAX_CONCURRENT_PLACEMENT_JOBS,
     claim_specific_placement_job,
@@ -43,12 +41,6 @@ from oa.floorplan.auto_placement_worker import (
 _LOG = logging.getLogger(__name__)
 # Hard server-side concurrency cap (1-2 placement jobs simultaneously on 4-CPU / 8GB RAM host)
 _LOCAL_JOB_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_PLACEMENT_JOBS)
-
-
-class EvaluateLivePlacementInput(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    placements: list[dict[str, Any]] = Field(default_factory=list, max_length=4000)
-    request: AutoPlacementRequest = Field(default_factory=AutoPlacementRequest)
 
 
 class TopAutoPartitionInput(BaseModel):
@@ -115,9 +107,7 @@ def _load_input_pack_or_synthesize(
 def get_auto_placement_input_status(service: Any, fp_version_id: UUID) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
-        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=False)
+        fp_row, _ = service.authorize_fp_version(conn, fp_version_id, write=False)
         return get_input_pack_status(conn, schema, fp_row)
 
 
@@ -243,9 +233,7 @@ def submit_auto_placement_job(
     schema = service.db.raw.settings.db_schema
     req_dict = body.model_dump(mode="python")
     with service.db.connect() as conn:
-        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=True)
+        fp_row, _ = service.authorize_fp_version(conn, fp_version_id, write=True)
         job = enqueue_placement_job(conn, schema, fp_row, req_dict, actor)
 
     job_id = str(job["job_id"])
@@ -274,9 +262,7 @@ def submit_auto_placement_job(
 def list_auto_placement_jobs(service: Any, fp_version_id: UUID) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
-        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=False)
+        fp_row, _ = service.authorize_fp_version(conn, fp_version_id, write=False)
         jobs = list_jobs_for_version(conn, schema, fp_row)
         return {"jobs": jobs}
 
@@ -291,9 +277,7 @@ def _authorize_artifact_project(
 ) -> None:
     """Fail-closed project authorization for artifact-backed job/decision endpoints."""
     if fp_version_id:
-        fp_row = service.db.record(conn, UUID(str(fp_version_id)), kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=write)
+        service.authorize_fp_version(conn, fp_version_id, write=write)
         return
     if area_project_id:
         proj = service.db.record(conn, UUID(str(area_project_id)), kind="project")
@@ -339,21 +323,6 @@ def cancel_auto_placement_job(service: Any, job_id: str, actor: str) -> dict[str
         return {"job_id": job_id, "status": "cancelled", "metadata": meta}
 
 
-def evaluate_auto_placement_live(
-    service: Any,
-    fp_version_id: UUID,
-    body: EvaluateLivePlacementInput,
-) -> dict[str, Any]:
-    schema = service.db.raw.settings.db_schema
-    req_dict = body.request.model_dump(mode="python")
-    with service.db.connect() as conn:
-        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=False)
-        input_pack = _load_input_pack_or_synthesize(service, conn, schema, fp_row, req_dict)
-    return evaluate_placement_metrics(input_pack, body.placements, req_dict)
-
-
 def save_auto_placement_decision(
     service: Any,
     fp_version_id: UUID,
@@ -376,9 +345,7 @@ def save_auto_placement_decision(
 
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
-        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=True)
+        fp_row, _ = service.authorize_fp_version(conn, fp_version_id, write=True)
         decision_doc = {
             "decision_id": str(uuid4()),
             "job_id": body.job_id,
@@ -422,9 +389,7 @@ def record_auto_placement_pnr_feedback(
 def list_auto_placement_decisions(service: Any, fp_version_id: UUID) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
-        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-        proj = service.db.record(conn, fp_row["project_id"], kind="project")
-        service.authorize(conn, proj, write=False)
+        fp_row, _ = service.authorize_fp_version(conn, fp_version_id, write=False)
         return {"decisions": list_decisions_for_version(conn, schema, fp_row)}
 
 

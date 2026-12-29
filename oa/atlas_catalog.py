@@ -29,11 +29,12 @@ def fail(code: str = "REQUEST_CONFLICT"):
 
 
 class AtlasCatalog:
-    def __init__(self, db, actor):
+    def __init__(self, db, actor, *, access_store=None, admin_direct: bool = False):
         self.db, self.actor = db, actor
         self.ws = WorkspaceStore(db)
         self.local = actor.auth_method == "local_token"
-        self.access = getattr(actor, "access", None)
+        self.access = access_store if access_store is not None else getattr(actor, "access", None)
+        self._admin_direct = admin_direct
         self._meta_by_version: dict[str, dict] | None = None
         self._processes: list[dict] | None = None
         self._area_bindings: list[dict] | None = None
@@ -56,7 +57,7 @@ class AtlasCatalog:
         if manage and not self.can_manage:
             fail("FORBIDDEN")
         row = self.ws.get("WS_PROJECT", project_id)
-        if not self.local:
+        if not self.local and not (manage and self._admin_direct):
             registry = self.access.catalog(include_hidden=bool(manage and self.can_manage))
             if project_id not in {p["id"] for p in registry["projects"]}:
                 fail("RESOURCE_NOT_FOUND")
