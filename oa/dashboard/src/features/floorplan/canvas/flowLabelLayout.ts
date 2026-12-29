@@ -1,3 +1,4 @@
+import { textWidth } from '../flowchartLayout'
 import type { ModuleLayer } from '../moduleContours'
 import type { ColorBy } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
@@ -7,6 +8,9 @@ import {
   type DataFlowEdgeStyle,
   type DataFlowStepPlan,
   type FlowStepMode,
+  type FlowView,
+  currentFlowView,
+  flowViewsOf,
 } from '../mermaidDataPath'
 import type {
   BistVisualGroup,
@@ -18,6 +22,9 @@ import {
   computeShortLabels,
   distPointToBox,
 } from './helpers'
+
+const TAG_H = 17
+const TAG_FONT = 11
 
 export interface ComputeCellLabelLayoutParams {
   cellLegendItems: CellLegendItem[]
@@ -100,11 +107,6 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
     const numMode = cellLabelMode === 'number'
     const showGroupOrder = groupOrderByKey.size >= 2
     const stepIsolated = Boolean(hasMermaidFlow && flowStepMode !== 'all' && stepActiveKeys && stepActiveKeys.size > 0)
-    const anchoredGroupCount = hasMermaidFlow
-      ? cellLegendItems.filter(it => Boolean(it.layer.groupId || it.groupName) && Boolean(it.anchor)).length
-      : 0
-    // In full-overview mode with many Mermaid blocks, default to compact numbered dots so labels never erase the floorplan.
-    const compactAllOverview = Boolean(hasMermaidFlow && flowStepMode === 'all' && cellLabelMode === 'auto' && anchoredGroupCount > 8)
 
     type Candidate = {
       kind: 'module' | 'bist'
@@ -119,6 +121,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
       isGroup: boolean
       grpOrder: number | undefined
       isNumOnly: boolean
+      /** A plain name on the floorplan, for the blocks of a Mermaid diagram. */
+      isTag: boolean
       stepRole: 'from' | 'to' | 'both' | null
       isStepTrail: boolean
       hasManualOffset: boolean
@@ -156,8 +160,9 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
       const manualOff = groupPillOffsets[key]
       const rawAx = (anchor.x - vbX) * invK
       const rawAy = (-anchor.y - vbY) * invK
-      const ax = manualOff ? (anchor.x + manualOff[0] - vbX) * invK : rawAx
-      const ay = manualOff ? (-(anchor.y + manualOff[1]) - vbY) * invK : rawAy
+      const at = (hasMermaidFlow && entry.mark) || anchor
+      const ax = manualOff ? (anchor.x + manualOff[0] - vbX) * invK : (at.x - vbX) * invK
+      const ay = manualOff ? (-(anchor.y + manualOff[1]) - vbY) * invK : (-at.y - vbY) * invK
       if (ax < -40 || ax > W + 40 || ay < -40 || ay > H + 40) return null
       const [bx0, by0, bx1, by1] = anchor.bbox
       const sbx0 = (bx0 - vbX) * invK
@@ -171,10 +176,11 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         ? groupName
         : (useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path))
       const isNumOnly = Boolean((numMode || opts?.forceNumOnly) && grpOrder)
-      const pillH = isNumOnly ? (opts?.isStepTrail ? 18 : 22) : 20
+      const isTag = hasMermaidFlow && isGroup && !isNumOnly
+      const pillH = isNumOnly ? (hasMermaidFlow || opts?.isStepTrail ? 16 : 22) : isTag ? TAG_H : 20
       const maxW = useFullPath ? 260 : 176
       const extraLeft = isGroup && showGroupOrder ? 30 : 22
-      const pillW = isNumOnly ? pillH : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
+      const pillW = isNumOnly ? pillH : isTag ? Math.min(maxW, Math.ceil(textWidth(label, TAG_FONT)) + 25) : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
       const isFrom = Boolean(stepIsolated && stepFromKeys?.has(key))
       const isTo = Boolean(stepIsolated && stepToKeys?.has(key))
       const stepRole: 'from' | 'to' | 'both' | null = isFrom && isTo ? 'both' : isFrom ? 'from' : isTo ? 'to' : null
@@ -191,6 +197,7 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         isGroup,
         grpOrder,
         isNumOnly,
+        isTag,
         stepRole,
         isStepTrail: Boolean(opts?.isStepTrail),
         hasManualOffset: Boolean(manualOff),
@@ -252,6 +259,7 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         isGroup: true,
         grpOrder: undefined,
         isNumOnly: false,
+        isTag: false,
         stepRole: null,
         isStepTrail: false,
         hasManualOffset: Boolean(manualOff),
@@ -299,8 +307,6 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
             return []
           }
         }
-      } else if (compactAllOverview && isGroupEntry && !isDirectFocus) {
-        forceNumOnly = true
       }
       const useFullPath = entry.key === selectedModule || (onlyFocus && entry.key === hoveredModule)
       const cand = makeCandidate(entry, useFullPath, { forceNumOnly, forceDimmed, isStepTrail })
@@ -339,6 +345,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
       bistController: string | null
       bistCtrlMacroCount: number
       isNumOnly: boolean
+      /** A plain name on the floorplan, for the blocks of a Mermaid diagram. */
+      isTag: boolean
       stepRole: 'from' | 'to' | 'both' | null
       isStepTrail: boolean
       hasManualOffset: boolean
@@ -401,7 +409,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
 
     let fallbackIdx = 0
     for (const item of candidates) {
-      const { ax, ay, rawAx, rawAy, pillW, pillH, compact, isGroup, isNumOnly, hasManualOffset, selected, sbx0, sby0, sbx1, sby1 } = item
+      const { ax, ay, rawAx, rawAy, compact, isGroup, hasManualOffset, selected, sbx0, sby0, sbx1, sby1 } = item
+      let { pillW, pillH } = item
       const clampX = (x: number) => Math.max(pad, Math.min(W - pillW - pad, x))
       const clampY = (y: number) => Math.max(pad, Math.min(H - pillH - pad, y))
 
@@ -410,7 +419,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         // Respect exact user-dragged position without snapping away
         chosen = [clampX(ax - pillW / 2), clampY(ay - pillH / 2)]
       } else {
-        const slots = slotsFor(ax, ay, pillW, pillH, compact, isGroup)
+        // A name that drifts away reads as the name of the block it lands on, so tags stay on their own.
+        const slots = slotsFor(ax, ay, pillW, pillH, compact, isGroup).slice(0, item.isTag ? 3 : undefined)
         for (let si = 0; si < slots.length; si++) {
           const [cx, cy] = slots[si]
           if (!compact && !isGroup && si > 0 && (cx + pillW < sbx0 || cx > sbx1 || cy + pillH < sby0 || cy > sby1)) {
@@ -422,7 +432,13 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
           }
         }
         if (!chosen) {
-          if (isGroup || selected || onlyFocus || numMode) {
+          if (item.isTag && item.grpOrder && !item.focused) {
+            // No room for the name here: its number, until zooming in makes room.
+            item.isNumOnly = true
+            item.isTag = false
+            pillW = pillH = 16
+            chosen = [clampX(ax - 8), clampY(ay - 8)]
+          } else if (isGroup || selected || onlyFocus || numMode) {
             // Keep colored groups visible even if many share an identical centroid
             const shiftY = isGroup ? ((fallbackIdx++ % 4) + 1) * (pillH + 6) : 0
             chosen = [clampX(ax - pillW / 2), clampY(ay - pillH / 2 - shiftY)]
@@ -446,7 +462,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         bistMaxSpanUm: item.bistMaxSpanUm,
         bistController: item.bistController,
         bistCtrlMacroCount: item.bistCtrlMacroCount,
-        isNumOnly,
+        isNumOnly: item.isNumOnly,
+        isTag: item.isTag,
         stepRole: item.stepRole,
         isStepTrail: item.isStepTrail,
         hasManualOffset,
@@ -487,6 +504,7 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
           bistController: null,
           bistCtrlMacroCount: 0,
           isNumOnly: hovCand.isNumOnly,
+          isTag: hovCand.isTag,
           stepRole: hovCand.stepRole,
           isStepTrail: hovCand.isStepTrail,
           hasManualOffset: hovCand.hasManualOffset,
@@ -523,6 +541,7 @@ export interface ComputeGroupFlowOverlayParams {
   ctsView?: CtsViewState | null
   layersDatapaths: boolean
   flowEdges?: readonly DataFlowEdge[]
+  flowView?: FlowView | null
   flowStepMode?: FlowStepMode
   stepPlan?: DataFlowStepPlan | null
   activeStepIndex?: number
@@ -542,9 +561,6 @@ export interface ComputeGroupFlowOverlayParams {
   draggingFlowId: string | null
 }
 
-/** With more arrows than this, bit widths show only on the arrows of the block or arrow pointed at. */
-const MAX_LABELED_ARROWS = 12
-
 export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
   const {
     cellLegendItems,
@@ -553,6 +569,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     ctsView,
     layersDatapaths,
     flowEdges,
+    flowView = null,
     flowStepMode = 'all',
     stepPlan = null,
     activeStepIndex = 0,
@@ -581,6 +598,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     )
     const currentStep = isStepIsolated && stepPlan ? stepPlan.steps[activeStepIndex - 1] : null
 
+    const mainIds = new Set((flowViewsOf(flowEdges || [])[0]?.edges || []).map(e => e.id))
     const activeDagEdges: Array<{ edge: DataFlowEdge; isTrail: boolean; stepIndex: number | null }> = []
     if (isStepIsolated && stepPlan && currentStep) {
       const currentIds = new Set(currentStep.edges.map(e => e.id))
@@ -598,10 +616,10 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         activeDagEdges.push({ edge: e, isTrail: false, stepIndex: currentStep.index })
       }
     } else if (hasExplicitDag) {
-      // The flowchart shows the whole flow; the drawing adds only the arrows being pointed at.
       const pointed = draggingFlowId || hoveredFlowSegId
+      const inView = new Set((currentFlowView(flowEdges || [], flowView)?.edges || []).map(e => e.id))
       for (const e of flowEdges || []) {
-        if (e.id !== pointed && !(hasFocus && linkedGroupKeys([e], activeFocusModule).size)) continue
+        if (!inView.has(e.id) && e.id !== pointed && !(hasFocus && linkedGroupKeys([e], activeFocusModule).size)) continue
         activeDagEdges.push({ edge: e, isTrail: false, stepIndex: stepPlan?.edgeStepIndex.get(e.id) ?? null })
       }
     }
@@ -653,7 +671,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       isDetour: boolean
       stepIndex: number | null
       isTrail: boolean
-      denseBg: boolean
+      /** On the main path: drawn stronger than the rest. */
+      main: boolean
     }
     if (isCtsOn || !layers.datapaths || orderedGroups.length < 2 || !(k > 0)) {
       return {
@@ -715,8 +734,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           hasPill: true,
           hasManualOffset: placed.hasManualOffset,
           shape: placed.isNumOnly ? 'circle' : 'rect',
-          hw: placed.pillW * 0.5 + 4,
-          hh: placed.pillH * 0.5 + 4,
+          hw: placed.pillW * 0.5 + 3,
+          hh: placed.pillH * 0.5 + 3,
           color: g.layer.color,
           dimmed: nodeDimmed,
         }]
@@ -762,6 +781,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       isDetour: boolean
       stepIndex: number | null
       isTrail: boolean
+      main: boolean
     }
     const edgeSpecs: EdgeSpec[] = []
     if (hasExplicitDag) {
@@ -782,6 +802,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           isDetour: Boolean(detourEdgeIds?.has(e.id)),
           stepIndex: item.stepIndex,
           isTrail: item.isTrail,
+          main: mainIds.has(e.id),
         })
       }
     } else {
@@ -799,12 +820,10 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           isDetour: false,
           stepIndex: null,
           isTrail: false,
+          main: true,
         })
       }
     }
-
-    const foregroundEdgeCount = edgeSpecs.reduce((cnt, sp) => cnt + (sp.isTrail ? 0 : 1), 0)
-    const isDenseOverview = !isStepIsolated && foregroundEdgeCount > MAX_LABELED_ARROWS
 
     const pairTotals = new Map<string, number>()
     const pairSeen = new Map<string, number>()
@@ -815,7 +834,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
 
     const segments: FlowSeg[] = []
     for (const spec of edgeSpecs) {
-      const { id: segId, a, b, style, bidirectional, label, bitWidth, isDetour, stepIndex, isTrail } = spec
+      const { id: segId, a, b, style, bidirectional, label, bitWidth, isDetour, stepIndex, isTrail, main } = spec
       const ancA = anchorByKey.get(a.key)
       const ancB = anchorByKey.get(b.key)
       const manhattanUm = ancA && ancB
@@ -826,14 +845,13 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       const dist = Math.hypot(dx, dy)
       const baseMx = (a.sx + b.sx) * 0.5
       const baseMy = (a.sy + b.sy) * 0.5
-      const segDimmed = isTrail || (hasFocus && a.key !== activeFocusModule && b.key !== activeFocusModule)
+      const segDimmed = Boolean(hoveredFlowSegId && hoveredFlowSegId !== segId) || (hasFocus && a.key !== activeFocusModule && b.key !== activeFocusModule)
       const highlighted = !isTrail && Boolean(
         draggingFlowId === segId ||
         hoveredFlowSegId === segId ||
         (hoveredModule && (a.key === hoveredModule || b.key === hoveredModule)),
       )
-      const denseBg = !isTrail && isDenseOverview && !highlighted && !hasFocus
-      const showLabel = !isTrail && (highlighted || (!hoveredFlowSegId && ((hasFocus && !segDimmed) || foregroundEdgeCount <= MAX_LABELED_ARROWS)))
+      const showLabel = !isTrail && (highlighted || (!hoveredFlowSegId && ((hasFocus && !segDimmed) || isStepIsolated)))
       const arcOff = groupFlowArcOffsets[segId]
 
       // Identical-coordinate fallback (e.g., labels OFF + exact same centroid) -> crisp mini loop arc
@@ -878,7 +896,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           isDetour,
           stepIndex,
           isTrail,
-          denseBg,
+          main,
         })
         continue
       }
@@ -1007,7 +1025,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         isDetour,
         stepIndex,
         isTrail,
-        denseBg,
+        main,
       })
     }
 

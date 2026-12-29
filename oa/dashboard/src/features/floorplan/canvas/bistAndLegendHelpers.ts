@@ -192,6 +192,18 @@ export function groupAnchorsOf(items: readonly CellLegendItem[]): Map<string, { 
   return out
 }
 
+/** The spot with the least total distance to the others; for very many, the one nearest to their centre. */
+function centralSpot(spots: readonly { x: number; y: number }[], centre: { x: number; y: number }): { x: number; y: number } {
+  const others = spots.length <= 200 ? spots : [centre]
+  let best = spots[0]
+  let least = Infinity
+  for (const s of spots) {
+    const sum = others.reduce((acc, o) => acc + Math.hypot(o.x - s.x, o.y - s.y), 0)
+    if (sum < least) [best, least] = [s, sum]
+  }
+  return { x: best.x, y: best.y }
+}
+
 export function computeCellLegendItems(params: {
   cellPackStore?: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
@@ -227,6 +239,7 @@ export function computeCellLegendItems(params: {
       sumWX: number
       sumWY: number
       sumW: number
+      spots: { x: number; y: number }[]
       minX: number
       minY: number
       maxX: number
@@ -253,6 +266,7 @@ export function computeCellLegendItems(params: {
           sumWX: 0,
           sumWY: 0,
           sumW: 0,
+          spots: [],
           minX: Infinity,
           minY: Infinity,
           maxX: -Infinity,
@@ -273,6 +287,7 @@ export function computeCellLegendItems(params: {
             acc.sumWX += p.x
             acc.sumWY += p.y
             acc.sumW += 1
+            acc.spots.push(p)
             if (p.x < acc.minX) acc.minX = p.x
             if (p.y < acc.minY) acc.minY = p.y
             if (p.x > acc.maxX) acc.maxX = p.x
@@ -293,6 +308,8 @@ export function computeCellLegendItems(params: {
         acc.sumWX += cx * mArea
         acc.sumWY += cy * mArea
         acc.sumW += mArea
+        // The lower part of a macro, clear of the name written at its top.
+        acc.spots.push({ x: cx, y: mac.lly + oh * 0.25 })
         if (mac.llx < acc.minX) acc.minX = mac.llx
         if (mac.lly < acc.minY) acc.minY = mac.lly
         if (mac.llx + ow > acc.maxX) acc.maxX = mac.llx + ow
@@ -393,6 +410,7 @@ export function computeCellLegendItems(params: {
         ...(acc.pinCount > 0 ? { pinCount: acc.pinCount } : {}),
         areaUm2: acc.areaUm2,
         anchor,
+        ...(anchor && acc.cellCount === 0 && acc.spots.length > 0 ? { mark: centralSpot(acc.spots, anchor) } : {}),
         ...(acc.isSelectionPreview ? { isSelectionPreview: true } : {}),
       }]
     })

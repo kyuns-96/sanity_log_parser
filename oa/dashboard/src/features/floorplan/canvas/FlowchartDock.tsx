@@ -138,7 +138,7 @@ export function FlowchartDock({
       <header className="fp-fc-head">
         <GitFork size={13} aria-hidden="true" />
         <b>데이터 흐름</b>
-        <span className="fp-fc-note">{step ? step.title : '블록이나 화살표를 가리키면 도면에 표시됩니다'}</span>
+        <span className="fp-fc-note">{step ? step.title : '블록을 가리키면 연결된 흐름만 남습니다'}</span>
         {layout.controlEdges.length > 0 && layout.edges.length > 0 && onFlowViewChange && (
           <button type="button" className="fp-fc-btn" aria-pressed={showControl} onClick={() => onFlowViewChange(showControl ? null : 'all')}>
             <svg width="16" height="6" aria-hidden="true"><path d="M0 3H16" className="fp-fc-dash" /></svg>제어 신호

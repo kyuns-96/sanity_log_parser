@@ -149,6 +149,12 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-29: **도면만 보고 읽는 데이터 흐름**(`canvas/flowStroke.ts`, `canvas/flowLabelLayout.ts`, `canvas/CellPillOverlay.tsx`, `canvas/canvasCapture.ts`, `canvas/bistAndLegendHelpers.ts`, `FloorplanCanvas.tsx`): 아래 두 항목의 도면 표시 방식을 대신한다. 흐름도 자체는 그대로다.
+  - **화살표:** 데이터 화살표를 도면에 항상 그린다. 선은 1~2px, 화살촉은 도착 쪽 끝에 5~7px로 두고 출발 블록의 색을 쓴다. 주 흐름(`flowView:"key"`에 해당하는 연결)은 진하게, 나머지는 옅게 그린다. 제어 화살표는 `제어 신호`를 켤 때만 보인다.
+  - **이름:** 블록 위에 번호와 이름을 함께 쓴다. 자리가 없으면 그 블록 위에 번호만 남기고 확대하면 이름이 나온다. 매크로·핀 묶음의 이름은 빈 중심이 아니라 묶음 가운데에 있는 매크로·핀 위에 둔다.
+  - **가리키기·단계 보기:** 연결된 화살표만 남기고 비트폭과 흐르는 점을 보여준다. 거리는 화살표를 가리킬 때 나온다. 역행은 선 색 대신 비트폭 글자의 주황색으로 표시한다.
+  - **흐름도:** 도면을 넓게 쓰도록 접힌 채 시작한다. 캡처에는 도면과 같은 모양의 화살표와 흐름도가 함께 들어간다.
+  - **AI 동기화:** `prompts.py`의 화면 설명을 맞췄다. `set_view`·`set_step`은 도면의 화살표에 그대로 적용된다. 액션 ID·JSON 카탈로그 변경은 없다.
 - 2026-12-29: **Mermaid 흐름도의 스타일·subgraph 색·중첩 상자·미선언 노드**(`mermaidStyle.ts`, `mermaidDataPath.ts`, `flowchartLayout.ts`, `canvas/FlowchartDock.tsx`, `canvas/flowchartDrawing.ts`, `DataChainStepWorkbench.tsx`, `MermaidDataPathPanel.tsx`):
   - **스타일:** `classDef`(`default` 포함)·`class`·`:::name`·`style`의 `fill`·`stroke`·`stroke-width`·`stroke-dasharray`·`color`를 흐름도와 캡처에 그린다. 색은 hex·rgb·hsl·이름만 받는다. 순번 원은 도면 색을 유지한다.
   - **매핑 실패와 그림 전용 구분:** 도면에서 찾지 못한 노드는 점선 대신 `?`로 표시한다. class 이름이 `ghost`·`virtual`·`dummy`·`phantom`·`external` 계열이거나, 점선 스타일이면서 블록 이름을 적지 않은 노드는 매핑되지 않아도 "그림 전용"으로 보고 확인할 노드에서 뺀다.

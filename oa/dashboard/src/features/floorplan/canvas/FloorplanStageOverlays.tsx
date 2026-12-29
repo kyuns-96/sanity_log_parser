@@ -297,6 +297,7 @@ export interface FloorplanStageOverlaysProps {
   emitViewStateNow: (state: CanvasViewState) => void
   setHoveredBistGroup: import("react").Dispatch<import("react").SetStateAction<string>>
   setHoveredModule: import("react").Dispatch<import("react").SetStateAction<string>>
+  hoveredFlowSegId: string
   setHoveredFlowSegId: import("react").Dispatch<import("react").SetStateAction<string>>
   onSelectBistGroup: ((group: string) => void) | undefined
   onFocusModule: (path: string) => void
@@ -683,6 +684,7 @@ export function FloorplanStageOverlays({
   emitViewStateNow,
   setHoveredBistGroup,
   setHoveredModule,
+  hoveredFlowSegId,
   setHoveredFlowSegId,
   onSelectBistGroup,
   onFocusModule,
@@ -1538,6 +1540,7 @@ export function FloorplanStageOverlays({
         )}
 
         <CellPillOverlay
+          hoveredFlowSegId={hoveredFlowSegId}
           cellLabelLayout={cellLabelLayout}
           groupFlowOverlay={groupFlowOverlay}
           groupOrderByKey={groupOrderByKey}

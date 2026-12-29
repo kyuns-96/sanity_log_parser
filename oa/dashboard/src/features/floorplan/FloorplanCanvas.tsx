@@ -626,7 +626,7 @@ export function FloorplanCanvas({
     currentViewStateRef, emitViewStateFnRef, clearHoveredCellFnRef,
   })
 
-  const [flowDockOpen, setFlowDockOpen] = useState(true)
+  const [flowDockOpen, setFlowDockOpen] = useState(false)
   const flowDock = !isOffscreenCapture && !bottomDock && flowchartLayout && dataFlowStepPlan
     ? { layout: flowchartLayout, stepPlan: dataFlowStepPlan }
     : null
@@ -1197,7 +1197,7 @@ export function FloorplanCanvas({
           startArcDrag={startArcDrag} setGroupPillOffsets={setGroupPillOffsets}
           setGroupFlowArcOffsets={setGroupFlowArcOffsets} emitViewStateNow={emitViewStateNow}
           setHoveredBistGroup={setHoveredBistGroup} setHoveredModule={setHoveredModule}
-          setHoveredFlowSegId={setHoveredFlowSegId} onSelectBistGroup={onSelectBistGroup}
+          hoveredFlowSegId={hoveredFlowSegId} setHoveredFlowSegId={setHoveredFlowSegId} onSelectBistGroup={onSelectBistGroup}
           onFocusModule={onFocusModule} stageRef={stageRef} marqueeRef={marqueeRef}
           hasCtsLegend={hasCtsLegend} onCtsViewChange={onCtsViewChange}
           ctsDefaultRight={ctsDefaultRight} ctsLegendZIndex={ctsLegendZIndex}
