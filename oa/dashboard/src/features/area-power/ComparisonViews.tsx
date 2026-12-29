@@ -22,6 +22,7 @@ import { CorrespondencePanel } from './comparison/CorrespondencePanel'
 import { baselineSchema, emptySelection, groupedResults, mergeHierarchy, referenceRows, useHierarchy, type Selection, type TreeRow } from './comparison/hierarchyUtils'
 import { RunSelector } from './comparison/RunSelector'
 import { useComparisonDetail } from './comparison/useComparisonDetail'
+import { MultiVersionCompareView } from './multi/MultiVersionCompareView'
 
 interface ComparisonProps { auth: Auth; access: AreaAccess; records: TrackingRecord[]; uploads: Upload[]; comparisons: TrackingRecord[]; refresh: () => Promise<void>; refreshVersion: number; loading: boolean }
 
@@ -68,7 +69,8 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   const [baseline, setBaseline] = useState<z.infer<typeof baselineSchema> | null>(null)
   const [baselineError, setBaselineError] = useState('')
   const lastDesignation = useRef<string | null>(null)
-  const [section, setSection] = useState<'status' | 'compare' | 'reports' | 'history'>('status')
+  const [section, setSection] = useState<'status' | 'compare' | 'multi' | 'reports' | 'history'>('status')
+  const [multiInitialBlockId, setMultiInitialBlockId] = useState('')
   const [trackingData, setTrackingData] = useState<TrackingOverviewData | null>(null)
   const [trackingLoading, setTrackingLoading] = useState(false)
   const [trackingError, setTrackingError] = useState('')
@@ -413,6 +415,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         {([
           ['status', '프로젝트 현황', null],
           ['compare', '직접 비교', null],
+          ['multi', '여러 버전 비교', null],
           ['reports', '발송 리포트', null],
           ['history', '비교 이력', history.length],
         ] as const).map(([key, label, badgeCount]) => (
@@ -446,6 +449,30 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         onOpenResult={openTrackingResult}
       />
     )}
+    {currentAreaId && section === 'multi' && (
+      <MultiVersionCompareView
+        auth={props.auth}
+        project={project}
+        areaProjectId={currentAreaId}
+        projectProcess={currentProcess === '미등록' ? '' : currentProcess}
+        records={props.records}
+        uploads={props.uploads}
+        refreshVersion={props.refreshVersion}
+        gateCount={props.gateCount}
+        unitSwitch={props.unitSwitch}
+        columns={columns}
+        onColumns={chooseColumns}
+        minArea={minArea}
+        onMinArea={chooseMinArea}
+        initialBlockId={multiInitialBlockId || current.block || undefined}
+        onOpenFloorplan={(blkId, verId, hier) => {
+          const params = new URLSearchParams({ page: 'floorplan', project: project.id, block: blkId, version: verId })
+          if (hier) params.set('hier', hier)
+          void navigateDashboard(appUrl(`/?${params.toString()}`))
+        }}
+        onOpenPairwise={(baselineUploadId, currentUploadId) => openTrackingResult({ uploadId: currentUploadId, baselineUploadId })}
+      />
+    )}
     {currentAreaId && section === 'reports' && (
       <ReportsView
         auth={props.auth}
@@ -470,6 +497,19 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
       <div className="compare-mode-bar">
         <div className="view-switch" role="group" aria-label="비교 대상">{([['project', '기준 프로젝트와 비교'], ['version', '같은 프로젝트의 다른 버전과 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={!!comparisonId} onClick={() => chooseMode(value)}>{label}</button>)}</div>
         <small>{mode === 'version' ? '같은 블록의 다른 NET_VER·버전과 비교합니다.' : `기준 프로젝트(${baselineName})의 실행과 비교합니다.`}</small>
+        {currentAreaId && (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="compare-multi-shortcut"
+            onClick={() => {
+              if (current.block) setMultiInitialBlockId(current.block)
+              setSection('multi')
+            }}
+          >
+            같은 블록 여러 버전 한 번에 비교 →
+          </Button>
+        )}
       </div>
       {setupOpen || (!comparisonId && !selectedCurrent) ? <div className="compare-sides">
         <RunSelector label="현재" project={project} selection={current} onChange={chooseCurrent} uploads={currentUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />

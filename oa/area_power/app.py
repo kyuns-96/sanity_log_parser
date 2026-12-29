@@ -23,6 +23,7 @@ from common.area_power.db import Database
 from common.area_power.errors import ConfigurationError, DomainError
 from common.area_power.jsonutil import public, public_dumps
 from common.area_power.layered_csv import (
+    base_upload_id_of,
     is_power_layer_upload,
     load_base_upload,
     reconstruct_full_csv_gzip,
@@ -424,6 +425,100 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
                 # Observations use the frozen uploads checked above. AI records
                 # are separate persisted inputs and need their own scope check.
                 context.db.references(conn, {'ai_runs': value['ai_runs'], 'judgements': value['judgements']})
+            return response
+
+    @router.get("/multi-compare")
+    def multi_compare(
+        request: Request,
+        actor=Depends(authenticated_dependency),
+        upload_ids: str = Query(..., min_length=36, max_length=600, pattern="^[0-9a-fA-F,-]+$"),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=500),
+        search: str = Query(default="", max_length=1000),
+        parent: str | None = Query(default=None, max_length=64, pattern="^[0-9a-f]*$"),
+        metrics: str = Query(default="", max_length=2000, pattern="^[A-Za-z0-9_,]*$"),
+        min_area: Decimal | None = Query(default=None, ge=0),
+    ):
+        from common.area_power.analysis import (
+            MAX_MULTI_UPLOADS,
+            MIN_MULTI_UPLOADS,
+            frozen_upload_reference,
+            multi_version_observations,
+            validate_frozen_upload,
+        )
+
+        raw_parts = [part.strip() for part in upload_ids.split(",") if part.strip()]
+        if len(raw_parts) < MIN_MULTI_UPLOADS or len(raw_parts) > MAX_MULTI_UPLOADS:
+            raise DomainError(
+                f"Multi-version comparison requires between {MIN_MULTI_UPLOADS} and {MAX_MULTI_UPLOADS} uploads.",
+                code="invalid_upload_count",
+                status_code=422,
+            )
+        try:
+            ordered_ids = [UUID(part) for part in raw_parts]
+        except ValueError:
+            raise DomainError("Upload identifiers must be valid UUIDs.", code="invalid_request", status_code=400) from None
+        if len(set(ordered_ids)) != len(ordered_ids):
+            raise DomainError("Each upload may be selected at most once.", code="duplicate_upload_id", status_code=422)
+
+        observed = [name for name in metrics.split(",") if name] or None
+        raw = Database(Settings.from_env())
+
+        # Phase 1: authorize every requested upload (and any power-layer Area base)
+        # under the host permission lock, verify same project + block, and freeze refs.
+        upload_refs: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+        with authorized_service(request, actor, raw) as (context, _):
+            with context.db.connect() as conn:
+                project_id: UUID | None = None
+                block_id: UUID | None = None
+                for uid in ordered_ids:
+                    selected = context.ready_upload(conn, uid)
+                    if project_id is None:
+                        project_id = selected["project_id"]
+                        block_id = selected["block_id"]
+                    elif selected["project_id"] != project_id or selected["block_id"] != block_id:
+                        raise DomainError(
+                            "Multi-version comparison must stay within one project and block.",
+                            code="scope_mismatch",
+                            status_code=422,
+                        )
+                    base_id = base_upload_id_of(selected)
+                    base_ref = None
+                    if base_id:
+                        base_selected = context.ready_upload(conn, UUID(base_id))
+                        if base_selected["project_id"] != project_id or base_selected["block_id"] != block_id:
+                            raise DomainError(
+                                "Power-layer base upload differs from the selected block.",
+                                code="scope_mismatch",
+                                status_code=422,
+                            )
+                        base_ref = frozen_upload_reference(base_selected)
+                    upload_refs.append((frozen_upload_reference(selected), base_ref))
+
+        # Phase 2: release the host lock while parsing DAAP/CSV and computing observations.
+        value = multi_version_observations(
+            raw,
+            raw.settings,
+            ordered_ids,
+            upload_refs,
+            offset=offset,
+            limit=limit,
+            search=search,
+            parent=parent,
+            metrics=observed,
+            min_area=min_area,
+        )
+        response = json(value)
+
+        # Phase 3: re-authenticate and re-validate every upload before returning the response.
+        with authorized_service(request, actor, raw, reauth=True) as (context, _):
+            with context.db.connect() as conn:
+                for uid, (ref, base_ref) in zip(ordered_ids, upload_refs):
+                    current = context.ready_upload(conn, uid)
+                    validate_frozen_upload(ref, current)
+                    if base_ref is not None:
+                        base_current = context.ready_upload(conn, UUID(str(base_ref["id"])))
+                        validate_frozen_upload(base_ref, base_current)
             return response
 
     def triage_selection(identifier, body, request, actor):
