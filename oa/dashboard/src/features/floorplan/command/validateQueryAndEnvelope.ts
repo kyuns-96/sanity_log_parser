@@ -918,6 +918,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'scope.switch_step': return `Step ${(action.step || action.fpId || '').toUpperCase()}`
     case 'scope.set_compare': return action.step || action.fpId ? `비교 대상 ${(action.step || action.fpId || '').toUpperCase()}` : '비교 해제'
     case 'scope.select_workspace': return `워크스페이스 전환 (${[action.project, action.block, action.version].filter(Boolean).join(' / ')})`
+    case 'scope.set_favorite': return `${action.target === 'project' ? '프로젝트' : '블록'}${action.block || action.project ? ` '${[action.project, action.block].filter(Boolean).join(' / ')}'` : ''} 즐겨찾기 ${action.favorite ? '추가' : '해제'} (확인 필요)`
     case 'scope.set_top_block': return action.clear || action.block === null
       ? '별도 TOP 블록 지정 해제 (확인 필요)'
       : `TOP 블록 '${action.block}' 지정 (확인 필요)`

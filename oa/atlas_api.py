@@ -91,9 +91,15 @@ class ProjectStatus(Input):
     status: Literal["active", "completed"]
 
 
+class FavoriteBlock(Input):
+    project_id: ID
+    block_id: ID
+
+
 class ProjectPreferencesUpdate(Input):
     favorite_project_ids: list[ID] = Field(default_factory=list, max_length=200)
     default_project_id: ID | None = None
+    favorite_blocks: list[FavoriteBlock] | None = Field(default=None, max_length=200)
 
 
 class ProjectUpdate(Input):
@@ -400,6 +406,7 @@ def create_atlas_router(authorized_dependency):
             return store.save_project_preferences(
                 favorite_project_ids=body.favorite_project_ids,
                 default_project_id=body.default_project_id,
+                favorite_blocks=None if body.favorite_blocks is None else [item.model_dump() for item in body.favorite_blocks],
             )
 
     @router.post("/area-scope")

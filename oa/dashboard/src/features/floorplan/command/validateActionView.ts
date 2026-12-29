@@ -1051,6 +1051,17 @@ export function validateViewCategoryAction(
       }
     }
 
+    case 'scope.set_favorite': {
+      const favorite = asBoolean(raw.favorite)
+      const project = asNonEmptyString(raw.project, 160)
+      const block = asNonEmptyString(raw.block, 160)
+      const target = raw.target ?? (project && !block ? 'project' : 'block')
+      if (favorite === null || favorite === undefined || (target !== 'project' && target !== 'block')) {
+        return { ok: false, errors: ["scope.set_favorite requires favorite=true|false and target 'project' | 'block'."] }
+      }
+      return { ok: true, value: { type, target, favorite, ...(project ? { project } : {}), ...(block ? { block } : {}) }, errors: [] }
+    }
+
     case 'scope.set_top_block': {
       const clear = asBoolean(raw.clear)
       const block = raw.block === null ? null : asNonEmptyString(raw.block, 160)

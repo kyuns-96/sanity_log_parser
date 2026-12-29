@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Search, Star } from 'lucide-react'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import { sortProjectBlocks, isProjectTopBlock } from '@/features/atlas/atlasContext'
+import { sortProjectBlocks, isProjectTopBlock, useAtlas } from '@/features/atlas/atlasContext'
 import type { AtlasBlock, AtlasProject } from '@/features/atlas/atlasContext'
 import { getStageSpec } from '../designSteps'
 import { floorplanRequest } from '../floorplanApi'
@@ -38,13 +38,15 @@ export function rememberFloorplanBlock(userId: string, projectId: string, blockI
   }
 }
 
-export function FloorplanLanding({ projects, focusProjectId, defaultProjectId, onOpen }: {
+export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
   projects: AtlasProject[]
   focusProjectId: string
-  defaultProjectId: string | null
   onOpen: (project: AtlasProject, block: AtlasBlock) => void
 }) {
   const auth = useDashboardAuth(true)
+  const atlas = useAtlas()!
+  const { favorite_project_ids: favoriteProjects, favorite_blocks: favoriteBlocks, default_project_id: defaultProjectId } = atlas.projectPreferences
+  const [saveError, setSaveError] = useState('')
   const [query, setQuery] = useState('')
   const [data, setData] = useState<Map<string, BlockData> | null>(null)
   const [dataFailed, setDataFailed] = useState(false)
@@ -63,8 +65,11 @@ export function FloorplanLanding({ projects, focusProjectId, defaultProjectId, o
 
   const dataOf = (project: AtlasProject, block: AtlasBlock) => data?.get(`${project.area_id}:${block.area_id}`)
 
-  // The project already in scope leads, finished projects trail; the catalog order (starred first) holds otherwise.
-  const rank = (project: AtlasProject) => project.id === focusProjectId ? 0 : project.status === 'completed' ? 2 : 1
+  const isFavoriteBlock = (project: AtlasProject, block: AtlasBlock) =>
+    favoriteBlocks.some(row => row.project_id === project.id && row.block_id === block.id)
+  // The project already in scope leads, then starred ones; finished projects trail unless starred.
+  const rank = (project: AtlasProject) => project.id === focusProjectId ? 0
+    : favoriteProjects.includes(project.id) ? 1 : project.status === 'completed' ? 3 : 2
   const needle = query.trim().toLowerCase()
   const rows = [...projects]
     .sort((a, b) => rank(a) - rank(b))
@@ -73,21 +78,40 @@ export function FloorplanLanding({ projects, focusProjectId, defaultProjectId, o
       const matched = !needle || project.name.toLowerCase().includes(needle)
         ? blocks
         : blocks.filter(block => `${project.name} ${block.name}`.toLowerCase().includes(needle))
-      // Blocks with something to show come first.
-      return { project, blocks: [...matched].sort((a, b) => Number(!dataOf(project, a)) - Number(!dataOf(project, b))) }
+      // Starred blocks first, then blocks with something to show.
+      const order = (block: AtlasBlock) => isFavoriteBlock(project, block) ? 0 : dataOf(project, block) ? 1 : 2
+      return { project, blocks: [...matched].sort((a, b) => order(a) - order(b)) }
     })
     .filter(row => !needle || row.blocks.length > 0 || row.project.name.toLowerCase().includes(needle))
 
-  const recent = readRecent(auth.session?.user_id || '').flatMap(entry => {
+  const resolve = (entries: RecentBlock[]) => entries.flatMap(entry => {
     const project = projects.find(row => row.id === entry.projectId)
     const block = project?.blocks.find(row => row.id === entry.blockId)
     return project && block ? [{ project, block }] : []
   })
+  const starred = resolve(favoriteBlocks.map(row => ({ projectId: row.project_id, blockId: row.block_id })))
+  const recent = resolve(readRecent(auth.session?.user_id || '')).filter(row => !isFavoriteBlock(row.project, row.block))
 
   const firstMatch = () => {
     const matches = rows.flatMap(row => row.blocks.map(block => ({ project: row.project, block })))
     return matches.find(match => dataOf(match.project, match.block)) || matches[0]
   }
+
+  const star = (projectId: string, blockId: string | null, label: string, on: boolean) => (
+    <button
+      type="button"
+      className="fp-landing-star"
+      aria-pressed={on}
+      aria-label={`${label} 즐겨찾기`}
+      title={on ? '즐겨찾기 해제' : '즐겨찾기'}
+      onClick={() => {
+        setSaveError('')
+        atlas.setFavorite(projectId, blockId, !on).catch(() => setSaveError('즐겨찾기를 저장하지 못했습니다.'))
+      }}
+    >
+      <Star size={15} fill={on ? 'currentColor' : 'none'} aria-hidden="true" />
+    </button>
+  )
 
   const tile = (project: AtlasProject, block: AtlasBlock, label: string) => {
     const info = dataOf(project, block)
@@ -95,21 +119,30 @@ export function FloorplanLanding({ projects, focusProjectId, defaultProjectId, o
       ? [info.net_ver, info.step && getStageSpec(info.step).label].filter(Boolean).join(' · ') || '데이터 있음'
       : data ? '데이터 없음' : dataFailed ? '' : '확인 중…'
     return (
-      <button
-        key={`${project.id}:${block.id}`}
-        type="button"
-        className={`fp-landing-block${data && !info ? ' is-empty' : ''}`}
-        title={info ? `버전 ${info.version_count}개${info.uploaded_at ? ` · 최근 업로드 ${new Date(info.uploaded_at).toLocaleDateString('ko-KR')}` : ''}` : undefined}
-        onClick={() => onOpen(project, block)}
-      >
-        <span className="fp-landing-block-name">
-          <strong>{label}</strong>
-          {isProjectTopBlock(project, block) && <em>TOP</em>}
-        </span>
-        <span className="fp-landing-block-data">{summary}</span>
-      </button>
+      <div key={`${project.id}:${block.id}`} className="fp-landing-tile">
+        <button
+          type="button"
+          className={`fp-landing-block${data && !info ? ' is-empty' : ''}`}
+          title={info ? `버전 ${info.version_count}개${info.uploaded_at ? ` · 최근 업로드 ${new Date(info.uploaded_at).toLocaleDateString('ko-KR')}` : ''}` : undefined}
+          onClick={() => onOpen(project, block)}
+        >
+          <span className="fp-landing-block-name">
+            <strong>{label}</strong>
+            {isProjectTopBlock(project, block) && <em>TOP</em>}
+          </span>
+          <span className="fp-landing-block-data">{summary}</span>
+        </button>
+        {star(project.id, block.id, `${project.name} ${block.name}`, isFavoriteBlock(project, block))}
+      </div>
     )
   }
+
+  const section = (title: string, entries: { project: AtlasProject; block: AtlasBlock }[]) => !needle && entries.length > 0 && (
+    <div className="fp-landing-row" role="group" aria-label={title}>
+      <div className="fp-landing-project"><strong>{title}</strong></div>
+      <div className="fp-landing-blocks">{entries.map(({ project, block }) => tile(project, block, `${project.name} › ${block.name}`))}</div>
+    </div>
+  )
 
   return (
     <section className="fp-landing" aria-labelledby="fp-landing-title">
@@ -140,21 +173,19 @@ export function FloorplanLanding({ projects, focusProjectId, defaultProjectId, o
 
       {dataFailed && <p className="fp-landing-note" role="alert">Floorplan 데이터 현황을 불러오지 못했습니다. 블록은 그대로 열 수 있습니다.</p>}
 
-      {!needle && recent.length > 0 && (
-        <div className="fp-landing-row is-recent">
-          <div className="fp-landing-project"><strong>최근 본 블록</strong></div>
-          <div className="fp-landing-blocks">{recent.map(({ project, block }) => tile(project, block, `${project.name} › ${block.name}`))}</div>
-        </div>
-      )}
+      {saveError && <p className="fp-landing-note" role="alert">{saveError}</p>}
+
+      {section('즐겨찾기', starred)}
+      {section('최근 본 블록', recent)}
 
       {rows.map(({ project, blocks }) => (
         <div key={project.id} className="fp-landing-row" role="group" aria-label={project.name}>
           <div className="fp-landing-project">
             <strong>
-              {project.id === defaultProjectId && <Star size={13} aria-label="기본 프로젝트" />}
               {project.name}
+              {star(project.id, null, project.name, favoriteProjects.includes(project.id))}
             </strong>
-            <small>{[project.process, project.status === 'completed' && '완료'].filter(Boolean).join(' · ')}</small>
+            <small>{[project.process, project.id === defaultProjectId && '기본', project.status === 'completed' && '완료'].filter(Boolean).join(' · ')}</small>
           </div>
           <div className="fp-landing-blocks">
             {blocks.map(block => tile(project, block, block.name))}

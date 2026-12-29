@@ -22,7 +22,7 @@ AI 코파일럿은 브라우저의 결정적 실행 엔진과 OA 서버의 허�
 |---|---|---|---|---|
 | **Tier 0** | 뷰·필터·탐색·조회·스냅샷·로컬 내보내기 | 즉시 실행 | 지원 | 카메라, 레이어, 히트맵, 핀/배선/셀 필터·색칠, CTS, 탭/분할, 룰러, PT 제어, `confluence.open`, `sandbox.export_tcl`, `query.*` |
 | **Tier 1** | 되돌릴 수 있는 브라우저 초안 편집 | 즉시 실행 | 지원 (`FloorplanUndoSnapshot`) | Bound 추가/수정/삭제, Blockage 추가/수정/삭제/복원, Sandbox 매크로 이동/위치교환/정렬/격자배치/방향/잠금/Halo/이력/초기화, 리뷰 핀 편집/해결/삭제, 판정/종합의견 초안, AHB SRAM, Data-path |
-| **Tier 2** | DB 영구 저장·삭제 | **자동 실행 금지** — 사용자 명시적 확인 버튼 + `canWrite` 권한 검사 후 실행 | N/A | `review.save`, `proposal.save`, `heatmap.save_target_lvt`, `scope.set_top_block`, `preset.save`, `preset.delete`, `checklist.save_template`, `top.save_plan`, `top.delete_plan` |
+| **Tier 2** | DB 영구 저장·삭제 | **자동 실행 금지** — 사용자 명시적 확인 버튼 + `canWrite` 권한 검사 후 실행 | N/A | `review.save`, `proposal.save`, `heatmap.save_target_lvt`, `scope.set_top_block`, `scope.set_favorite`, `preset.save`, `preset.delete`, `checklist.save_template`, `top.save_plan`, `top.delete_plan` |
 
 ### 절대 보안 경계
 
@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (127 Actions / 39 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (128 Actions / 39 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -112,7 +112,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 ### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (34)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
 - 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `schematic` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
-- 범위(4): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
+- 범위(5): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`), `scope.set_favorite` **(Tier 2)** (`target: "project"|"block"`, `favorite: bool`, `project?`, `block?` — 개인 즐겨찾기라 쓰기 권한은 요구하지 않음), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
 - UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
 - 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
 - 자/측정(3): `ruler.measure`, `ruler.clear`, `ruler.set_options` (`subMode`, `autoChop`, `channelsOnly`, `snapOn`, `manhattan`, `explode`, `undo`, `removeIndex`)
@@ -149,7 +149,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
-- 2026-12-29: **블록 선택 첫 화면**(`page/FloorplanLanding.tsx`, `GET /api/floorplan/overview`): URL이나 사용자가 블록을 지정하지 않으면 첫 블록을 임의로 열지 않고 프로젝트별 블록 목록(최신 NET_VER·단계, 데이터 없음, 최근 본 블록, 검색)을 보여준다. 선택 동작은 기존 `scope.select_workspace`와 같고 새 액션/쿼리 ID는 없다. AI 커맨드 바는 도면을 연 뒤에만 있다.
+- 2026-12-29: **블록 선택 첫 화면**(`page/FloorplanLanding.tsx`, `GET /api/floorplan/overview`): URL이나 사용자가 블록을 지정하지 않으면 첫 블록을 임의로 열지 않고 프로젝트별 블록 목록(최신 NET_VER·단계, 데이터 없음, 최근 본 블록, 검색)을 보여준다. 선택 동작은 기존 `scope.select_workspace`와 같다. 프로젝트·블록 즐겨찾기를 별표로 지정하면 먼저 보이며(`POST /api/atlas/preferences/projects`의 `favorite_blocks`, 생략 시 기존 값 유지), 도면을 연 뒤에는 `scope.set_favorite`로도 지정한다. AI 커맨드 바는 도면을 연 뒤에만 있다.
 - 2026-12-28: **비정형 Visio 도면을 그대로 받아 사람이 정리**(`common/floorplan/visio_drawing.py`, `topDrawing.ts`, `TopDrawingView.tsx`, `useTopDrawing.ts`, `canvas/DrawingShapes.tsx`, `GET /api/floorplan/top-plans/{plan_id}/drawing`): Design Atlas가 내보내지 않은 `.vsdx`는 블록을 추정해 넣지 않고 도형을 그린 그대로 연다. 기존 자동 인식(수기 도면)은 이 화면으로 바뀌었고, 내보낸 파일의 복원은 그대로다.
   - **정리:** Die 외곽을 정하고 실제 크기(µm)를 넣은 뒤, 같은 모양끼리 묶인 도형을 `Macro·메모리` / `Pad·핀` / `블록` / `숨김`으로 지정한다. 자동 판단은 점선 추정이며 확인 전에는 계획에 들어가지 않는다. 외곽과 배치가 따로 그려져 있으면 외곽을 배치 위로 옮긴다.
   - **버리지 않는다:** 도면 글자는 이름 후보와 메모로만 쓴다. 지정하지 않은 도형은 TOP 캔버스의 `원본 도면 배경`으로 남는다. 읽지 못한 그림·초과 도형·꺼 둔 레이어는 개수를 알린다. 없는 pad는 만들지 않는다.

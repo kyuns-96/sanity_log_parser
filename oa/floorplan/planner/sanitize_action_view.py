@@ -980,6 +980,23 @@ def _sanitize_scope_select_workspace(raw: dict[str, Any]) -> dict[str, Any] | No
     return out if any(k in out for k in ("project", "block", "version")) else None
 
 
+def _sanitize_scope_set_favorite(raw: dict[str, Any]) -> dict[str, Any] | None:
+    out = _init_action_out(raw)
+    favorite = _coerce_bool(raw.get("favorite"))
+    project = _clean_str(raw.get("project"), 160)
+    block = _clean_str(raw.get("block"), 160)
+    target = raw.get("target") or ("project" if project and not block else "block")
+    if favorite is None or target not in {"project", "block"}:
+        return None
+    out["target"] = target
+    out["favorite"] = favorite
+    if project:
+        out["project"] = project
+    if block:
+        out["block"] = block
+    return out
+
+
 def _sanitize_scope_set_top_block(raw: dict[str, Any]) -> dict[str, Any] | None:
     out = _init_action_out(raw)
     clr = _coerce_bool(raw.get("clear"))
@@ -1309,6 +1326,7 @@ VIEW_ACTION_HANDLERS: dict[str, ActionHandler] = {
     "scope.switch_step": _sanitize_generic_fields,
     "scope.set_compare": _sanitize_generic_fields,
     "scope.select_workspace": _sanitize_scope_select_workspace,
+    "scope.set_favorite": _sanitize_scope_set_favorite,
     "scope.set_top_block": _sanitize_scope_set_top_block,
     "ui.set_inspector_tab": _sanitize_ui_set_inspector_tab,
     "ui.set_floating_panel": _sanitize_generic_fields,
