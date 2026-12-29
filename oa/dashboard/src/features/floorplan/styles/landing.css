@@ -1,0 +1,20 @@
+/* 블록을 고르기 전 첫 화면: 프로젝트 한 줄에 블록 타일. */
+.fp-landing { display: flex; flex-direction: column; width: 100%; max-width: 1400px; margin: 0 auto; }
+.fp-landing-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 16px; }
+.fp-landing-head h1 { margin: 0; font-size: 22px; }
+.fp-landing-search { display: flex; align-items: center; gap: 8px; width: 360px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--muted-foreground); }
+.fp-landing-search:focus-within { border-color: var(--primary); }
+:root .fp-landing-search input { flex: 1; min-width: 0; min-height: 0; height: 36px; padding: 0; border: 0; outline: 0; box-shadow: none; background: transparent; color: var(--foreground); font-size: var(--text-data); }
+.fp-landing-row { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; padding: 14px 0; border-top: 1px solid var(--border); }
+.fp-landing-project { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-top: 8px; }
+.fp-landing-project strong { display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; font-size: 15px; }
+.fp-landing-project small { color: var(--muted-foreground); font-size: var(--text-caption); }
+.fp-landing-blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); align-content: start; gap: 8px; }
+.fp-landing-block { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); text-align: left; cursor: pointer; }
+.fp-landing-block:hover, .fp-landing-block:focus-visible { border-color: var(--primary); }
+.fp-landing-block.is-empty { border-style: dashed; background: transparent; color: var(--muted-foreground); }
+.fp-landing-block-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-data); }
+.fp-landing-block-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-landing-block-name em { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 10px; font-style: normal; font-weight: 700; }
+.fp-landing-block-data { min-height: 1.4em; overflow: hidden; color: var(--muted-foreground); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
+.fp-landing-note { margin: 0; padding: 8px 0; color: var(--muted-foreground); font-size: var(--text-data); }

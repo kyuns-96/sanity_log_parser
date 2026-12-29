@@ -86,6 +86,7 @@ from .service import (
     get_top_subblock_bundle,
     get_version_detail,
     get_version_ppa_context,
+    get_block_overview,
     get_workspace_overview,
     list_reusable_checklist_sources,
     parse_top_visio_vsdx,
@@ -274,6 +275,11 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             return json_resp(pat_store.remove(identity.user_id, body.expected_revision))
         finally:
             _close_pat_context(handle)
+
+    @router.get("/overview")
+    def overview_route(ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(get_block_overview(svc))
 
     @router.get("/projects/{project_id}/workspace")
     def workspace_route(project_id: UUID, block_id: UUID | None = None, ctx=Depends(context)):

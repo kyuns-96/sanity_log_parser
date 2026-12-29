@@ -72,6 +72,7 @@ import { FloorplanTopbar } from './page/FloorplanTopbar'
 import { useViewerPresetsAndReuse } from './page/useViewerPresetsAndReuse'
 import { useFloorplanPackLoaders } from './page/useFloorplanPackLoaders'
 import { useChecklistViewsController } from './page/useChecklistViewsController'
+import { FloorplanLanding, rememberFloorplanBlock } from './page/FloorplanLanding'
 import { useSplitWorkspaceController } from './page/useSplitWorkspaceController'
 import { useFloorplanCommandHost } from './page/useFloorplanCommandHost'
 import { FloorplanWorkspaceGridView } from './page/FloorplanWorkspaceGridView'
@@ -105,6 +106,15 @@ export default function FloorplanReviewPage() {
   useEffect(() => {
     if (atlas.scope.versionId) initialScopeVersionRef.current = atlas.scope.versionId
   }, [atlas.scope.versionId])
+  // Going back to a URL without a block returns to the block picker.
+  const previousScopeRef = useRef(atlas.scope)
+  useEffect(() => {
+    const previous = previousScopeRef.current
+    previousScopeRef.current = atlas.scope
+    const { projectId: nextProject, blockId: nextBlock } = atlas.scope
+    if (previous.blockId && !nextBlock && (!nextProject || nextProject === previous.projectId)) setSelectedBlockId('')
+  }, [atlas.scope.projectId, atlas.scope.blockId])
+  // Never guess a block: without one from the URL or the user, the picker is shown.
   useEffect(() => {
     if (!blocks.length) { setSelectedBlockId(''); return }
     const scopedBlock = atlas.scope.blockId
@@ -114,13 +124,14 @@ export default function FloorplanReviewPage() {
       setSelectedBlockId(scopedBlock.area_id || scopedBlock.id)
       return
     }
-    if (!blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
-      const preferred = blocks.find(b => b.area_id) || blocks[0]
-      setSelectedBlockId(preferred.area_id || preferred.id)
+    if (selectedBlockId && !blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
+      // Commands name a block by its catalog id; anything unknown goes back to the picker.
+      const named = blocks.find(b => b.id === selectedBlockId)
+      setSelectedBlockId(named ? named.area_id || named.id : '')
     }
   }, [atlas.scope.blockId, blocks, selectedBlockId])
 
-  const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
+  const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId || b.id === selectedBlockId)
   const isTopBlock = isProjectTopBlock(project, selectedBlock)
   const isExplicitTop = isExplicitTopBlock(project, selectedBlock)
 
@@ -354,16 +365,16 @@ export default function FloorplanReviewPage() {
   }, [])
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
-    if (!areaProjectId) {
+    if (!areaProjectId || !selectedBlockId) {
       workspaceReqSeqRef.current += 1
-      setWorkspace(null); setDetail(null); setLoading(false)
+      setWorkspace(null); setDetail(null); setLoading(false); setSelectedFpId(''); setCompareFpId('')
       return
     }
     const reqSeq = ++workspaceReqSeqRef.current
     setLoading(true); setError('')
     try {
       const targetProj = areaProjectId
-      const qs = selectedBlockId ? `?block_id=${encodeURIComponent(selectedBlockId)}` : ''
+      const qs = `?block_id=${encodeURIComponent(selectedBlockId)}`
       const ws = await floorplanRequest<FloorplanWorkspaceData>(auth.request, `/projects/${encodeURIComponent(targetProj)}/workspace${qs}`, undefined, signal)
       if (signal?.aborted) return
       setWorkspace(ws)
@@ -2433,7 +2444,7 @@ export default function FloorplanReviewPage() {
   }, [cellPackStore])
 
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
-  const workspacePending = loading || Boolean(project && areaProjectId && !workspace && !error)
+  const workspacePending = loading || Boolean(project && areaProjectId && selectedBlockId && !workspace && !error)
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
   const cellBusy = cellPackLoading || cellPackStreaming
   const ctsBusy = ctsPackLoading
@@ -3380,6 +3391,33 @@ export default function FloorplanReviewPage() {
   useEffect(() => {
     if (activeStep) syncUrlStep(activeStep)
   }, [activeStep, syncUrlStep])
+
+  const userId = auth.session?.user_id || ''
+  const openedProjectId = project?.id || ''
+  const openedBlockId = selectedBlock?.id || ''
+  useEffect(() => {
+    if (openedProjectId && openedBlockId) rememberFloorplanBlock(userId, openedProjectId, openedBlockId)
+  }, [userId, openedProjectId, openedBlockId])
+
+  if (atlas.catalog && !selectedBlock && !atlas.block) {
+    return (
+      <main className="fp-page" aria-label="Floorplan 리뷰">
+        <FloorplanLanding
+          projects={projects}
+          focusProjectId={atlas.scope.projectId}
+          defaultProjectId={atlas.defaultProjectId}
+          onOpen={(nextProject, nextBlock) => {
+            setSelectedFpId('')
+            setCompareFpId('')
+            setSelectedUploadId('')
+            initialScopeVersionRef.current = ''
+            initialUrlStepRef.current = null
+            void atlas.selectScope({ projectId: nextProject.id, blockId: nextBlock.id, versionId: '' })
+          }}
+        />
+      </main>
+    )
+  }
 
   return (
     <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label="Floorplan 리뷰" aria-busy={isDbLoading || undefined}>
