@@ -82,7 +82,7 @@ from .top_plan_service import (
     parse_top_visio_vsdx,
     save_top_plan,
 )
-from .workspace_service import get_version_detail, get_workspace_overview
+from .workspace_service import get_block_overview, get_version_detail, get_workspace_overview
 
 __all__ = [
     "AhbSramEntryInput",
@@ -134,6 +134,7 @@ __all__ = [
     "get_top_subblock_bundle",
     "get_version_detail",
     "get_version_ppa_context",
+    "get_block_overview",
     "get_workspace_overview",
     "list_reusable_checklist_sources",
     "parse_top_visio_vsdx",

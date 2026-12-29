@@ -35,6 +35,7 @@ import { useUtilAndMermaidController } from './page/useUtilAndMermaidController'
 import { useViewerModeAndTabsController } from './page/useViewerModeAndTabsController'
 import { useChecklistViewsController } from './page/useChecklistViewsController'
 import { useViewerPresetsAndReuse } from './page/useViewerPresetsAndReuse'
+import { FloorplanLanding, rememberFloorplanBlock } from './page/FloorplanLanding'
 import { useSplitWorkspaceController } from './page/useSplitWorkspaceController'
 import { usePpaFloorplanBridge } from './page/usePpaFloorplanBridge'
 import { useSchematicAndTopBusState, useSchematicAndTopBusSync } from './page/useSchematicAndTopBusSync'
@@ -60,6 +61,15 @@ export default function FloorplanReviewPage() {
     if (atlas.scope.versionId) initialScopeVersionRef.current = atlas.scope.versionId
   }, [atlas.scope.versionId])
 
+  // Going back to a URL without a block returns to the block picker.
+  const previousScopeRef = useRef(atlas.scope)
+  useEffect(() => {
+    const previous = previousScopeRef.current
+    previousScopeRef.current = atlas.scope
+    const { projectId: nextProject, blockId: nextBlock } = atlas.scope
+    if (previous.blockId && !nextBlock && (!nextProject || nextProject === previous.projectId)) setSelectedBlockId('')
+  }, [atlas.scope.projectId, atlas.scope.blockId])
+  // Never guess a block: without one from the URL or the user, the picker is shown.
   useEffect(() => {
     if (!blocks.length) { setSelectedBlockId(''); return }
     const scopedBlock = atlas.scope.blockId
@@ -69,13 +79,14 @@ export default function FloorplanReviewPage() {
       setSelectedBlockId(scopedBlock.area_id || scopedBlock.id)
       return
     }
-    if (!blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
-      const preferred = blocks.find(b => b.area_id) || blocks[0]
-      setSelectedBlockId(preferred.area_id || preferred.id)
+    if (selectedBlockId && !blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
+      // Commands name a block by its catalog id; anything unknown goes back to the picker.
+      const named = blocks.find(b => b.id === selectedBlockId)
+      setSelectedBlockId(named ? named.area_id || named.id : '')
     }
   }, [atlas.scope.blockId, blocks, selectedBlockId])
 
-  const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
+  const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId || b.id === selectedBlockId)
   const isTopBlock = isProjectTopBlock(project, selectedBlock)
   const isExplicitTop = isExplicitTopBlock(project, selectedBlock)
   const canWrite = Boolean(project?.can_write ?? true)
@@ -208,7 +219,7 @@ export default function FloorplanReviewPage() {
   })
 
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
-  const workspacePending = loading || Boolean(project && areaProjectId && !workspace && !error)
+  const workspacePending = loading || Boolean(project && areaProjectId && selectedBlockId && !workspace && !error)
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
 
   const tabsCtrl = useViewerModeAndTabsController({
@@ -905,6 +916,33 @@ export default function FloorplanReviewPage() {
     handleHighlightPpaFindings: ppaCtrl.handleHighlightPpaFindings,
     handleOpenPpaSplitCompare: ppaCtrl.handleOpenPpaSplitCompare,
   })
+
+  const userId = auth.session?.user_id || ''
+  const openedProjectId = project?.id || ''
+  const openedBlockId = selectedBlock?.id || ''
+  useEffect(() => {
+    if (openedProjectId && openedBlockId) rememberFloorplanBlock(userId, openedProjectId, openedBlockId)
+  }, [userId, openedProjectId, openedBlockId])
+
+  if (atlas.catalog && !selectedBlock && !atlas.block) {
+    return (
+      <main className="fp-page" aria-label="Floorplan 리뷰">
+        <FloorplanLanding
+          projects={projects}
+          focusProjectId={atlas.scope.projectId}
+          defaultProjectId={atlas.defaultProjectId}
+          onOpen={(nextProject, nextBlock) => {
+            setSelectedFpId('')
+            setCompareFpId('')
+            setSelectedUploadId('')
+            initialScopeVersionRef.current = ''
+            initialUrlStepRef.current = null
+            void atlas.selectScope({ projectId: nextProject.id, blockId: nextBlock.id, versionId: '' })
+          }}
+        />
+      </main>
+    )
+  }
 
   return (
     <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label="Floorplan 리뷰" aria-busy={isDbLoading || undefined}>

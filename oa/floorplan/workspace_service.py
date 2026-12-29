@@ -37,6 +37,31 @@ from .ppa_metrics import _extract_upload_metrics
 from .schemas import DEFAULT_SUBBLOCK_CHECKLIST, DEFAULT_TOP_CHECKLIST
 
 
+def get_block_overview(service: Any) -> dict[str, Any]:
+    """Newest floorplan version and version count of every block the caller can read."""
+    with service.db.connect() as conn:
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT DISTINCT ON (project_id, block_id) *, "
+                "count(*) OVER (PARTITION BY project_id, block_id) AS version_count "
+                "FROM {} WHERE record_type = 'fp_version' AND state IS DISTINCT FROM 'archived' "
+                "ORDER BY project_id, block_id, created_at DESC, id DESC"
+            ).format(service.db.table("di_area_power_tracking_record"))
+        ).fetchall()
+        blocks = []
+        for row in _authorize_visible_batch(service, conn, rows):
+            p = row["payload"]
+            blocks.append({
+                "project_id": str(row["project_id"]),
+                "block_id": str(row["block_id"]),
+                "version_count": row["version_count"],
+                "net_ver": p.get("net_ver") or p.get("linked_net_ver"),
+                "step": _row_stage_key(p),
+                "uploaded_at": row["created_at"].isoformat() if row.get("created_at") else None,
+            })
+    return {"blocks": blocks}
+
+
 def get_workspace_overview(
     service: Any,
     project_id: UUID,

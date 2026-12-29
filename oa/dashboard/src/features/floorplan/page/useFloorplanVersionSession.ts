@@ -177,10 +177,12 @@ export function useFloorplanVersionSession({
   callbacksRef.current = callbacks
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
-    if (!areaProjectId) {
+    if (!areaProjectId || !selectedBlockId) {
       wsReqSeqRef.current += 1
       setWorkspace(null)
       setDetail(null)
+      setSelectedFpId('')
+      setCompareFpId('')
       setWorkspaceLoading(false)
       return
     }
@@ -188,7 +190,7 @@ export function useFloorplanVersionSession({
     setWorkspaceLoading(true)
     setError('')
     try {
-      const qs = selectedBlockId ? `?block_id=${encodeURIComponent(selectedBlockId)}` : ''
+      const qs = `?block_id=${encodeURIComponent(selectedBlockId)}`
       const ws = await floorplanRequest<FloorplanWorkspaceData>(
         authRequest,
         `/projects/${encodeURIComponent(areaProjectId)}/workspace${qs}`,
