@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, Columns3, LoaderCircle, Maximize2, Minimize2, StepBack, StepForward } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, Columns3, LoaderCircle, Maximize2, Minimize2, StepBack, StepForward, X } from 'lucide-react'
 import { compareNumber, isNumber } from 'lossless-json'
 import { add, compare as compareFraction, divide, fraction, magnitude as absFraction, multiply, parseDecimal, subtract, type Fraction } from './fraction'
 import { gateCountRow, type GateBases } from './gateCount'
@@ -197,11 +197,15 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     })
   }
   useEffect(() => {
-    if (!maximized) return
-    const close = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setMaximized(false) }
+    if (!choosing && !maximized) return
+    const close = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (choosing) setChoosing(false)
+      else if (maximized) setMaximized(false)
+    }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
-  }, [maximized])
+  }, [choosing, maximized])
   const body = useRef<HTMLTableSectionElement>(null)
   const rootKeys = roots.map(row => row.key).join('\n')
   useEffect(() => {
@@ -802,7 +806,17 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         </div>
         <EffectiveFormulaHint compact liveEps={liveEps} />
       </div>
-      <Button variant="outline" size="xs" aria-expanded={choosing} onClick={() => setChoosing(value => !value)}><Columns3 size={13} />열 선택 · {metrics.length}</Button>
+      <Button
+        variant={choosing ? 'default' : 'outline'}
+        size="xs"
+        className={choosing ? 'browser-toggle-active' : undefined}
+        aria-expanded={choosing}
+        aria-pressed={choosing}
+        onClick={() => setChoosing(value => !value)}
+        title={choosing ? '열 선택 닫기 (다시 클릭 또는 Esc)' : '표시할 지표 열 선택'}
+      >
+        <Columns3 size={13} />열 선택 · {metrics.length}
+      </Button>
       <label className="browser-threshold" title="현재·기준 중 큰 total area가 이 값보다 작은 하위 instance를 숨깁니다. 비우면 모두 표시합니다. 루트는 항상 표시합니다.">{gateBases ? '원본 Area' : 'Area'} ≥<input type="text" inputMode="decimal" value={areaDraft} placeholder="전체" onChange={event => setAreaDraft(event.target.value)} onBlur={commitArea} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commitArea() } if (event.key === 'Escape') setAreaDraft(minArea) }} aria-invalid={areaDraft.trim() !== '' && !AREA_THRESHOLD.test(areaDraft.trim())} /></label>
       <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(-1)} title="이전 차이 (Alt+↑)"><StepBack size={13} />이전 차이</Button>
       <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(1)} title="다음 차이 (Alt+↓)"><StepForward size={13} />다음 차이</Button>
@@ -817,11 +831,40 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     </div>
     {gateBases && <p className={`gate-count-basis${!gateBases.baseline.factor || !gateBases.current.factor ? ' is-missing' : ''}`} role="status"><span>기준 · {gateBases.baseline.note}</span><span>현재 · {gateBases.current.note}</span></p>}
     {choosing && <div className="column-chooser" role="group" aria-label="표시할 지표">
-      {METRIC_GROUPS.map(group => <fieldset key={group}><legend>{group}</legend>{METRIC_CATALOG.filter(metric => metric.group === group).map(metric => {
-        const checked = columns.includes(metric.id)
-        return <label key={metric.id}><input type="checkbox" checked={checked} disabled={!checked && columns.length >= MAX_COLUMNS} onChange={() => toggleColumn(metric.id)} />{displayMetric(metric).label}{metric.ratio ? ' %' : metric.unit ? ` (${metric.unit})` : ''}</label>
-      })}</fieldset>)}
-      <div className="chooser-actions"><small>최대 {MAX_COLUMNS}개 · 선택은 이 브라우저에만 저장됩니다. 비율(%)은 Δ%p로 비교합니다.</small><Button variant="ghost" size="xs" onClick={() => onColumns(DEFAULT_COLUMNS)}>기본값 ({gateBases ? 'Logic Gate Count' : 'Logic area'} · Power)</Button><Button variant="ghost" size="xs" onClick={() => onMinArea(DEFAULT_MIN_AREA)}>Area 임계값 기본 {DEFAULT_MIN_AREA}</Button><Button variant="outline" size="xs" onClick={() => setChoosing(false)}>닫기</Button></div>
+      <div className="chooser-header">
+        <div className="chooser-title">
+          <strong>표시할 지표</strong>
+          <span className="chooser-count">{metrics.length} / {MAX_COLUMNS}개 선택</span>
+          <small>선택은 이 브라우저에만 저장됩니다 · 비율(%)은 Δ%p로 비교합니다</small>
+        </div>
+        <div className="chooser-actions">
+          <Button variant="ghost" size="xs" onClick={() => onColumns(DEFAULT_COLUMNS)}>기본값 ({gateBases ? 'Logic Gate Count' : 'Logic area'} · Power)</Button>
+          <Button variant="ghost" size="xs" onClick={() => onMinArea(DEFAULT_MIN_AREA)}>Area 임계값 기본 {DEFAULT_MIN_AREA}</Button>
+          <Button variant="outline" size="xs" onClick={() => setChoosing(false)}><X size={13} />닫기</Button>
+        </div>
+      </div>
+      <div className="chooser-groups">
+        {METRIC_GROUPS.map(group => {
+          const groupItems = METRIC_CATALOG.filter(metric => metric.group === group)
+          const twoCols = groupItems.length > 10
+          return (
+            <fieldset key={group} className={twoCols ? 'is-two-col' : undefined}>
+              <legend>{group}</legend>
+              <div className="chooser-group-items">
+                {groupItems.map(metric => {
+                  const checked = columns.includes(metric.id)
+                  return (
+                    <label key={metric.id} className={checked ? 'is-checked' : undefined}>
+                      <input type="checkbox" checked={checked} disabled={!checked && columns.length >= MAX_COLUMNS} onChange={() => toggleColumn(metric.id)} />
+                      <span>{displayMetric(metric).label}{metric.ratio ? ' %' : metric.unit ? ` (${metric.unit})` : ''}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            </fieldset>
+          )
+        })}
+      </div>
     </div>}
     <div className="browser-scroll">
       <table role={flat ? 'grid' : 'treegrid'} aria-label="Instance hierarchy 비교" className={mode === 'split' ? 'split-view' : undefined} style={{ minWidth }}>
