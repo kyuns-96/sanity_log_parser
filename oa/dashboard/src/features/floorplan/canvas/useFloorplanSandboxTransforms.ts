@@ -119,6 +119,7 @@ export interface UseFloorplanSandboxTransformsParams {
   sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; unplaced?: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; unplacedCount?: number; }
   setSelectedSet: (next: Set<string>) => void
   onSelectInst: (inst: string) => void
+  onSandboxNotice?: (msg: string | null) => void
 }
 
 export function useFloorplanSandboxTransforms({
@@ -228,6 +229,7 @@ export function useFloorplanSandboxTransforms({
   sandbox,
   setSelectedSet,
   onSelectInst,
+  onSandboxNotice,
 }: UseFloorplanSandboxTransformsParams) {
   function undo() {
     const h = histRef.current
@@ -865,15 +867,28 @@ export function useFloorplanSandboxTransforms({
       strategy: 'perimeter',
       ...(Number.isFinite(gapVal) && gapVal > 0 ? { channelGapUm: gapVal } : {}),
       respectHalo: true,
+      respectBlockages: false,
       avoidCongestion: true,
       optimizeFor: 'balanced',
       candidates: 6,
       userBlockages,
       pinPackStore,
       routingPackStore,
-      unplaceSide: 'bottom',
       existingOverrides: overrides,
     })
+    // Strict all-placed inside-die invariant: NEVER push macros outside the die outline or apply partial/illegal layouts.
+    if (
+      !res.allPlaced
+      || res.overflowCount > 0
+      || res.drcOutOfBounds > 0
+      || res.drcOverlaps > 0
+      || res.placedCount < pool.length
+    ) {
+      onSandboxNotice?.(
+        `모든 매크로(${pool.length}개)를 Die 윤곽선 안에 겹침 없이 배치할 공간이 부족해 기존 배치를 유지했습니다 (채널 간격·Halo 축소 또는 대상 범위 조정 필요).`,
+      )
+      return
+    }
     const next = new Map(overrides)
     for (const p of res.placements) {
       const prevOv = next.get(p.inst_name)
@@ -887,35 +902,12 @@ export function useFloorplanSandboxTransforms({
         unplaced: false,
       })
     }
-    for (const u of res.overflowUnplaced) {
-      const prevOv = next.get(u.inst_name)
-      next.set(u.inst_name, {
-        inst_name: u.inst_name,
-        llx: u.llx,
-        lly: u.lly,
-        orient: u.orient,
-        halo_um: prevOv?.halo_um ?? u.halo_um,
-        locked: false,
-        unplaced: true,
-      })
-    }
+    onSandboxNotice?.(null)
     onOverridesChange(next)
     setSelectedSet(new Set(pool.map(m => m.inst_name)))
     onSelectInst(pool[0].inst_name)
-    if (res.overflowCount > 0) {
-      const [dx0, dy0, dx1, dy1] = scene.die_bbox
-      let ux0 = dx0, uy0 = dy0, ux1 = dx1, uy1 = dy1
-      for (const u of res.overflowUnplaced) {
-        ux0 = Math.min(ux0, u.llx)
-        uy0 = Math.min(uy0, u.lly)
-        ux1 = Math.max(ux1, u.llx + u.ow)
-        uy1 = Math.max(uy1, u.lly + u.oh)
-      }
-      focusRegionBbox([ux0, uy0, ux1, uy1], 0.08)
-    } else {
-      stopArrowPan()
-      setView({ zoom: 1, panX: 0, panY: 0 })
-    }
+    stopArrowPan()
+    setView({ zoom: 1, panX: 0, panY: 0 })
   }
 
   return {

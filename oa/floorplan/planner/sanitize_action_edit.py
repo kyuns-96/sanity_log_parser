@@ -285,6 +285,9 @@ def _sanitize_sandbox_pack_grid(raw: dict[str, Any]) -> dict[str, Any] | None:
     rh = _coerce_bool(raw.get("respectHalo"))
     if rh is not None:
         out["respectHalo"] = rh
+    rb = _coerce_bool(raw.get("respectBlockages"))
+    if rb is not None:
+        out["respectBlockages"] = rb
     return out
 
 
@@ -359,6 +362,9 @@ def _sanitize_sandbox_auto_place(raw: dict[str, Any]) -> dict[str, Any] | None:
     rh = _coerce_bool(raw.get("respectHalo"))
     if rh is not None:
         out["respectHalo"] = rh
+    rb = _coerce_bool(raw.get("respectBlockages"))
+    if rb is not None:
+        out["respectBlockages"] = rb
     ac = _coerce_bool(raw.get("avoidCongestion"))
     if ac is not None:
         out["avoidCongestion"] = ac
@@ -467,7 +473,7 @@ def _sanitize_auto_place_run(raw: dict[str, Any]) -> dict[str, Any] | None:
     mode_raw = str(raw.get("mode") or "").strip().lower()
     if mode_raw in ("top_partition", "macro_place", "clean_slate_re_floorplan"):
         out["mode"] = mode_raw
-    for bk in ("ignoreExistingCells", "pdnSnap", "enableGwtw", "applyBest"):
+    for bk in ("ignoreExistingCells", "pdnSnap", "respectBlockages", "enableGwtw", "applyBest"):
         bv = _coerce_bool(raw.get(bk))
         if bv is not None:
             out[bk] = bv

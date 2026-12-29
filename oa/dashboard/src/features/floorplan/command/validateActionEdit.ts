@@ -360,6 +360,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
         ? raw.sortBy
         : undefined
       const respectHalo = asBoolean(raw.respectHalo)
+      const respectBlockages = asBoolean(raw.respectBlockages)
       const clampedTiers = tiers !== undefined ? Math.max(1, Math.min(12, Math.trunc(tiers))) : undefined
       const clampedMaxTiers = maxTiers !== undefined
         ? Math.max(clampedTiers ?? 1, Math.min(12, Math.trunc(maxTiers)))
@@ -381,6 +382,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(clampedMaxTiers !== undefined ? { maxTiers: clampedMaxTiers } : {}),
           ...(sortBy ? { sortBy } : {}),
           ...(respectHalo !== undefined ? { respectHalo } : {}),
+          ...(respectBlockages !== undefined ? { respectBlockages } : {}),
         },
         errors: [],
       }
@@ -446,6 +448,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const pairGapUm = asFiniteNumber(raw.pairGapUm)
       const edgeMarginUm = asFiniteNumber(raw.edgeMarginUm)
       const respectHalo = asBoolean(raw.respectHalo)
+      const respectBlockages = asBoolean(raw.respectBlockages)
       const avoidCongestion = asBoolean(raw.avoidCongestion)
       const optimizeFor = typeof raw.optimizeFor === 'string' && VALID_AUTO_PLACE_OPTIMIZE_FOR.has(raw.optimizeFor as never)
         ? (raw.optimizeFor as 'balanced' | 'core_area' | 'wirelength' | 'pin_facing' | 'bist_compact')
@@ -479,6 +482,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(pairGapUm !== undefined ? { pairGapUm: Math.max(0, Math.min(500, pairGapUm)) } : {}),
           ...(edgeMarginUm !== undefined ? { edgeMarginUm: Math.max(0, Math.min(500, edgeMarginUm)) } : {}),
           ...(respectHalo !== undefined ? { respectHalo } : {}),
+          ...(respectBlockages !== undefined ? { respectBlockages } : {}),
           ...(avoidCongestion !== undefined ? { avoidCongestion } : {}),
           ...(optimizeFor ? { optimizeFor } : {}),
           ...(flyline ? { flyline } : {}),
@@ -612,6 +616,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const haloUm = asFiniteNumber(raw.haloUm)
       const channelUm = asFiniteNumber(raw.channelUm)
       const pdnSnap = asBoolean(raw.pdnSnap)
+      const respectBlockages = asBoolean(raw.respectBlockages)
       const enableGwtw = asBoolean(raw.enableGwtw)
       const applyBest = asBoolean(raw.applyBest)
       return {
@@ -624,6 +629,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(haloUm !== undefined ? { haloUm: Math.max(0, Math.min(30, haloUm)) } : {}),
           ...(channelUm !== undefined ? { channelUm: Math.max(2, Math.min(200, channelUm)) } : {}),
           ...(pdnSnap !== undefined ? { pdnSnap } : {}),
+          ...(respectBlockages !== undefined ? { respectBlockages } : {}),
           ...(enableGwtw !== undefined ? { enableGwtw } : {}),
           ...(applyBest !== undefined ? { applyBest } : {}),
         },

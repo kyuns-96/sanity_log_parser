@@ -485,6 +485,7 @@ export type FloorplanAction =
       maxTiers?: number
       sortBy?: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
       respectHalo?: boolean
+      respectBlockages?: boolean
     }
   | {
       type: 'sandbox.unplace'
@@ -507,6 +508,7 @@ export type FloorplanAction =
       pairGapUm?: number
       edgeMarginUm?: number
       respectHalo?: boolean
+      respectBlockages?: boolean
       avoidCongestion?: boolean
       optimizeFor?: SandboxAutoPlaceOptimizeFor
       flyline?: SandboxAutoPlaceFlyline
@@ -529,6 +531,7 @@ export type FloorplanAction =
       haloUm?: number
       channelUm?: number
       pdnSnap?: boolean
+      respectBlockages?: boolean
       enableGwtw?: boolean
       applyBest?: boolean
     }

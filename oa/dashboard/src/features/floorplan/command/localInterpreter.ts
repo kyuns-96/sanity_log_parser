@@ -550,6 +550,7 @@ function parseClauseToPlan(
           }
         : {}),
       ...(/(\d)\s*단/.test(t) ? { maxStack: Math.max(1, Math.min(6, Number(/(\d)\s*단/.exec(t)![1]))) } : {}),
+      ...(/((?:hard\s*)?blockage|블로키지).*(?:회피|피해|피하|고려|반영)/i.test(t) ? { respectBlockages: true } : {}),
       ...(kind ? { kind } : {}),
       ...(edges.length ? { edges } : {}),
     })

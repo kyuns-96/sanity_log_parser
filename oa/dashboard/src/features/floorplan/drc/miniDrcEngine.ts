@@ -42,6 +42,8 @@ export interface MiniDrcConfig {
   minBoundaryGapUm: number
   minHaloUm: number
   ioKeepoutUm: number
+  /** Default false: DEF hard blockages are primarily std-cell keepouts and do not fail macro legality unless enabled. */
+  respectBlockages?: boolean
   pdn?: MiniDrcPdnSpec | null
 }
 
@@ -155,30 +157,37 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
     }
   }
 
-  // Resolve hard blockages
+  // Resolve hard blockages (only checked when config.respectBlockages is explicitly enabled)
   const hardBlockages: { name: string; bbox: [number, number, number, number]; pts: [number, number][] }[] = []
-  for (const reg of scene.regions) {
-    if (reg.kind === 'blockage' && reg.points.length >= 3) {
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-      for (const [px, py] of reg.points) {
-        if (px < x0) x0 = px
-        if (py < y0) y0 = py
-        if (px > x1) x1 = px
-        if (py > y1) y1 = py
+  if (config.respectBlockages) {
+    const deletedKeys = new Set(userBlockages.filter(b => b.deleted && b.source_key).map(b => b.source_key!))
+    const editedKeys = new Set(userBlockages.filter(b => !b.deleted && b.source_key).map(b => b.source_key!))
+    for (let idx = 0; idx < scene.regions.length; idx++) {
+      const reg = scene.regions[idx]
+      const srcKey = `def:${idx}:${reg.name || reg.kind}`
+      if (deletedKeys.has(srcKey) || editedKeys.has(srcKey)) continue
+      if (reg.kind === 'blockage' && reg.points.length >= 3) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (const [px, py] of reg.points) {
+          if (px < x0) x0 = px
+          if (py < y0) y0 = py
+          if (px > x1) x1 = px
+          if (py > y1) y1 = py
+        }
+        hardBlockages.push({ name: reg.name, bbox: [x0, y0, x1, y1], pts: reg.points })
       }
-      hardBlockages.push({ name: reg.name, bbox: [x0, y0, x1, y1], pts: reg.points })
     }
-  }
-  for (const blk of userBlockages) {
-    if (!blk.deleted && blk.kind === 'blockage' && blk.points.length >= 3) {
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-      for (const [px, py] of blk.points) {
-        if (px < x0) x0 = px
-        if (py < y0) y0 = py
-        if (px > x1) x1 = px
-        if (py > y1) y1 = py
+    for (const blk of userBlockages) {
+      if (!blk.deleted && blk.kind === 'blockage' && blk.points.length >= 3) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (const [px, py] of blk.points) {
+          if (px < x0) x0 = px
+          if (py < y0) y0 = py
+          if (px > x1) x1 = px
+          if (py > y1) y1 = py
+        }
+        hardBlockages.push({ name: blk.name, bbox: [x0, y0, x1, y1], pts: blk.points })
       }
-      hardBlockages.push({ name: blk.name, bbox: [x0, y0, x1, y1], pts: blk.points })
     }
   }
 

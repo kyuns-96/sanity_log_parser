@@ -324,6 +324,7 @@ export function evaluatePlacementQoR(
     pinProfiles?: Map<string, MacroPinProfile>
     congestionZones?: readonly CongestionZone[]
     userBlockages?: readonly EditableBlockage[]
+    respectBlockages?: boolean
     optimizeFor?: PlacementOptimizeTarget
     overflowCount?: number
   },
@@ -337,18 +338,20 @@ export function evaluatePlacementQoR(
   const coreCx = (dx0 + dx1) * 0.5
   const coreCy = (dy0 + dy1) * 0.5
 
-  const activeBlks = resolveEffectiveBlockages(scene.regions, opts?.userBlockages).active
   const hardBlkBoxes: [number, number, number, number][] = []
-  for (const b of activeBlks) {
-    if (b.kind !== 'blockage' || !b.points.length) continue
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-    for (const [px, py] of b.points) {
-      if (px < x0) x0 = px
-      if (py < y0) y0 = py
-      if (px > x1) x1 = px
-      if (py > y1) y1 = py
+  if (opts?.respectBlockages) {
+    const activeBlks = resolveEffectiveBlockages(scene.regions, opts?.userBlockages).active
+    for (const b of activeBlks) {
+      if (b.kind !== 'blockage' || !b.points.length) continue
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+      for (const [px, py] of b.points) {
+        if (px < x0) x0 = px
+        if (py < y0) y0 = py
+        if (px > x1) x1 = px
+        if (py > y1) y1 = py
+      }
+      hardBlkBoxes.push([x0, y0, x1, y1])
     }
-    hardBlkBoxes.push([x0, y0, x1, y1])
   }
 
   const { coreOpenPct, coreAspectRatio, sliverCount } = measureCoreAndSlivers(scene, placed, hardBlkBoxes)

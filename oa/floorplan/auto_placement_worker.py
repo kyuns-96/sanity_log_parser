@@ -258,8 +258,11 @@ def apply_llm_edits_with_geometric_gate(
             "proxy_metrics": leg_out.get("proxy_metrics") or {},
         }
 
-    # Hard Gate: NEVER accept an illegal placement!
-    if not (final_eval.get("legality_check") or {}).get("passed"):
+    # Hard Gate: NEVER accept an illegal or incomplete placement!
+    if (
+        not (final_eval.get("legality_check") or {}).get("passed")
+        or len(final_placements) < len(base_placements)
+    ):
         return candidate, {"applied": applied, "rejected": rejected + applied, "legalized": legalized_flag, "kept": False}
 
     updated = deepcopy(candidate)
@@ -292,8 +295,12 @@ def run_text_llm_review_loop(
     enable_gwtw = bool(req_dict.get("enable_gwtw", False))
     rounds = max(1, min(3, int(req_dict.get("llm_rounds") or 1)))
 
-    # Always run deterministic geometric verification gate on all initial Rust candidates
+    # Always run deterministic geometric verification gate on all initial Rust candidates.
+    # For macro placement modes, ONLY 100%-legal full inside-die placements may pass;
+    # illegal/incomplete candidates are strictly rejected (never pushed outside die or returned).
+    expected_macro_count = len((input_pack.get("hypergraph_summary") or {}).get("macros") or [])
     verified: list[dict[str, Any]] = []
+    rejected_illegal_candidates = 0
     for c in candidates:
         if mode != "top_partition" and not (c.get("legality_check") or {}).get("passed"):
             leg = legalize_macro_placement(input_pack, c.get("macro_placements") or [], req_dict)
@@ -302,7 +309,28 @@ def run_text_llm_review_loop(
             c["legality_check"] = leg.get("legality_check") or c.get("legality_check") or {}
             c["human_likeness_scores"] = leg.get("human_likeness_scores") or c.get("human_likeness_scores") or {}
             c["proxy_metrics"] = leg.get("proxy_metrics") or c.get("proxy_metrics") or {}
+        if mode != "top_partition":
+            leg_chk = c.get("legality_check") or {}
+            placed_cnt = len(c.get("macro_placements") or [])
+            if not leg_chk.get("passed") or (expected_macro_count > 0 and placed_cnt < expected_macro_count):
+                rejected_illegal_candidates += 1
+                continue
         verified.append(c)
+
+    if mode != "top_partition" and not verified:
+        return [], {
+            "enabled": False,
+            "mode": "deterministic_geometric_gate_rejected",
+            "gwtw_enabled": False,
+            "rounds_completed": 0,
+            "corpus_examples_used": len(corpus_examples),
+            "recommended_candidate_id": None,
+            "illegal_filtered_count": rejected_illegal_candidates,
+            "critique_summary": (
+                "모든 매크로를 Die 윤곽선 안에 겹침 없이 배치할 수 있는 합법 후보안이 없어 기존 배치를 유지했습니다. "
+                "Halo/채널 간격을 줄이거나 Hard Blockage 회피 옵션을 해제해 보세요."
+            ),
+        }
 
     if not enable_llm or llm_call is None:
         # Deterministic 6-principle audit summary when LLM gateway is disabled/unconfigured
@@ -329,13 +357,13 @@ def run_text_llm_review_loop(
             "rounds_completed": 0,
             "corpus_examples_used": len(corpus_examples),
             "recommended_candidate_id": best.get("candidate_id") if best else None,
-            "illegal_filtered_count": 0,
+            "illegal_filtered_count": rejected_illegal_candidates,
         }
 
     call_durations: list[float] = []
     total_calls_est = rounds * (3 if enable_gwtw else 1)
     reflection = ""
-    illegal_filtered = 0
+    illegal_filtered = rejected_illegal_candidates
     recommended_id: str | None = None
     last_critique = ""
 

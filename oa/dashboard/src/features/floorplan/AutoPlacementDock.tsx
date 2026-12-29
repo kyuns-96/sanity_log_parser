@@ -25,6 +25,7 @@ import {
   type MacroOverride,
   type Orient,
 } from './floorplanApi'
+import { resolveEffectiveBlockages } from './canvas/blockageModel'
 import {
   fetchAutoPlacementDecisions,
   fetchAutoPlacementInputStatus,
@@ -130,6 +131,7 @@ export function AutoPlacementDock({
   const [haloUm, setHaloUm] = useState(3.0)
   const [channelUm, setChannelUm] = useState(20.0)
   const [pdnSnap, setPdnSnap] = useState(true)
+  const [respectBlockages, setRespectBlockages] = useState(false)
   const [enableLlm, setEnableLlm] = useState(true)
   const [enableGwtw, setEnableGwtw] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -231,28 +233,32 @@ export function AutoPlacementDock({
     setErrorMsg(null)
     setSubmitting(true)
     try {
-      const extraBlockages = userBlockages
-        .filter(b => !b.deleted && b.points.length >= 3)
-        .map(b => {
-          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-          for (const [px, py] of b.points) {
-            if (px < x0) x0 = px
-            if (py < y0) y0 = py
-            if (px > x1) x1 = px
-            if (py > y1) y1 = py
-          }
-          return {
-            name: b.name,
-            kind: b.kind === 'soft_blockage' ? 'soft' : b.kind === 'partial_blockage' ? 'partial' : 'hard',
-            bbox: [x0, y0, x1, y1],
-            max_density_pct: b.max_density_pct ?? null,
-          }
-        })
+      const resolvedBlockages = respectBlockages
+        ? resolveEffectiveBlockages(scene.regions, userBlockages).active
+            .filter(b => b.kind === 'blockage' && b.points.length >= 3)
+            .map(b => {
+              let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+              for (const [px, py] of b.points) {
+                if (px < x0) x0 = px
+                if (py < y0) y0 = py
+                if (px > x1) x1 = px
+                if (py > y1) y1 = py
+              }
+              return {
+                name: b.name,
+                kind: 'hard' as const,
+                bbox: [x0, y0, x1, y1],
+                max_density_pct: b.max_density_pct ?? null,
+              }
+            })
+        : []
       const job = await submitAutoPlacementJob(authRequest, fpVersionId, {
         mode,
         ignore_existing_cells: ignoreExistingCells,
         locked_macros: lockedMacros,
-        blockages: extraBlockages,
+        blockages: resolvedBlockages,
+        respect_blockages: respectBlockages,
+        override_canvas_blockages: true,
         target_util: targetUtil,
         halo_um: haloUm,
         channel_um: channelUm,
@@ -418,6 +424,17 @@ export function AutoPlacementDock({
             <div className="fp-ap-checks">
               <label><input type="checkbox" checked={ignoreExistingCells} onChange={e => setIgnoreExistingCells(e.target.checked)} /> 기존 셀 좌표 무시 (`Unplace`)</label>
               <label><input type="checkbox" checked={pdnSnap} onChange={e => setPdnSnap(e.target.checked)} /> PDN 격자 스냅</label>
+              <label title="기본 해제: 기존 Hard Blockage는 표준셀 배치 금지용이므로 매크로 자동 배치 시 무시합니다. 체크하면 Hard Blockage를 회피합니다.">
+                <input
+                  type="checkbox"
+                  checked={respectBlockages}
+                  onChange={e => {
+                    const nextVal = e.target.checked
+                    setRespectBlockages(nextVal)
+                    onDrcConfigChange({ ...drcConfig, respectBlockages: nextVal })
+                  }}
+                /> Hard Blockage 회피
+              </label>
               <label><input type="checkbox" checked={enableLlm} onChange={e => setEnableLlm(e.target.checked)} /> 텍스트 LLM 검수</label>
               <label><input type="checkbox" checked={enableGwtw} disabled={!enableLlm} onChange={e => setEnableGwtw(e.target.checked)} /> GWTW 토너먼트</label>
             </div>
@@ -456,9 +473,15 @@ export function AutoPlacementDock({
             )}
 
             {candidates.length === 0 ? (
-              <div className="fp-ap-empty">
-                아직 생성된 다중 후보안이 없습니다. 위 버튼으로 Hier-RTLMP + Rayon SA 기반 2~3개 후보안을 생성해 비교하세요.
-              </div>
+              activeJob?.status === 'completed' && activeJob.result?.llm_review_summary?.critique_summary ? (
+                <div className="fp-ap-alert is-error">
+                  {activeJob.result.llm_review_summary.critique_summary}
+                </div>
+              ) : (
+                <div className="fp-ap-empty">
+                  아직 생성된 다중 후보안이 없습니다. 위 버튼으로 Hier-RTLMP + Rayon SA 기반 2~3개 후보안을 생성해 비교하세요.
+                </div>
+              )
             ) : (
               <div className="fp-ap-cand-list">
                 {candidates.map(cand => {
@@ -501,6 +524,8 @@ export function AutoPlacementDock({
                         <Button
                           size="sm"
                           variant={isSel ? 'default' : 'outline'}
+                          disabled={!cand.legality_check.passed}
+                          title={cand.legality_check.passed ? undefined : 'Die 경계 내 전체 합법 배치를 만족하는 후보안만 적용 가능합니다'}
                           onClick={e => {
                             e.stopPropagation()
                             onSelectCandidateId(cand.candidate_id)
@@ -512,6 +537,8 @@ export function AutoPlacementDock({
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={!cand.legality_check.passed}
+                          title={cand.legality_check.passed ? undefined : '합법 배치를 만족하는 후보안만 확정 저장할 수 있습니다'}
                           onClick={e => {
                             e.stopPropagation()
                             onSelectCandidateId(cand.candidate_id)
@@ -598,6 +625,19 @@ export function AutoPlacementDock({
                     onDrcConfigChange({ ...drcConfig, pdn: { ...(drcConfig.pdn || {}), pitchYUm: v } })
                   }}
                 />
+              </label>
+            </div>
+            <div className="fp-ap-checks">
+              <label title="기본 해제: 기존 DEF Hard Blockage는 표준셀 배치 금지용이므로 매크로 간이 DRC 오류로 보지 않습니다.">
+                <input
+                  type="checkbox"
+                  checked={Boolean(drcConfig.respectBlockages)}
+                  onChange={e => {
+                    const nextVal = e.target.checked
+                    setRespectBlockages(nextVal)
+                    onDrcConfigChange({ ...drcConfig, respectBlockages: nextVal })
+                  }}
+                /> Hard Blockage 침범 검사 포함
               </label>
             </div>
 

@@ -153,6 +153,8 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "max_tiers": "maxTiers",
     "sort_by": "sortBy",
     "respect_halo": "respectHalo",
+    "respect_blockages": "respectBlockages",
+    "avoid_blockages": "respectBlockages",
     "step_index": "stepIndex",
     "item_id": "itemId",
     "item_query": "itemQuery",

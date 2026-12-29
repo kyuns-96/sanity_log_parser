@@ -203,6 +203,8 @@ export interface FloorplanStageOverlaysProps {
   autoPlaceMacros: () => void
   channelGapUm: string
   setChannelGapUm: import("react").Dispatch<import("react").SetStateAction<string>>
+  sandboxNotice?: string | null
+  onDismissSandboxNotice?: () => void
   sandboxHaloInput: string
   setSandboxHaloInput: import("react").Dispatch<import("react").SetStateAction<string>>
   applyUniformHaloToSelected: (marginUm: number) => void
@@ -584,6 +586,8 @@ export function FloorplanStageOverlays({
   autoPlaceMacros,
   channelGapUm,
   setChannelGapUm,
+  sandboxNotice,
+  onDismissSandboxNotice,
   sandboxHaloInput,
   setSandboxHaloInput,
   applyUniformHaloToSelected,
@@ -1267,6 +1271,22 @@ export function FloorplanStageOverlays({
                     {(sandbox.unplacedCount ?? 0) > 0 ? <> · 미배치 <b>{sandbox.unplacedCount}</b></> : null}
                     {' · '}잠금 <b>{sandbox.lockedCount}</b>
                   </span>
+                  {sandboxNotice && (
+                    <span className="fp-sb-status is-warn" role="alert" title={sandboxNotice}>
+                      <i aria-hidden="true" />
+                      {sandboxNotice}
+                      {onDismissSandboxNotice && (
+                        <button
+                          type="button"
+                          onClick={onDismissSandboxNotice}
+                          aria-label="알림 닫기"
+                          style={{ marginLeft: 4, border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0 }}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </span>
+                  )}
                   <span className="fp-push-right" />
                   {canWrite && (
                     <>
