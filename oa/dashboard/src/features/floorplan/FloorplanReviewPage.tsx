@@ -35,7 +35,7 @@ import { useUtilAndMermaidController } from './page/useUtilAndMermaidController'
 import { useViewerModeAndTabsController } from './page/useViewerModeAndTabsController'
 import { useChecklistViewsController } from './page/useChecklistViewsController'
 import { useViewerPresetsAndReuse } from './page/useViewerPresetsAndReuse'
-import { FloorplanLanding, rememberFloorplanBlock } from './page/FloorplanLanding'
+import { FloorplanLanding, porVersionOf, rememberFloorplanBlock } from './page/FloorplanLanding'
 import { useSplitWorkspaceController } from './page/useSplitWorkspaceController'
 import { usePpaFloorplanBridge } from './page/usePpaFloorplanBridge'
 import { useSchematicAndTopBusState, useSchematicAndTopBusSync } from './page/useSchematicAndTopBusSync'
@@ -155,6 +155,7 @@ export default function FloorplanReviewPage() {
     isTopBlock,
     initialScopeVersionRef,
     initialUrlStepRef,
+    porVersion: porVersionOf(selectedBlock),
     extraRoutingNeed: publishOpen,
     callbacks: {
       onBeforeDetailFetch: () => sessionCallbacksRef.current.onBeforeDetailFetch?.(),

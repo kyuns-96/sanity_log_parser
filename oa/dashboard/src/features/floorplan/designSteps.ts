@@ -232,6 +232,29 @@ export function pickLatestStageVersion<T extends CatalogVersionRowLike>(items: r
   return best
 }
 
+export type PorVersionRef = { versionId: string; areaVersionId?: string | null }
+
+/** Rows that are the block's PoR; rows without a catalog version id are matched by their numeric version. */
+export function porVersionRows<T extends CatalogVersionRowLike>(versions: readonly T[], por?: PorVersionRef | null): T[] {
+  if (!por) return []
+  return versions.filter(v => v.native_version_id
+    ? v.native_version_id === por.versionId
+    : Boolean(por.areaVersionId) && v.area_version_id === por.areaVersionId)
+}
+
+/**
+ * The version a block opens with: its PoR when that has a floorplan, otherwise the
+ * highest NET_VER · REV · LAYOUT at its latest stage, whatever order they were uploaded in.
+ */
+export function pickDefaultVersion<T extends CatalogVersionRowLike>(versions: readonly T[], por?: PorVersionRef | null): T | null {
+  const porRow = pickLatestStageVersion(porVersionRows(versions, por))
+  if (porRow) return porRow
+  const newer = (a: string | null, b: string | null) => (b || '').localeCompare(a || '', 'en', { numeric: true, sensitivity: 'base' })
+  const groups = groupVersionsByCatalog([...versions]).sort((a, b) =>
+    newer(a.netVer, b.netVer) || newer(a.revision, b.revision) || Number(b.layout === 'POST') - Number(a.layout === 'POST'))
+  return groups.length ? pickLatestStageVersion(groups[0].items) : null
+}
+
 export interface CatalogVersionGroup<T extends CatalogVersionRowLike> {
   key: string
   label: string

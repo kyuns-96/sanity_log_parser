@@ -38,28 +38,36 @@ from .schemas import DEFAULT_SUBBLOCK_CHECKLIST, DEFAULT_TOP_CHECKLIST
 
 
 def get_block_overview(service: Any) -> dict[str, Any]:
-    """Newest floorplan version and version count of every block the caller can read."""
+    """Floorplan versions of every block the caller can read, newest upload first."""
     with service.db.connect() as conn:
         rows = conn.execute(
             sql.SQL(
-                "SELECT DISTINCT ON (project_id, block_id) *, "
-                "count(*) OVER (PARTITION BY project_id, block_id) AS version_count "
-                "FROM {} WHERE record_type = 'fp_version' AND state IS DISTINCT FROM 'archived' "
-                "ORDER BY project_id, block_id, created_at DESC, id DESC"
+                "SELECT * FROM {} WHERE record_type = 'fp_version' AND state IS DISTINCT FROM 'archived' "
+                "ORDER BY coalesce(updated_at, created_at) DESC, id DESC"
             ).format(service.db.table("di_area_power_tracking_record"))
         ).fetchall()
-        blocks = []
+        blocks: dict[tuple[str, str], dict[str, Any]] = {}
         for row in _authorize_visible_batch(service, conn, rows):
             p = row["payload"]
-            blocks.append({
-                "project_id": str(row["project_id"]),
-                "block_id": str(row["block_id"]),
-                "version_count": row["version_count"],
-                "net_ver": p.get("net_ver") or p.get("linked_net_ver"),
+            key = (str(row["project_id"]), str(row["block_id"]))
+            block = blocks.setdefault(key, {"project_id": key[0], "block_id": key[1], "versions": []})
+            # Field names follow the workspace versions so the browser picks the default the same way.
+            block["versions"].append({
+                "id": str(row["id"]),
+                "fp_ver": p.get("fp_ver") or "",
                 "step": _row_stage_key(p),
+                "design_stage": p.get("design_stage") or _row_stage_key(p),
+                "area_version_id": p.get("area_version_id")
+                or p.get("linked_area_version_id")
+                or (str(row["version_id"]) if row.get("version_id") else None),
+                "native_version_id": p.get("native_version_id"),
+                "net_ver": p.get("net_ver") or p.get("linked_net_ver"),
+                "revision": p.get("revision") or p.get("linked_revision"),
+                "layout": p.get("layout") or p.get("linked_layout"),
+                "eco_num": p.get("eco_num") or p.get("linked_eco_num"),
                 "uploaded_at": row["created_at"].isoformat() if row.get("created_at") else None,
             })
-    return {"blocks": blocks}
+    return {"blocks": list(blocks.values())}
 
 
 def get_workspace_overview(

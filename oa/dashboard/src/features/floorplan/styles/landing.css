@@ -18,6 +18,7 @@
 .fp-landing-block-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-landing-block-name em { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 10px; font-style: normal; font-weight: 700; }
 .fp-landing-block-data { min-height: 1.4em; overflow: hidden; color: var(--muted-foreground); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
+.fp-landing-block-data em { margin-right: 6px; color: var(--primary); font-style: normal; font-weight: 700; }
 .fp-landing-note { margin: 0; padding: 8px 0; color: var(--muted-foreground); font-size: var(--text-data); }
 /* 별은 지정한 것만 늘 보이고, 나머지는 가리키거나 키보드로 옮겨 갈 때 보인다. */
 :root .fp-landing-star { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--muted-foreground); opacity: 0; cursor: pointer; }

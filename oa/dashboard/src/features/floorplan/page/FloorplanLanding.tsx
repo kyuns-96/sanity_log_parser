@@ -3,16 +3,14 @@ import { Search, Star } from 'lucide-react'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { sortProjectBlocks, isProjectTopBlock, useAtlas } from '@/features/atlas/atlasContext'
 import type { AtlasBlock, AtlasProject } from '@/features/atlas/atlasContext'
-import { getStageSpec } from '../designSteps'
+import { getStageSpec, pickDefaultVersion, porVersionRows, resolveVersionStage } from '../designSteps'
+import type { CatalogVersionRowLike, PorVersionRef } from '../designSteps'
 import { floorplanRequest } from '../floorplanApi'
 
 type BlockData = {
   project_id: string
   block_id: string
-  version_count: number
-  net_ver: string | null
-  step: string | null
-  uploaded_at: string | null
+  versions: (CatalogVersionRowLike & { uploaded_at: string | null })[]
 }
 
 type RecentBlock = { projectId: string; blockId: string }
@@ -27,6 +25,11 @@ function readRecent(userId: string): RecentBlock[] {
   } catch {
     return []
   }
+}
+
+export function porVersionOf(block?: AtlasBlock): PorVersionRef | null {
+  const versionId = block?.por?.version_id
+  return versionId ? { versionId, areaVersionId: block.versions.find(row => row.id === versionId)?.area_id } : null
 }
 
 export function rememberFloorplanBlock(userId: string, projectId: string, blockId: string) {
@@ -115,22 +118,27 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
 
   const tile = (project: AtlasProject, block: AtlasBlock, label: string) => {
     const info = dataOf(project, block)
+    // The same choice the block opens with.
+    const opens = info && pickDefaultVersion(info.versions, porVersionOf(block))
+    const isPor = Boolean(opens && info && porVersionRows(info.versions, porVersionOf(block)).includes(opens))
+    const stage = resolveVersionStage(opens)
     const summary = info
-      ? [info.net_ver, info.step && getStageSpec(info.step).label].filter(Boolean).join(' · ') || '데이터 있음'
+      ? [opens?.net_ver, stage && getStageSpec(stage).label].filter(Boolean).join(' · ') || '데이터 있음'
       : data ? '데이터 없음' : dataFailed ? '' : '확인 중…'
+    const uploadedAt = info?.versions[0]?.uploaded_at
     return (
       <div key={`${project.id}:${block.id}`} className="fp-landing-tile">
         <button
           type="button"
           className={`fp-landing-block${data && !info ? ' is-empty' : ''}`}
-          title={info ? `버전 ${info.version_count}개${info.uploaded_at ? ` · 최근 업로드 ${new Date(info.uploaded_at).toLocaleDateString('ko-KR')}` : ''}` : undefined}
+          title={info ? `버전 ${info.versions.length}개${uploadedAt ? ` · 최근 업로드 ${new Date(uploadedAt).toLocaleDateString('ko-KR')}` : ''}` : undefined}
           onClick={() => onOpen(project, block)}
         >
           <span className="fp-landing-block-name">
             <strong>{label}</strong>
             {isProjectTopBlock(project, block) && <em>TOP</em>}
           </span>
-          <span className="fp-landing-block-data">{summary}</span>
+          <span className="fp-landing-block-data">{isPor && <em>PoR</em>}{summary}</span>
         </button>
         {star(project.id, block.id, `${project.name} ${block.name}`, isFavoriteBlock(project, block))}
       </div>
