@@ -26,6 +26,7 @@ mod routing_rs;
 mod sanity_rs;
 mod scan_rs;
 mod sdc_rs;
+mod std_util_rs;
 mod timing_rs;
 mod top_partition_rs;
 mod util;
@@ -154,6 +155,9 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dasan_rs::decode_dasan_to_json_rs, m)?)?;
     m.add_function(wrap_pyfunction!(dasan_rs::check_public_json_bytes_rs, m)?)?;
     m.add_function(wrap_pyfunction!(dasan_rs::unpack_source_part_bytes_rs, m)?)?;
+
+    // Spatial STD-cell Utilization engine for Area/Power <-> Floorplan module evaluation
+    m.add_class::<std_util_rs::RsStdUtilContext>()?;
 
     // Top Partitioning & Clean-Slate Macro Placement Automation kernels (Phases 1-2)
     m.add_function(wrap_pyfunction!(auto_place_types::parse_pdn_spec_rs, m)?)?;

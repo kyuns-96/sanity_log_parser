@@ -63,6 +63,21 @@ function renderAttributionBox(rawAttr: unknown) {
   return <div className="triage-attribution" aria-label="1단계 Sub-block 증가 지분 요약">{lines}</div>
 }
 
+const VTH_SHARE_LABEL: Record<string, string> = {
+  vt_slvt_all: 'SLVT+SLVT_LLP',
+  vt_lvt_all: 'LVT+LVT_LLP',
+  vt_rvt_all: 'RVT+RVT_LLP',
+  vt_hvt_all: 'HVT+HVT_LLP',
+  vt_slvt: 'SLVT',
+  vt_slvt_llp: 'SLVT_LLP',
+  vt_lvt: 'LVT',
+  vt_lvt_llp: 'LVT_LLP',
+  vt_rvt: 'RVT',
+  vt_rvt_llp: 'RVT_LLP',
+  vt_hvt: 'HVT',
+  vt_hvt_llp: 'HVT_LLP',
+}
+
 const DRIVE_SHARE_LABEL: Record<string, string> = {
   drv_sub1x: 'sub-1x (<D1)',
   drv_d1_d3: 'D1-D3',
@@ -70,12 +85,12 @@ const DRIVE_SHARE_LABEL: Record<string, string> = {
   drv_other: 'other',
 }
 
-function shareLabel(raw: string, key: 'vth' | 'drive_groups' | 'drive') {
+function shareLabel(raw: string, key: 'vth_groups' | 'vth' | 'drive_groups' | 'drive') {
   if (key === 'drive_groups' || key === 'drive') return DRIVE_SHARE_LABEL[raw] || raw.replace(/^drv_/, '')
-  return raw.replace(/^vt_/, '').toUpperCase()
+  return VTH_SHARE_LABEL[raw] || raw.replace(/^vt_/, '').toUpperCase()
 }
 
-function shares(card: Record<string, unknown>, key: 'vth' | 'drive_groups' | 'drive') {
+function shares(card: Record<string, unknown>, key: 'vth_groups' | 'vth' | 'drive_groups' | 'drive') {
   return array(card[key]).map(object).slice(0, 5).map(share => `${shareLabel(text(share.name), key)} ${formatPercent(share.baseline_pct)}% → ${formatPercent(share.current_pct)}% (${signed(share.delta_pp, '%p')})`).join(', ')
 }
 
@@ -258,7 +273,8 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
         </span>
         <span className="triage-reason">원인: {CAUSE_LABEL[item.cause] || item.cause} · {item.explanation}</span>
         {distNotes.map(note => <span key={note} className="triage-evidence">{note}</span>)}
-        {shares(card, 'vth') && <span className="triage-evidence">Vth: {shares(card, 'vth')}</span>}
+        {shares(card, 'vth_groups') && <span className="triage-evidence">Vth (합산): {shares(card, 'vth_groups')}</span>}
+        {shares(card, 'vth') && <span className="triage-evidence">{shares(card, 'vth_groups') ? 'Vth (세부)' : 'Vth'}: {shares(card, 'vth')}</span>}
         {shares(card, 'drive_groups') && <span className="triage-evidence">Drive (그룹): {shares(card, 'drive_groups')}</span>}
         {shares(card, 'drive') && <span className="triage-evidence">{shares(card, 'drive_groups') ? 'Drive (세부)' : 'Drive'}: {shares(card, 'drive')}</span>}
         {(item.quotes || []).length > 0 && <span className="triage-evidence">근거 메모: {(item.quotes || []).slice(0, 3).map(quote => `"${quote}"`).join(' / ')}</span>}

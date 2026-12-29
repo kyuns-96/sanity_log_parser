@@ -11,10 +11,14 @@ from .groups import (
     LEGACY_DRIVE,
     POWER,
     QUALITY,
+    STD_UTIL_METRICS,
     SUB1X_DRIVES,
     VT,
+    VTH_GROUP_MEMBERS,
     nonoverlap,
 )
+
+COMPOSITE_PCT_MEMBERS = {**VTH_GROUP_MEMBERS, **DRIVE_GROUP_MEMBERS}
 
 
 def total(rows: dict, paths: list[str], metric: str):
@@ -41,8 +45,8 @@ def metric_value(rows, paths, metric):
             n = total(rows, paths, 'cts_area')
         elif d is None:
             n = None
-        elif metric in DRIVE_GROUP_MEMBERS:
-            members = DRIVE_GROUP_MEMBERS[metric]
+        elif metric in COMPOSITE_PCT_MEMBERS:
+            members = COMPOSITE_PCT_MEMBERS[metric]
             contributions = []
             missing = False
             for path in paths:
@@ -71,13 +75,23 @@ def known_metadata(value):
     return True
 
 
-def comparability(metric, group, cm, bm, current, baseline, cu, bu):
+def comparability(metric, group, cm, bm, current, baseline, cu, bu, *, current_util=None, baseline_util=None):
     if group.reason:
         return 'unavailable', group.reason
     if not group.baseline_paths or not group.current_paths:
         return 'unavailable', 'declared_' + (group.declared_kind or 'missing_side')
     if baseline is None or bu is None:
         return 'unavailable', 'baseline_missing'
+    if metric in STD_UTIL_METRICS:
+        if current_util is None or baseline_util is None:
+            return 'unavailable', 'floorplan_not_linked'
+        if current_util.source != baseline_util.source:
+            return 'contextual', 'floorplan_source_different'
+        c_stage = current_util.design_stage or (cm.design_stage if known_metadata(cm.design_stage) else None)
+        b_stage = baseline_util.design_stage or (bm.design_stage if bm and known_metadata(bm.design_stage) else None)
+        if c_stage and b_stage and not design_stages_match(c_stage, b_stage):
+            return 'contextual', 'structural_metadata_unknown_or_different'
+        return 'comparable', None
     if metric in POWER:
         if not getattr(current, 'has_power', True) or not getattr(baseline, 'has_power', True):
             return 'unavailable', 'area_only_no_power'
@@ -118,13 +132,42 @@ def expected_bounds(extractions, group, metric):
             yield item
 
 
-def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pair=None):
+def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pair=None, *, current_util=None, baseline_util=None):
     b_rows = baseline.rows if baseline else {}
-    state, reason = comparability(metric, group, cm, bm, current, baseline, cu, bu)
+    state, reason = comparability(
+        metric, group, cm, bm, current, baseline, cu, bu,
+        current_util=current_util, baseline_util=baseline_util,
+    )
     baseline_paths = group.baseline_paths if not bm or nonoverlap(group.baseline_paths, bm.hierarchy_separator) else []
     current_paths = group.current_paths if nonoverlap(group.current_paths, cm.hierarchy_separator) else []
     bn = bd = cn = cd = None
-    if metric in DISTRIBUTIONS:
+    if metric in STD_UTIL_METRICS:
+        b_meas = (
+            baseline_util.get(baseline_paths, baseline.root_path, bm.hierarchy_separator)
+            if (baseline_util is not None and baseline is not None and bm is not None and baseline_paths)
+            else None
+        )
+        c_meas = (
+            current_util.get(current_paths, current.root_path, cm.hierarchy_separator)
+            if (current_util is not None and current_paths)
+            else None
+        )
+        if metric == 'std_util_pct':
+            b = b_meas.total_util_pct if b_meas is not None else None
+            bn = b_meas.total_std_area_um2 if b_meas is not None else None
+            c = c_meas.total_util_pct if c_meas is not None else None
+            cn = c_meas.total_std_area_um2 if c_meas is not None else None
+        else:
+            b = b_meas.self_util_pct if b_meas is not None else None
+            bn = b_meas.self_std_area_um2 if b_meas is not None else None
+            c = c_meas.self_util_pct if c_meas is not None else None
+            cn = c_meas.self_std_area_um2 if c_meas is not None else None
+        bd = b_meas.placeable_area_um2 if b_meas is not None else None
+        cd = c_meas.placeable_area_um2 if c_meas is not None else None
+        delta = c - b if c is not None and b is not None else None
+        relative = delta / abs(b) * D(100) if delta is not None and b else None
+        pp = delta
+    elif metric in DISTRIBUTIONS:
         if metric.startswith('vth'):
             prefixes = VT
         else:
@@ -160,13 +203,22 @@ def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pa
         relative = delta / abs(b) * D(100) if delta is not None and b else None
         pp = delta if metric.endswith('_pct') else None
     if c is None or (b is None and metric not in DISTRIBUTIONS):
-        state, reason = 'unavailable', reason or ('zero_or_missing_denominator' if metric.endswith('_pct') else 'metric_or_path_missing')
+        if metric in STD_UTIL_METRICS:
+            default_missing_reason = 'floorplan_not_linked' if (current_util is None or baseline_util is None) else 'module_not_in_floorplan'
+        else:
+            default_missing_reason = 'zero_or_missing_denominator' if metric.endswith('_pct') else 'metric_or_path_missing'
+        state, reason = 'unavailable', reason or default_missing_reason
     if metric in DISTRIBUTIONS and c is None:
         state, reason = 'unavailable', reason or 'zero_or_missing_denominator'
     if state == 'unavailable':
         delta = relative = pp = None
     evidence = {'mapping_ids': group.mapping_ids, 'declared_kind': group.declared_kind, 'threshold_exceeded': [], 'operating_limit_exceeded': [], 'expected_range_exceeded': [], 'policy_unconfigured': not bool(policy.metrics or policy.operating_limits)}
     evidence['hierarchy_separator'] = cm.hierarchy_separator
+    if metric in STD_UTIL_METRICS:
+        evidence['floorplan_source'] = {
+            'current': current_util.source if current_util is not None else None,
+            'baseline': baseline_util.source if baseline_util is not None else None,
+        }
     threshold = policy.metrics.get(metric)
     tiny = False
     if threshold:

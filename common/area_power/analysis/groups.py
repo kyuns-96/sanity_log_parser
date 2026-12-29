@@ -28,6 +28,14 @@ from common.area_power.jsonutil import digest
 from common.area_power.models import CORRESPONDENCE_POLICY, UploadMetadata
 
 D = Decimal
+VTH_GROUP_NAMES = ('vt_slvt_all', 'vt_lvt_all', 'vt_rvt_all', 'vt_hvt_all')
+VTH_GROUP_MEMBERS = {
+    'vt_slvt_all_pct': ('vt_slvt_pct', 'vt_slvt_llp_pct'),
+    'vt_lvt_all_pct': ('vt_lvt_pct', 'vt_lvt_llp_pct'),
+    'vt_rvt_all_pct': ('vt_rvt_pct', 'vt_rvt_llp_pct'),
+    'vt_hvt_all_pct': ('vt_hvt_pct', 'vt_hvt_llp_pct'),
+}
+VTH_GROUP_METRICS = tuple(f'{name}_pct' for name in VTH_GROUP_NAMES)
 DRIVE_GROUP_NAMES = ('drv_sub1x', 'drv_d1_d3', 'drv_d4_plus')
 DRIVE_GROUP_MEMBERS = {
     'drv_sub1x_pct': ('drv_D0P5_pct', 'drv_D0P7_pct'),
@@ -35,10 +43,11 @@ DRIVE_GROUP_MEMBERS = {
     'drv_d4_plus_pct': ('drv_D4_pct', 'drv_D5_pct', 'drv_D6_pct', 'drv_D7_pct', 'drv_D8_pct', 'drv_D10_pct', 'drv_D12_pct', 'drv_D14_pct', 'drv_D16_pct'),
 }
 DRIVE_GROUP_METRICS = tuple(f'{name}_pct' for name in DRIVE_GROUP_NAMES)
+STD_UTIL_METRICS = ('std_util_pct', 'std_self_util_pct')
 STRUCTURAL = tuple(f'{c}_{s}' for c in CATEGORIES for s in ('cells', 'area')) + ('cts_area_pct',) + tuple(f'{c}_{s}' for c in VT + DRIVE for s in ('cnt', 'pct'))
 QUALITY = ('vth_unclassified_cnt', 'drive_unclassified_cnt')
 DISTRIBUTIONS = ('vth_distribution_change', 'drive_distribution_change')
-METRICS = STRUCTURAL + DRIVE_GROUP_METRICS + QUALITY + DISTRIBUTIONS + POWER
+METRICS = STRUCTURAL + VTH_GROUP_METRICS + DRIVE_GROUP_METRICS + STD_UTIL_METRICS + QUALITY + DISTRIBUTIONS + POWER
 SCOPE_FIELDS = ('project_id', 'version_id', 'block_id', 'snapshot_id', 'condition_key')
 
 
@@ -244,7 +253,14 @@ def resolve_groups(current, baseline, cm, bm, mapping: dict | None, mapping_reas
 def expand_metrics(requested: list[str]) -> tuple[str, ...]:
     if not requested:
         return METRICS
-    families = {'area': tuple(m for m in STRUCTURAL if '_area' in m), 'count': tuple(m for m in STRUCTURAL if m.endswith(('_cnt', '_cells'))), 'vth': tuple(m for m in STRUCTURAL + QUALITY + DISTRIBUTIONS if m.startswith(('vt_', 'vth_'))), 'drive': tuple(m for m in DRIVE_GROUP_METRICS + STRUCTURAL + QUALITY + DISTRIBUTIONS if m.startswith(('drv_', 'drive_'))), 'power': POWER}
+    families = {
+        'area': tuple(m for m in STRUCTURAL if '_area' in m),
+        'util': STD_UTIL_METRICS,
+        'count': tuple(m for m in STRUCTURAL if m.endswith(('_cnt', '_cells'))),
+        'vth': tuple(m for m in VTH_GROUP_METRICS + STRUCTURAL + QUALITY + DISTRIBUTIONS if m.startswith(('vt_', 'vth_'))),
+        'drive': tuple(m for m in DRIVE_GROUP_METRICS + STRUCTURAL + QUALITY + DISTRIBUTIONS if m.startswith(('drv_', 'drive_'))),
+        'power': POWER,
+    }
     result = []
     for name in requested:
         for metric in families.get(name, (name,)):

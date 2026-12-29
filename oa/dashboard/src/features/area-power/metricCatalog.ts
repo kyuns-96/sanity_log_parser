@@ -4,6 +4,12 @@ export type MetricDef = { id: string; label: string; group: string; ratio: boole
 
 const capital = (value: string) => value.toUpperCase() === value ? value : value[0].toUpperCase() + value.slice(1)
 const categories = ['total', 'logic', 'cts', 'sram', 'io', 'others']
+const vthGroups: { id: string; label: string }[] = [
+  { id: 'vt_slvt_all_pct', label: 'SLVT+SLVT_LLP' },
+  { id: 'vt_lvt_all_pct', label: 'LVT+LVT_LLP' },
+  { id: 'vt_rvt_all_pct', label: 'RVT+RVT_LLP' },
+  { id: 'vt_hvt_all_pct', label: 'HVT+HVT_LLP' },
+]
 const vth = ['slvt', 'lvt', 'rvt', 'hvt']
 const driveGroups: { id: string; label: string }[] = [
   { id: 'drv_sub1x_pct', label: 'sub-1x (<D1)' },
@@ -17,6 +23,9 @@ const powerParts = ['total', 'internal', 'switching', 'leakage']
 export const METRIC_CATALOG: MetricDef[] = [
   ...categories.map(group => ({ id: `${group}_area`, label: group === 'total' ? 'Area' : `${group === 'cts' ? 'CTS' : group === 'io' ? 'IO' : group === 'sram' ? 'SRAM' : capital(group)} area`, group: 'Area', ratio: false, unit: '' })),
   { id: 'cts_area_pct', label: 'CTS area', group: 'Area', ratio: true, unit: '%' },
+  { id: 'std_util_pct', label: 'STD Util (전체)', group: 'Area', ratio: true, unit: '%' },
+  { id: 'std_self_util_pct', label: 'STD Util (자체)', group: 'Area', ratio: true, unit: '%' },
+  ...vthGroups.map(item => ({ ...item, group: 'Vth', ratio: true, unit: '%' })),
   ...vth.map(name => ({ id: `vt_${name}_pct`, label: name.toUpperCase(), group: 'Vth', ratio: true, unit: '%' })),
   ...vth.map(name => ({ id: `vt_${name}_llp_pct`, label: `${name.toUpperCase()} LLP`, group: 'Vth', ratio: true, unit: '%' })),
   ...driveGroups.map(item => ({ ...item, group: 'Drive', ratio: true, unit: '%' })),

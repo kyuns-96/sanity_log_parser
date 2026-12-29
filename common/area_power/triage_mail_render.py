@@ -30,6 +30,20 @@ EXCLUSIONS = {
     "area_unit_different": "area 단위가 다름",
     "baseline_missing": "기준 실행 없음",
 }
+VTH_SHARE_LABELS = {
+    "vt_slvt_all": "SLVT+SLVT_LLP",
+    "vt_lvt_all": "LVT+LVT_LLP",
+    "vt_rvt_all": "RVT+RVT_LLP",
+    "vt_hvt_all": "HVT+HVT_LLP",
+    "vt_slvt": "SLVT",
+    "vt_slvt_llp": "SLVT_LLP",
+    "vt_lvt": "LVT",
+    "vt_lvt_llp": "LVT_LLP",
+    "vt_rvt": "RVT",
+    "vt_rvt_llp": "RVT_LLP",
+    "vt_hvt": "HVT",
+    "vt_hvt_llp": "HVT_LLP",
+}
 DRIVE_SHARE_LABELS = {
     "drv_sub1x": "sub-1x (<D1)",
     "drv_d1_d3": "D1-D3",
@@ -41,6 +55,8 @@ DRIVE_SHARE_LABELS = {
 def _share_label(name: str, key: str) -> str:
     if key in ("drive_groups", "drive"):
         return DRIVE_SHARE_LABELS.get(name, name[4:] if name.startswith("drv_") else name)
+    if key in ("vth_groups", "vth"):
+        return VTH_SHARE_LABELS.get(name, name[3:].upper() if name.startswith("vt_") else name)
     return name
 
 
@@ -173,8 +189,9 @@ def _item_lines(item) -> list[str]:
         dist = _distributed_line(card, part, unit)
         if dist:
             lines.append(f"    {dist}")
+    vth_title = "Vth (세부)" if card.get("vth_groups") else "Vth"
     drive_title = "Drive (세부)" if card.get("drive_groups") else "Drive"
-    for title, key in (("Vth", "vth"), ("Drive (그룹)", "drive_groups"), (drive_title, "drive")):
+    for title, key in (("Vth (합산)", "vth_groups"), (vth_title, "vth"), ("Drive (그룹)", "drive_groups"), (drive_title, "drive")):
         shares = [
             f"{_share_label(share['name'], key)} {_number(share['baseline_pct'], '%')} → {_number(share['current_pct'], '%')} ({_signed(share['delta_pp'], '%p')})"
             for share in card.get(key, [])[:6]
