@@ -15,9 +15,9 @@ export interface FlowStroke {
   color: string
 }
 
-export function flowStroke(seg: FlowSegment): FlowStroke {
+export function flowStroke(seg: FlowSegment, ink: string): FlowStroke {
   const width = seg.style === 'dashed' || seg.isTrail ? 1.1 : seg.main ? 2 : 1.3
-  const size = seg.main && !seg.isTrail ? 7 : 5.5
+  const size = seg.trunk ? 8 : seg.main && !seg.isTrail ? 7 : 5.5
   const { x1, y1, qx, qy, x2, y2 } = seg
   const towards = (x: number, y: number): [number, number] => {
     const len = Math.hypot(x - qx, y - qy) || 1
@@ -41,6 +41,7 @@ export function flowStroke(seg: FlowSegment): FlowStroke {
     width: seg.highlighted ? width + 0.6 : width,
     opacity: seg.dimmed ? 0.1 : seg.isTrail ? 0.35 : seg.highlighted || seg.showLabel || seg.main ? 1 : 0.32,
     dash: seg.style === 'dashed' ? '4 3' : '',
-    color: seg.color,
+    // One colour from start to end lets the eye follow the whole flow across the subgraphs.
+    color: seg.trunk ? ink : seg.color,
   }
 }

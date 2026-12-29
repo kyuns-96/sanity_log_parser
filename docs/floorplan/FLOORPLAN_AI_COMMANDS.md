@@ -149,6 +149,12 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-29: **데이터 흐름은 큰 흐름부터**(`flowOverview.ts`, `canvas/flowLabelLayout.ts`, `canvas/flowStroke.ts`, `canvas/CellPillOverlay.tsx`, `canvas/FloorplanSvgWorld.tsx`, `canvas/FlowchartDock.tsx`, `canvas/canvasCapture.ts`): 모든 화살표와 이름을 한꺼번에 그리던 아래 항목의 기본 화면을 대신한다.
+  - **기본 화면:** subgraph(밖에 있는 노드는 노드 하나)마다 이름표를 하나 두고, 두 묶음 사이의 주 흐름을 화살표 하나로 합쳐 한 가지 색으로 그린다. 8개를 넘으면 가장 긴 흐름 한 줄기만 그리고 숨긴 개수를 `데이터 흐름` 줄에 적는다.
+  - **가리키기·누르기:** 묶음을 가리키면 안쪽 데이터 화살표와 드나드는 주 흐름이 보이고, 누르면 펼친 채로 남는다. 그 안의 블록을 누르면 그 블록의 모든 연결과 비트폭만 남는다. 확대해서 블록이 충분히 커지면 이름이 나온다.
+  - **바탕:** 흐름이 있는 동안 매크로는 굵은 테두리 대신 옅은 색으로 칠하고 블록 윤곽은 한 겹으로 그린다.
+  - **모두 보기:** `제어 신호` 버튼은 실제 동작에 맞춰 `모든 연결`로 바꿨다(`flowView:"all"`).
+  - **AI 동기화:** `prompts.py`의 화면 설명을 맞췄다. `flowView`(`key`·`data`·`all`)와 `set_step`은 지금처럼 블록 사이 화살표를 그린다. 액션 ID·JSON 카탈로그 변경은 없다.
 - 2026-12-29: **도면만 보고 읽는 데이터 흐름**(`canvas/flowStroke.ts`, `canvas/flowLabelLayout.ts`, `canvas/CellPillOverlay.tsx`, `canvas/canvasCapture.ts`, `canvas/bistAndLegendHelpers.ts`, `FloorplanCanvas.tsx`): 아래 두 항목의 도면 표시 방식을 대신한다. 흐름도 자체는 그대로다.
   - **화살표:** 데이터 화살표를 도면에 항상 그린다. 선은 1~2px, 화살촉은 도착 쪽 끝에 5~7px로 두고 출발 블록의 색을 쓴다. 주 흐름(`flowView:"key"`에 해당하는 연결)은 진하게, 나머지는 옅게 그린다. 제어 화살표는 `제어 신호`를 켤 때만 보인다.
   - **이름:** 블록 위에 번호와 이름을 함께 쓴다. 자리가 없으면 그 블록 위에 번호만 남기고 확대하면 이름이 나온다. 매크로·핀 묶음의 이름은 빈 중심이 아니라 묶음 가운데에 있는 매크로·핀 위에 둔다.

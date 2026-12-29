@@ -739,7 +739,7 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.lineCap = 'round'
         ctx.lineJoin = 'round'
         for (const seg of groupFlowOverlay.segments) {
-          const look = flowStroke(seg)
+          const look = flowStroke(seg, isDarkTheme ? '#e2e8f0' : '#1e293b')
           const line = new Path2D(look.d)
           ctx.save()
           ctx.globalAlpha = look.opacity
@@ -855,6 +855,21 @@ export async function captureFloorplanCanvasSnapshot(
             ctx.fillText(String(grpOrder), cx, cy + 0.5)
             ctx.textAlign = 'left'
             ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+            ctx.restore()
+            continue
+          }
+          if (it.isUnit) {
+            ctx.fillStyle = isDarkTheme ? '#172437' : '#ffffff'
+            ctx.strokeStyle = it.layer.color
+            ctx.lineWidth = 1.5
+            ctx.beginPath()
+            ctx.roundRect(it.px + 0.75, it.py + 0.75, it.pillW - 1.5, it.pillH - 1.5, 5.5)
+            ctx.fill()
+            ctx.stroke()
+            ctx.fillStyle = isDarkTheme ? '#e7effb' : '#0f172a'
+            ctx.textAlign = 'center'
+            ctx.font = '700 13px Pretendard, ui-sans-serif, system-ui, sans-serif'
+            ctx.fillText(it.label, it.px + it.pillW / 2, it.py + it.pillH / 2 + 0.5, it.pillW - 8)
             ctx.restore()
             continue
           }

@@ -50,6 +50,10 @@
 .fp-cell-pill.is-num-only.is-small { width: 16px; height: 16px; min-width: 16px; max-width: 16px; border-width: 1px; font-size: 9px; box-shadow: none; }
 .fp-cell-pill.is-tag { height: 17px; gap: 3px; padding: 0 3px; border: 0; border-radius: 4px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: none; font-family: inherit; font-size: 11px; }
 .fp-cell-pill.is-tag .fp-cell-pill-order { width: 14px; height: 14px; overflow: visible; font-size: 9px; letter-spacing: -0.5px; font-family: inherit; }
+.fp-cell-pill.is-tag { justify-content: center; }
+/* The text inside changes while pointed at, and a click whose target is gone never arrives. */
+.fp-cell-pill > * { pointer-events: none; }
+.fp-cell-pill.is-tag.is-unit { height: 22px; padding: 0 6px; border: 1.5px solid; border-radius: 6px; background: var(--surface); font-size: 13px; font-weight: 700; }
 .fp-cell-pill.is-tag:hover, .fp-cell-pill.is-tag.is-focused { background: var(--surface); box-shadow: 0 0 0 1px currentColor; font-weight: 600; }
 .fp-cell-pill-layer.is-passthrough .fp-cell-pill { pointer-events: none; }
 .fp-cell-pill i { flex: none; width: 6px; height: 6px; border-radius: 999px; }

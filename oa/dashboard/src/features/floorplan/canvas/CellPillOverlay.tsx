@@ -98,6 +98,8 @@ export interface CellPillOverlayProps {
   onFocusModule: (path: string) => void
   onSelectFlowStep?: (stepIndex: number) => void
   hoveredFlowSegId: string
+  /** Opens or narrows a subgraph of the flow; true when the selection stays as it is. */
+  openFlowUnit: (key: string) => boolean
 }
 
 export function CellPillOverlay({
@@ -133,6 +135,7 @@ export function CellPillOverlay({
   onFocusModule,
   onSelectFlowStep,
   hoveredFlowSegId,
+  openFlowUnit,
 }: CellPillOverlayProps) {
   const hoveredOne = draggingFlowId || hoveredFlowSegId
   return (
@@ -152,6 +155,7 @@ export function CellPillOverlay({
                 bistCtrlMacroCount,
                 isNumOnly,
                 isTag,
+                isUnit,
                 stepRole,
                 isStepTrail,
                 hasManualOffset,
@@ -192,10 +196,13 @@ export function CellPillOverlay({
                     type="button"
                     data-pill-key={key}
                     data-bist-group={isBist ? bistGroup || undefined : undefined}
-                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : isTag ? ' is-tag' : ''}${isNumOnly && groupFlowOverlay.isDag ? ' is-small' : ''}${roleCls}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
+                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : isTag ? ` is-tag${isUnit ? ' is-unit' : ''}` : ''}${isNumOnly && groupFlowOverlay.isDag ? ' is-small' : ''}${roleCls}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
+                      : isUnit
+                      ? { left: lx, top: ly, width: item.pillW, borderColor: layer.color }
                       : {
+                          ...(isTag ? { width: item.pillW } : {}),
                           left: lx,
                           top: ly,
                           borderLeftColor: layer.color,
@@ -230,12 +237,14 @@ export function CellPillOverlay({
                       }
                       if (isBist && bistGroup) {
                         onSelectBistGroup?.(selectedBistGroup === bistGroup ? '' : bistGroup)
-                      } else {
+                      } else if (!openFlowUnit(key)) {
                         onFocusModule(key === selectedModule && cellLegendItems.length > 1 ? '' : key)
                       }
                     }}
                   >
-                    {isNumOnly && grpOrder ? (
+                    {isUnit ? (
+                      <span>{label}</span>
+                    ) : isNumOnly && grpOrder ? (
                       <span>{grpOrder}</span>
                     ) : (
                       <>
@@ -283,7 +292,7 @@ export function CellPillOverlay({
             })}
 
             {groupFlowOverlay.segments.map(seg => {
-              const look = flowStroke(seg)
+              const look = flowStroke(seg, 'var(--ink)')
               const isDrag = draggingFlowId === seg.id
               const arrowStr = seg.bidirectional ? '↔' : '→'
               const stepTag = seg.stepIndex ? `Step ${seg.stepIndex} · ` : ''

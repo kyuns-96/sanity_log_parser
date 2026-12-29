@@ -33,6 +33,8 @@ export interface FlowchartDockProps {
   activeStepIndex: number
   stepMode: FlowStepMode
   flowView: FlowView | null
+  /** Arrows between subgraphs that the floorplan leaves out. */
+  omitted: number
   focusKey: string
   selectedKey: string
   hoveredEdgeId: string
@@ -51,7 +53,7 @@ export interface FlowchartDockProps {
 const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 
 export function FlowchartDock({
-  layout, flowEdges, legendItems, orderByKey, stepPlan, activeStepIndex, stepMode, flowView,
+  layout, flowEdges, legendItems, orderByKey, stepPlan, activeStepIndex, stepMode, flowView, omitted,
   focusKey, selectedKey, hoveredEdgeId, stageW, open, isPaneActive,
   onOpenChange, onHoverNode, onHoverEdge, onSelectNode, onStepChange, onStepModeChange, onFlowViewChange,
 }: FlowchartDockProps) {
@@ -138,10 +140,10 @@ export function FlowchartDock({
       <header className="fp-fc-head">
         <GitFork size={13} aria-hidden="true" />
         <b>데이터 흐름</b>
-        <span className="fp-fc-note">{step ? step.title : '블록을 가리키면 연결된 흐름만 남습니다'}</span>
-        {layout.controlEdges.length > 0 && layout.edges.length > 0 && onFlowViewChange && (
+        <span className="fp-fc-note">{step ? step.title : omitted > 0 ? `가장 긴 흐름만 표시 · 숨긴 연결 ${omitted}개는 묶음을 누르면 보입니다` : '묶음을 누르면 안쪽 흐름이 펼쳐집니다'}</span>
+        {layout.edges.length > 0 && onFlowViewChange && (
           <button type="button" className="fp-fc-btn" aria-pressed={showControl} onClick={() => onFlowViewChange(showControl ? null : 'all')}>
-            <svg width="16" height="6" aria-hidden="true"><path d="M0 3H16" className="fp-fc-dash" /></svg>제어 신호
+            <svg width="16" height="6" aria-hidden="true"><path d="M0 3H16" className="fp-fc-dash" /></svg>모든 연결
           </button>
         )}
         {canStep && (stepping ? (
