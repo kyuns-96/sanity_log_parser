@@ -267,6 +267,7 @@ export interface FloorplanCommandHost {
     haloUm?: number
     channelUm?: number
     pdnSnap?: boolean
+    respectBlockages?: boolean
     enableGwtw?: boolean
     applyBest?: boolean
   }) => Promise<{ ok: boolean; detail: string }>

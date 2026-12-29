@@ -465,6 +465,8 @@ export function FloorplanCanvas({
   // Sandbox & cell selection / hover core state
   const [snapUm, setSnapUm] = useState(5)
   const [channelGapUm, setChannelGapUm] = useState('15')
+  const [sandboxNotice, setSandboxNotice] = useState<string | null>(null)
+  useEffect(() => { setSandboxNotice(null) }, [overrides, tool])
   const setSelectedSet = onSelectedSetChange
   const [proposalTitle, setProposalTitle] = useState('')
   const [savingProp, setSavingProp] = useState(false)
@@ -893,7 +895,7 @@ export function FloorplanCanvas({
     isOffscreenCapture, suppressContextMenuUntilRef, setBoundTransformDraft,
     setBlockageTransformDraft, setHaloResizeDraft, allSelectedLocked, channelGapUm,
     scene, pinPackStore, routingPackStore, baseW, baseH, centerX, centerY, sandbox,
-    setSelectedSet, onSelectInst,
+    setSelectedSet, onSelectInst, onSandboxNotice: setSandboxNotice,
   })
 
   canvasOpsRef.current = {
@@ -1114,6 +1116,7 @@ export function FloorplanCanvas({
           allSelectedLocked={allSelectedLocked} toggleLockSelected={toggleLockSelected}
           alignEdges={alignEdges} stackSelected={stackSelected} unplaceSelected={unplaceSelected}
           autoPlaceMacros={autoPlaceMacros} channelGapUm={channelGapUm} setChannelGapUm={setChannelGapUm}
+          sandboxNotice={sandboxNotice} onDismissSandboxNotice={() => setSandboxNotice(null)}
           sandboxHaloInput={sandboxHaloInput} setSandboxHaloInput={setSandboxHaloInput}
           applyUniformHaloToSelected={applyUniformHaloToSelected} histRef={histRef}
           undo={undo} redo={redo} overrides={overrides} onOverridesChange={onOverridesChange}

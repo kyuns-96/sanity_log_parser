@@ -506,15 +506,23 @@ export async function executeEditSandboxMacrosAction(
         maxTiers,
         sortBy: defaultSortBy,
         respectHalo: action.respectHalo !== false,
+        respectBlockages: Boolean(action.respectBlockages),
         userBlockages: state.workingUserBlockages,
       })
 
-      const inDieCount = packRes.placements.length - packRes.overflowCount
-      const inDiePlacements = packRes.placements.slice(0, inDieCount)
-      const overflowNames = new Set(packRes.placements.slice(inDieCount).map(p => p.inst_name))
-      for (const p of inDiePlacements) {
-        const prevOv = state.workingOverrides.get(p.inst_name)
-        state.workingOverrides.set(p.inst_name, {
+      // Strict all-placed inside-die gate: never push overflow macros outside the die outline.
+      if (!packRes.fitsInDie || packRes.overflowCount > 0 || packRes.placements.length < movable.length) {
+        record(
+          false,
+          `지정한 ${corner} ${maxTiers}단 조건으로 매크로 ${movable.length}개를 모두 Die 윤곽선 안에 배치할 수 없어 기존 배치를 유지했습니다 (초과 ${packRes.overflowCount}개 · Die 밖으로 내보내지 않음).`,
+        )
+        break
+      }
+
+      const candidateOverrides = new Map(state.workingOverrides)
+      for (const p of packRes.placements) {
+        const prevOv = candidateOverrides.get(p.inst_name)
+        candidateOverrides.set(p.inst_name, {
           inst_name: p.inst_name,
           llx: Number(p.llx.toFixed(2)),
           lly: Number(p.lly.toFixed(2)),
@@ -524,27 +532,16 @@ export async function executeEditSandboxMacrosAction(
           unplaced: false,
         })
       }
-      if (overflowNames.size > 0) {
-        const overflowMacros = movable.filter(m => overflowNames.has(m.inst_name))
-        const existingUnplaced = allEffective.filter(m => m.unplaced && !movableNames.has(m.inst_name))
-        const staged = computeUnplaceStaging(overflowMacros, primary.scene, {
-          side: 'bottom',
-          existingUnplaced,
-        })
-        for (const u of staged.placements) {
-          const prevOv = state.workingOverrides.get(u.inst_name)
-          state.workingOverrides.set(u.inst_name, {
-            inst_name: u.inst_name,
-            llx: u.llx,
-            lly: u.lly,
-            orient: u.orient,
-            halo_um: prevOv?.halo_um ?? u.halo_um,
-            locked: false,
-            unplaced: true,
-          })
-        }
+      const drc = evaluateSandboxState(primary.scene, candidateOverrides)
+      const placedHasViolation = packRes.placements.some(
+        p => drc.outOfBounds.has(p.inst_name) || (action.respectHalo !== false && drc.overlapping.has(p.inst_name)),
+      )
+      if (placedHasViolation) {
+        record(false, '배치 결과에서 Die 경계 이탈 또는 겹침이 감지되어 기존 배치를 유지했습니다.')
+        break
       }
 
+      state.workingOverrides = candidateOverrides
       state.workingSelectedSet = new Set(movable.map(m => m.inst_name))
       host.setSelectedSet(new Set(state.workingSelectedSet))
       primary.setSelectedInst(movable[0].inst_name)
@@ -552,7 +549,6 @@ export async function executeEditSandboxMacrosAction(
       host.setOverrides(new Map(state.workingOverrides))
       primary.canvasHandle?.focusBbox(packRes.bbox, 0.28)
 
-      const drc = evaluateSandboxState(primary.scene, state.workingOverrides)
       const gapLabel = gapXUm === gapYUm ? `${gapXUm}µm` : `${gapXUm}/${gapYUm}µm`
       const tierNote = packRes.expandedFromPreferred
         ? `${packRes.preferredTiers}단 공간 부족 → ${packRes.tiersUsed}단 자동 확장`
@@ -562,11 +558,10 @@ export async function executeEditSandboxMacrosAction(
       if (packRes.avoidedObstacles.blockages > 0) avoidedParts.push(`블로키지 ${packRes.avoidedObstacles.blockages}`)
       if (packRes.avoidedObstacles.dieNotch) avoidedParts.push('Die 노치')
       const avoidedNote = avoidedParts.length ? ` · 장애물 회피(${avoidedParts.join('/')})` : ''
-      const overflowNote = packRes.overflowCount > 0 ? ` · 공간 부족 ${packRes.overflowCount}개 Unplaced 트레이 정리` : ''
       const lockedNote = matched.length > movable.length ? ` · 잠금 제외 ${matched.length - movable.length}개` : ''
       record(
         true,
-        `매크로 ${movable.length}개 ${corner} ${tierNote} 배치 (간격 ${gapLabel}${avoidedNote} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${overflowNote}${lockedNote}${fallbackKindNote}`,
+        `매크로 ${movable.length}개 ${corner} ${tierNote} 배치 (간격 ${gapLabel}${avoidedNote} · DRC 겹침 ${drc.overlapping.size} / 이탈 ${drc.outOfBounds.size})${lockedNote}${fallbackKindNote}`,
       )
       break
     }
@@ -755,6 +750,7 @@ export async function executeEditSandboxMacrosAction(
             edgeMarginUm: action.edgeMarginUm,
             maxStack: action.maxStack,
             respectHalo: action.respectHalo !== false,
+            respectBlockages: Boolean(action.respectBlockages),
             edges: action.edges,
             zonePlan: action.zonePlan,
             userBlockages: state.workingUserBlockages,
@@ -815,6 +811,7 @@ export async function executeEditSandboxMacrosAction(
           pairGapUm: action.pairGapUm,
           edgeMarginUm: action.edgeMarginUm,
           respectHalo: action.respectHalo !== false,
+          respectBlockages: Boolean(action.respectBlockages),
           edges: action.edges,
           zonePlan: action.zonePlan,
           userBlockages: state.workingUserBlockages,
@@ -861,15 +858,30 @@ export async function executeEditSandboxMacrosAction(
         pairGapUm: action.pairGapUm,
         edgeMarginUm: action.edgeMarginUm,
         respectHalo: action.respectHalo !== false,
+        respectBlockages: Boolean(action.respectBlockages),
         avoidCongestion: action.avoidCongestion !== false,
         optimizeFor: action.optimizeFor ?? 'balanced',
         candidates: action.candidates ?? 6,
         userBlockages: state.workingUserBlockages,
         pinPackStore: primary.pinPackStore,
         routingPackStore: primary.routingPackStore,
-        unplaceSide: 'bottom',
         existingOverrides: state.workingOverrides,
       })
+
+      // Strict all-placed inside-die gate: NEVER push existing or target macros outside the die outline.
+      if (
+        !res.allPlaced
+        || res.overflowCount > 0
+        || res.drcOutOfBounds > 0
+        || res.drcOverlaps > 0
+        || res.placedCount < movable.length
+      ) {
+        record(
+          false,
+          `모든 대상 매크로(${movable.length}개)를 겹침 없이 Die 윤곽선 안에 배치할 공간이 부족해 기존 배치를 유지했습니다 (Die 밖으로 내보내지 않음 · 미배치 ${res.overflowCount} / 겹침 ${res.drcOverlaps} / 이탈 ${res.drcOutOfBounds}).`,
+        )
+        break
+      }
 
       for (const p of res.placements) {
         const prevOv = state.workingOverrides.get(p.inst_name)
@@ -883,48 +895,23 @@ export async function executeEditSandboxMacrosAction(
           unplaced: false,
         })
       }
-      for (const u of res.overflowUnplaced) {
-        const prevOv = state.workingOverrides.get(u.inst_name)
-        state.workingOverrides.set(u.inst_name, {
-          inst_name: u.inst_name,
-          llx: u.llx,
-          lly: u.lly,
-          orient: u.orient,
-          halo_um: prevOv?.halo_um ?? u.halo_um,
-          locked: false,
-          unplaced: true,
-        })
-      }
 
       state.workingSelectedSet = new Set(movable.map(m => m.inst_name))
       host.setSelectedSet(new Set(state.workingSelectedSet))
       primary.setSelectedInst(movable[0].inst_name)
       host.setTool('sandbox')
       host.setOverrides(new Map(state.workingOverrides))
-      if (res.overflowCount > 0) {
-        const [dx0, dy0, dx1, dy1] = primary.scene.die_bbox
-        let ux0 = dx0, uy0 = dy0, ux1 = dx1, uy1 = dy1
-        for (const u of res.overflowUnplaced) {
-          ux0 = Math.min(ux0, u.llx)
-          uy0 = Math.min(uy0, u.lly)
-          ux1 = Math.max(ux1, u.llx + u.ow)
-          uy1 = Math.max(uy1, u.lly + u.oh)
-        }
-        primary.canvasHandle?.focusBbox([ux0, uy0, ux1, uy1], 0.08)
-      } else {
-        primary.canvasHandle?.fitToDie()
-      }
+      primary.canvasHandle?.fitToDie()
 
       const edgeKoMap: Record<string, string> = { left: '좌', right: '우', top: '상', bottom: '하' }
       const edgeStr = res.usedEdges.map(e => edgeKoMap[e] || e).join('·') || '-'
       const pinNote = res.qor.pinFacingPct !== null ? ` · 핀일치 ${res.qor.pinFacingPct}%` : ''
       const zpNote = res.zonePlanAppliedCount > 0 ? ` · 구역설계 ${res.zonePlanAppliedCount}개 반영` : ''
-      const overflowNote = res.overflowCount > 0 ? ` · 공간 부족 ${res.overflowCount}개 Unplaced 유지` : ''
       const lockedNote = matched.length > movable.length ? ` · 잠금 유지 ${matched.length - movable.length}개` : ''
       const scopePrefix = scopeNote ? `[${scopeNote}] ` : ''
       record(
         true,
-        `${scopePrefix}${res.placedCount}개 자동 배치 (QoR ${res.qor.overallScore}/100 · ${res.candidatesEvaluated}안 중 '${res.winningProfile}' 채택 · ${edgeStr}변 · 코어 ${res.coreOpenPct}%${pinNote} · DRC 겹침 ${res.drcOverlaps} / 이탈 ${res.drcOutOfBounds})${zpNote}${overflowNote}${lockedNote}`,
+        `${scopePrefix}${res.placedCount}개 전원 Die 내 자동 배치 (QoR ${res.qor.overallScore}/100 · ${res.candidatesEvaluated}안 중 '${res.winningProfile}' 채택 · ${edgeStr}변 · 코어 ${res.coreOpenPct}%${pinNote} · DRC 겹침 0 / 이탈 0)${zpNote}${lockedNote}`,
       )
       break
     }
@@ -1066,6 +1053,7 @@ export async function executeEditSandboxMacrosAction(
         haloUm: action.haloUm,
         channelUm: action.channelUm,
         pdnSnap: action.pdnSnap,
+        respectBlockages: action.respectBlockages,
         enableGwtw: action.enableGwtw,
         applyBest: action.applyBest,
       })

@@ -31,6 +31,7 @@ import {
   type MacroOverride,
   type Orient,
 } from '../floorplanApi'
+import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import type { AuthRequestFn } from './useFloorplanPackLoaders'
 
 export interface UseAutoPlacementControllerParams {
@@ -96,9 +97,12 @@ export function useAutoPlacementController({
     [miniDrcReport],
   )
 
-  const handleApplyAutoPlaceCandidate = useCallback((cand: AutoPlacementCandidate) => {
+  const handleApplyAutoPlaceCandidate = useCallback((cand: AutoPlacementCandidate): boolean => {
     const sc = detail?.scene
-    if (!sc || !cand.macro_placements?.length) return
+    if (!sc || !cand.macro_placements?.length) return false
+    if (!cand.legality_check?.passed) return false
+    const byName = new Map(cand.macro_placements.map(mp => [mp.inst_name, mp]))
+    if (sc.macros.some(m => !byName.has(m.inst_name))) return false
     const next = new Map<string, MacroOverride>(overrides)
     for (const mp of cand.macro_placements) {
       const existing = next.get(mp.inst_name)
@@ -113,8 +117,11 @@ export function useAutoPlacementController({
         unplaced: false,
       })
     }
+    const verified = evaluateSandboxState(sc, next)
+    if (verified.outOfBounds.size > 0 || verified.overlapping.size > 0) return false
     setOverrides(next)
     setTool('sandbox')
+    return true
   }, [detail?.scene, overrides, setOverrides, setTool])
 
   const handleOpenAutoPlacementDock = useCallback((tab: AutoPlacementDockTab = 'candidates') => {
@@ -145,6 +152,7 @@ export function useAutoPlacementController({
     haloUm?: number
     channelUm?: number
     pdnSnap?: boolean
+    respectBlockages?: boolean
     enableGwtw?: boolean
     applyBest?: boolean
   }) => {
@@ -156,10 +164,28 @@ export function useAutoPlacementController({
         return { inst_name: m.inst_name, llx: ov.llx, lly: ov.lly, orient: ov.orient, halo_um: ov.halo_um ?? m.halo_um }
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
+    const respectBlockages = Boolean(opts.respectBlockages)
+    const resolvedBlockages = respectBlockages
+      ? resolveEffectiveBlockages(detail.scene.regions, userBlockages).active
+          .filter(b => b.kind === 'blockage' && b.points.length >= 3)
+          .map(b => {
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+            for (const [px, py] of b.points) {
+              if (px < x0) x0 = px
+              if (py < y0) y0 = py
+              if (px > x1) x1 = px
+              if (py > y1) y1 = py
+            }
+            return { name: b.name, kind: 'hard' as const, bbox: [x0, y0, x1, y1], max_density_pct: b.max_density_pct ?? null }
+          })
+      : []
     const job = await submitAutoPlacementJob(authRequest, selectedFpId, {
       mode: opts.mode || 'clean_slate_re_floorplan',
       ignore_existing_cells: opts.ignoreExistingCells ?? true,
       locked_macros: locked,
+      blockages: resolvedBlockages,
+      respect_blockages: respectBlockages,
+      override_canvas_blockages: true,
       target_util: opts.targetUtil ?? 0.65,
       halo_um: opts.haloUm ?? 3.0,
       channel_um: opts.channelUm ?? 20.0,
@@ -172,15 +198,28 @@ export function useAutoPlacementController({
     setAutoPlaceDockTab('candidates')
     setAutoPlaceDockOpen(true)
     const cands = job.result?.candidates ?? []
-    if (cands.length > 0) {
-      const recId = job.result?.llm_review_summary?.recommended_candidate_id || cands[0].candidate_id
-      const chosen = cands.find(c => c.candidate_id === recId) || cands[0]
+    const legalCands = cands.filter(c => c.legality_check?.passed)
+    if (legalCands.length > 0) {
+      const recId = job.result?.llm_review_summary?.recommended_candidate_id || legalCands[0].candidate_id
+      const chosen = legalCands.find(c => c.candidate_id === recId) || legalCands[0]
       setSelectedAutoPlaceCandId(chosen.candidate_id)
-      if (opts.applyBest !== false) handleApplyAutoPlaceCandidate(chosen)
-      return { ok: true, detail: `자동 배치 완료 (${cands.length}개 후보안 · 추천: ${chosen.label})` }
+      if (opts.applyBest !== false) {
+        const applied = handleApplyAutoPlaceCandidate(chosen)
+        if (!applied) {
+          return { ok: false, detail: '후보안의 Die 경계·비겹침 검증에 실패해 기존 배치를 유지했습니다.' }
+        }
+      }
+      return { ok: true, detail: `자동 배치 완료 (${legalCands.length}개 합법 후보안 · 추천: ${chosen.label})` }
+    }
+    if (job.status === 'completed') {
+      return {
+        ok: false,
+        detail: job.result?.llm_review_summary?.critique_summary
+          || '모든 매크로를 Die 윤곽선 안에 겹침 없이 배치할 수 있는 합법 후보안이 없어 기존 배치를 유지했습니다.',
+      }
     }
     return { ok: true, detail: `자동 배치 작업(${job.job_id.slice(0, 8)}) 제출됨` }
-  }, [authRequest, detail?.scene, handleApplyAutoPlaceCandidate, overrides, selectedFpId])
+  }, [authRequest, detail?.scene, handleApplyAutoPlaceCandidate, overrides, selectedFpId, userBlockages])
 
   const handleSelectAutoPlaceCandidateCmd = useCallback((opts: {
     candidateId?: string
@@ -196,7 +235,11 @@ export function useAutoPlacementController({
         : cands[0]
     if (!target) return { ok: false, detail: `후보안 '${opts.candidateId || opts.index}'을 찾지 못했습니다.` }
     setSelectedAutoPlaceCandId(target.candidate_id)
-    if (opts.apply !== false) handleApplyAutoPlaceCandidate(target)
+    if (opts.apply !== false) {
+      if (!handleApplyAutoPlaceCandidate(target)) {
+        return { ok: false, detail: `후보안 '${target.label}'이 Die 윤곽선 내 전체 합법 배치 조건을 만족하지 않아 기존 배치를 유지했습니다.` }
+      }
+    }
     return { ok: true, detail: `후보안 '${target.label}' 선택${opts.apply !== false ? ' 및 샌드박스 적용' : ''}` }
   }, [activeAutoPlaceJob?.result?.candidates, handleApplyAutoPlaceCandidate])
 

@@ -7,6 +7,7 @@ export const DEFAULT_MINI_DRC_CONFIG: MiniDrcConfig = {
   minBoundaryGapUm: 10,
   minHaloUm: 2,
   ioKeepoutUm: 10,
+  respectBlockages: false,
   pdn: null,
 }
 

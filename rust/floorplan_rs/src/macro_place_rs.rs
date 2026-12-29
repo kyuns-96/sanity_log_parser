@@ -5,10 +5,10 @@
 //! - Stage 4: MacroAgent 4-step regularity legalization + Halo/Channel + PDN Power-Strap grid snap + Legal Repair
 use crate::auto_place_metrics::{evaluate_bundle, min_channel_um, normalize_placements};
 use crate::auto_place_types::{
-    def_to_openroad_orient, normalize_def_orient, oriented_size, polygon_area, rect_inside_polygon,
-    rects_overlap, round4, snap_to_step, transform_local_point, AutoPlacementInputPack,
-    MacroInstanceSpec, MacroPlacementOut, PlacementCandidate, PlacementRequest, SplitMix64,
-    ALL_DEF_ORIENTS,
+    def_to_openroad_orient, effective_hard_blockages, normalize_def_orient, oriented_size,
+    polygon_area, rect_inside_polygon, rects_overlap, round4, snap_to_step,
+    transform_local_point, AutoPlacementInputPack, MacroInstanceSpec, MacroPlacementOut,
+    PlacementCandidate, PlacementRequest, SplitMix64, ALL_DEF_ORIENTS,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -387,7 +387,7 @@ fn build_macro_nodes(
             let halo = locked_ov
                 .and_then(|l| l.halo_um)
                 .unwrap_or_else(|| {
-                    if m.halo_um.iter().any(|&v| v > 0.0) {
+                    if is_locked || m.halo_um.iter().any(|&v| v > 0.0) {
                         m.halo_um
                     } else {
                         [default_halo; 4]
@@ -627,38 +627,68 @@ fn find_legal_position(
         return Some(p);
     }
 
-    // 1) Candidate coordinates derived from core walls + existing obstacle edges (exact event coordinates)
+    // 1) Candidate coordinates derived from core walls, polygon vertices & existing obstacle edges
     let mut xs: Vec<f64> = vec![min_x, max_x, target_x.clamp(min_x, max_x)];
     let mut ys: Vec<f64> = vec![min_y, max_y, target_y.clamp(min_y, max_y)];
+    for &[vx, vy] in core_poly {
+        xs.push(vx.clamp(min_x, max_x));
+        xs.push((vx - ow).clamp(min_x, max_x));
+        ys.push(vy.clamp(min_y, max_y));
+        ys.push((vy - oh).clamp(min_y, max_y));
+    }
     for &ph in placed_halos {
-        xs.push((ph[2] + halo[0] + 0.05).clamp(min_x, max_x));
-        xs.push((ph[0] - ow - halo[2] - 0.05).clamp(min_x, max_x));
-        ys.push((ph[3] + halo[1] + 0.05).clamp(min_y, max_y));
-        ys.push((ph[1] - oh - halo[3] - 0.05).clamp(min_y, max_y));
+        xs.push((ph[2] + halo[0] + 0.02).clamp(min_x, max_x));
+        xs.push((ph[0] - ow - halo[2] - 0.02).clamp(min_x, max_x));
+        xs.push((ph[0] + halo[0]).clamp(min_x, max_x));
+        xs.push((ph[2] - ow - halo[2]).clamp(min_x, max_x));
+        ys.push((ph[3] + halo[1] + 0.02).clamp(min_y, max_y));
+        ys.push((ph[1] - oh - halo[3] - 0.02).clamp(min_y, max_y));
+        ys.push((ph[1] + halo[1]).clamp(min_y, max_y));
+        ys.push((ph[3] - oh - halo[3]).clamp(min_y, max_y));
     }
     for &b in hard_blockages {
-        xs.push((b[2] + 0.05).clamp(min_x, max_x));
-        xs.push((b[0] - ow - 0.05).clamp(min_x, max_x));
-        ys.push((b[3] + 0.05).clamp(min_y, max_y));
-        ys.push((b[1] - oh - 0.05).clamp(min_y, max_y));
+        xs.push((b[2] + 0.02).clamp(min_x, max_x));
+        xs.push((b[0] - ow - 0.02).clamp(min_x, max_x));
+        ys.push((b[3] + 0.02).clamp(min_y, max_y));
+        ys.push((b[1] - oh - 0.02).clamp(min_y, max_y));
     }
-    // Add coarse grid samples across core
+    // Always add coarse grid samples across core (never starved by large macro counts)
     let sx = step_x.max((core_bbox[2] - core_bbox[0]) / 24.0).max(1.0);
     let sy = step_y.max((core_bbox[3] - core_bbox[1]) / 24.0).max(1.0);
     let mut gx = min_x;
-    while gx <= max_x + 1e-6 && xs.len() < 96 {
+    let mut g_cnt = 0usize;
+    while gx <= max_x + 1e-6 && g_cnt < 32 {
         xs.push(gx);
         gx += sx;
+        g_cnt += 1;
     }
     let mut gy = min_y;
-    while gy <= max_y + 1e-6 && ys.len() < 96 {
+    g_cnt = 0;
+    while gy <= max_y + 1e-6 && g_cnt < 32 {
         ys.push(gy);
         gy += sy;
+        g_cnt += 1;
     }
     xs.sort_by(|a, b| a.total_cmp(b));
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.25);
     ys.sort_by(|a, b| a.total_cmp(b));
     ys.dedup_by(|a, b| (*a - *b).abs() < 0.25);
+    if xs.len() > 160 {
+        let stride = (xs.len() + 159) / 160;
+        let last = *xs.last().unwrap();
+        xs = xs.into_iter().enumerate().filter(|(i, _)| i % stride == 0).map(|(_, v)| v).collect();
+        if (*xs.last().unwrap() - last).abs() > 0.25 {
+            xs.push(last);
+        }
+    }
+    if ys.len() > 160 {
+        let stride = (ys.len() + 159) / 160;
+        let last = *ys.last().unwrap();
+        ys = ys.into_iter().enumerate().filter(|(i, _)| i % stride == 0).map(|(_, v)| v).collect();
+        if (*ys.last().unwrap() - last).abs() > 0.25 {
+            ys.push(last);
+        }
+    }
 
     for use_fence in [true, false] {
         let mut best: Option<(f64, f64, f64)> = None;
@@ -693,13 +723,9 @@ fn initialize_state(
     let n = nodes.len();
     let core_bbox = pack.canvas.effective_core_bbox();
     let core_poly = pack.canvas.effective_core_polygon();
-    let hard_blockages: Vec<[f64; 4]> = pack
-        .canvas
-        .blockages
-        .iter()
-        .chain(req.blockages.iter())
-        .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
-        .map(|b| b.bbox)
+    let hard_blockages: Vec<[f64; 4]> = effective_hard_blockages(pack, req)
+        .into_iter()
+        .map(|(_, bbox)| bbox)
         .collect();
     let mut x = vec![core_bbox[0]; n];
     let mut y = vec![core_bbox[1]; n];
@@ -982,13 +1008,9 @@ fn run_tilos_sa(
     }
     let core_bbox = pack.canvas.effective_core_bbox();
     let core_poly = pack.canvas.effective_core_polygon();
-    let hard_blockages: Vec<[f64; 4]> = pack
-        .canvas
-        .blockages
-        .iter()
-        .chain(req.blockages.iter())
-        .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
-        .map(|b| b.bbox)
+    let hard_blockages: Vec<[f64; 4]> = effective_hard_blockages(pack, req)
+        .into_iter()
+        .map(|(_, bbox)| bbox)
         .collect();
     let cw = (core_bbox[2] - core_bbox[0]).max(1.0);
     let ch = (core_bbox[3] - core_bbox[1]).max(1.0);
@@ -1192,13 +1214,9 @@ fn refine_pin_orientations_8way(
     let core_poly = pack.canvas.effective_core_polygon();
     let core_cx = 0.5 * (core_bbox[0] + core_bbox[2]);
     let core_cy = 0.5 * (core_bbox[1] + core_bbox[3]);
-    let hard_blockages: Vec<[f64; 4]> = pack
-        .canvas
-        .blockages
-        .iter()
-        .chain(req.blockages.iter())
-        .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
-        .map(|b| b.bbox)
+    let hard_blockages: Vec<[f64; 4]> = effective_hard_blockages(pack, req)
+        .into_iter()
+        .map(|(_, bbox)| bbox)
         .collect();
 
     // 1) Assign temporary soft-cluster centroids (OpenROAD Issue #11279 pattern)
@@ -1334,13 +1352,9 @@ fn legalize_and_snap_state(
     let n = nodes.len();
     let core_bbox = pack.canvas.effective_core_bbox();
     let core_poly = pack.canvas.effective_core_polygon();
-    let hard_blockages: Vec<[f64; 4]> = pack
-        .canvas
-        .blockages
-        .iter()
-        .chain(req.blockages.iter())
-        .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
-        .map(|b| b.bbox)
+    let hard_blockages: Vec<[f64; 4]> = effective_hard_blockages(pack, req)
+        .into_iter()
+        .map(|(_, bbox)| bbox)
         .collect();
     let ch_min = min_channel_um(pack, req);
     let mfg = pack.tech_spec.manufacturing_grid_um.max(0.005);
@@ -1386,18 +1400,34 @@ fn legalize_and_snap_state(
             }
         }
         for &i in &near_left {
-            state.x[i] = core_bbox[0];
+            let (ow, oh) = state.sizes(nodes, i);
+            let cand = [core_bbox[0], state.y[i], core_bbox[0] + ow, state.y[i] + oh];
+            if rect_inside_polygon(cand, &core_poly, EPS) {
+                state.x[i] = core_bbox[0];
+            }
         }
         for &i in &near_right {
-            let (ow, _) = state.sizes(nodes, i);
-            state.x[i] = (core_bbox[2] - ow).max(core_bbox[0]);
+            let (ow, oh) = state.sizes(nodes, i);
+            let nx = (core_bbox[2] - ow).max(core_bbox[0]);
+            let cand = [nx, state.y[i], nx + ow, state.y[i] + oh];
+            if rect_inside_polygon(cand, &core_poly, EPS) {
+                state.x[i] = nx;
+            }
         }
         for &i in &near_bot {
-            state.y[i] = core_bbox[1];
+            let (ow, oh) = state.sizes(nodes, i);
+            let cand = [state.x[i], core_bbox[1], state.x[i] + ow, core_bbox[1] + oh];
+            if rect_inside_polygon(cand, &core_poly, EPS) {
+                state.y[i] = core_bbox[1];
+            }
         }
         for &i in &near_top {
-            let (_, oh) = state.sizes(nodes, i);
-            state.y[i] = (core_bbox[3] - oh).max(core_bbox[1]);
+            let (ow, oh) = state.sizes(nodes, i);
+            let ny = (core_bbox[3] - oh).max(core_bbox[1]);
+            let cand = [state.x[i], ny, state.x[i] + ow, ny + oh];
+            if rect_inside_polygon(cand, &core_poly, EPS) {
+                state.y[i] = ny;
+            }
         }
     }
 
@@ -1431,6 +1461,7 @@ fn legalize_and_snap_state(
     let step_x = px_opt.unwrap_or(2.0);
     let step_y = py_opt.unwrap_or(2.0);
 
+    let mut all_free_placed = true;
     for &mi in &free_order {
         let node = &nodes[mi];
         let (ow, oh) = state.sizes(nodes, mi);
@@ -1538,11 +1569,394 @@ fn legalize_and_snap_state(
             state.x[mi] = lx;
             state.y[mi] = ly;
             pdn_snapped[mi] = snapped;
+        } else {
+            all_free_placed = false;
         }
         placed_halos.push(state.halo_rect(nodes, mi));
     }
 
+    // 4c) Deterministic Full-Die MaxRects Repack Fallback whenever 4b could not legally place
+    // every single free macro inside core_poly without overlap. Preserves all locked macros.
+    if !all_free_placed && !free_order.is_empty() {
+        if let Some(repacked_snapped) = repack_all_free_macros_legally(
+            state,
+            nodes,
+            core_bbox,
+            &core_poly,
+            &hard_blockages,
+            px_opt,
+            py_opt,
+            ox,
+            oy,
+            step_x,
+            step_y,
+        ) {
+            return repacked_snapped;
+        }
+    }
+
     pdn_snapped
+}
+
+fn decompose_polygon_to_free_rects(core_poly: &[[f64; 2]], core_bbox: [f64; 4]) -> Vec<[f64; 4]> {
+    let rect_area = (core_bbox[2] - core_bbox[0]) * (core_bbox[3] - core_bbox[1]);
+    if core_poly.len() <= 4 && (rect_area - polygon_area(core_poly)).abs() <= 1e-1 {
+        return vec![core_bbox];
+    }
+    let mut ys: Vec<f64> = core_poly.iter().map(|p| round4(p[1])).collect();
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    if ys.len() < 2 {
+        return vec![core_bbox];
+    }
+    let n = core_poly.len();
+    let mut slabs: Vec<(f64, f64, Vec<[f64; 2]>)> = Vec::new();
+    for w in ys.windows(2) {
+        let (y0, y1) = (w[0], w[1]);
+        if y1 - y0 <= 1e-3 {
+            continue;
+        }
+        let ym = 0.5 * (y0 + y1);
+        let mut hits: Vec<f64> = Vec::new();
+        for i in 0..n {
+            let a = core_poly[i];
+            let b = core_poly[(i + 1) % n];
+            if (a[1] <= ym && ym < b[1]) || (b[1] <= ym && ym < a[1]) {
+                let x = a[0] + ((ym - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
+                hits.push(round4(x));
+            }
+        }
+        hits.sort_by(|a, b| a.total_cmp(b));
+        let mut runs: Vec<[f64; 2]> = Vec::new();
+        for pair in hits.chunks_exact(2) {
+            if pair[1] - pair[0] > 0.1 {
+                runs.push([pair[0], pair[1]]);
+            }
+        }
+        if !runs.is_empty() {
+            slabs.push((y0, y1, runs));
+        }
+    }
+    let mut rects: Vec<[f64; 4]> = Vec::new();
+    for i in 0..slabs.len() {
+        let y_lo = slabs[i].0;
+        for &[xa, xb] in &slabs[i].2 {
+            let mut cur_l = xa;
+            let mut cur_r = xb;
+            for slab in &slabs[i..] {
+                let mut best_ov: Option<[f64; 2]> = None;
+                let mut best_w = 0.0;
+                for &[rx0, rx1] in &slab.2 {
+                    let ol = cur_l.max(rx0);
+                    let or_ = cur_r.min(rx1);
+                    if or_ - ol > best_w {
+                        best_w = or_ - ol;
+                        best_ov = Some([ol, or_]);
+                    }
+                }
+                if let Some([ol, or_]) = best_ov {
+                    if best_w <= 0.1 {
+                        break;
+                    }
+                    cur_l = ol;
+                    cur_r = or_;
+                    rects.push([cur_l, y_lo, cur_r, slab.1]);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if rects.is_empty() {
+        return vec![core_bbox];
+    }
+    prune_free_rects(&mut rects);
+    rects
+}
+
+fn prune_free_rects(rects: &mut Vec<[f64; 4]>) {
+    let mut keep = vec![true; rects.len()];
+    for i in 0..rects.len() {
+        if !keep[i] {
+            continue;
+        }
+        let a = rects[i];
+        if a[2] - a[0] < 0.1 || a[3] - a[1] < 0.1 {
+            keep[i] = false;
+            continue;
+        }
+        for j in 0..rects.len() {
+            if i == j || !keep[j] {
+                continue;
+            }
+            let b = rects[j];
+            if a[0] >= b[0] - 0.01
+                && a[1] >= b[1] - 0.01
+                && a[2] <= b[2] + 0.01
+                && a[3] <= b[3] + 0.01
+            {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+    let mut idx = 0usize;
+    rects.retain(|_| {
+        let k = keep[idx];
+        idx += 1;
+        k
+    });
+    if rects.len() > 256 {
+        rects.sort_by(|a, b| {
+            let aa = (a[2] - a[0]) * (a[3] - a[1]);
+            let ba = (b[2] - b[0]) * (b[3] - b[1]);
+            ba.total_cmp(&aa)
+        });
+        rects.truncate(256);
+    }
+}
+
+fn subtract_from_free_rects(free_rects: &mut Vec<[f64; 4]>, cut: [f64; 4]) {
+    let mut next: Vec<[f64; 4]> = Vec::with_capacity(free_rects.len() + 8);
+    for &r in free_rects.iter() {
+        if !rects_overlap(r, cut, 0.005) {
+            next.push(r);
+            continue;
+        }
+        if cut[0] > r[0] + 0.1 {
+            next.push([r[0], r[1], cut[0], r[3]]);
+        }
+        if cut[2] < r[2] - 0.1 {
+            next.push([cut[2], r[1], r[2], r[3]]);
+        }
+        if cut[1] > r[1] + 0.1 {
+            next.push([r[0], r[1], r[2], cut[1]]);
+        }
+        if cut[3] < r[3] - 0.1 {
+            next.push([r[0], cut[3], r[2], r[3]]);
+        }
+    }
+    prune_free_rects(&mut next);
+    *free_rects = next;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn repack_all_free_macros_legally(
+    state: &mut WorkingState,
+    nodes: &[MacroNode],
+    core_bbox: [f64; 4],
+    core_poly: &[[f64; 2]],
+    hard_blockages: &[[f64; 4]],
+    px_opt: Option<f64>,
+    py_opt: Option<f64>,
+    ox: f64,
+    oy: f64,
+    step_x: f64,
+    step_y: f64,
+) -> Option<Vec<bool>> {
+    let n = nodes.len();
+    let free_indices: Vec<usize> = nodes.iter().filter(|m| !m.locked).map(|m| m.idx).collect();
+    if free_indices.is_empty() {
+        return None;
+    }
+    let diag = ((core_bbox[2] - core_bbox[0]) + (core_bbox[3] - core_bbox[1])).max(1.0);
+    let base_free = {
+        let mut fr = decompose_polygon_to_free_rects(core_poly, core_bbox);
+        for m in nodes {
+            if m.locked {
+                let o = normalize_def_orient(&m.fixed_orient);
+                let (ow, oh) = oriented_size(m.master_w, m.master_h, o);
+                subtract_from_free_rects(
+                    &mut fr,
+                    [
+                        m.fixed_x - m.halo[0],
+                        m.fixed_y - m.halo[1],
+                        m.fixed_x + ow + m.halo[2],
+                        m.fixed_y + oh + m.halo[3],
+                    ],
+                );
+            }
+        }
+        for &blk in hard_blockages {
+            subtract_from_free_rects(&mut fr, blk);
+        }
+        fr
+    };
+
+    for attempt in 0..4 {
+        let allow_rot90 = attempt == 3;
+        let mut order = free_indices.clone();
+        match attempt {
+            0 | 3 => order.sort_by(|&a, &b| {
+                (nodes[b].master_w * nodes[b].master_h)
+                    .total_cmp(&(nodes[a].master_w * nodes[a].master_h))
+                    .then_with(|| nodes[a].spec.inst_name.cmp(&nodes[b].spec.inst_name))
+            }),
+            1 => order.sort_by(|&a, &b| {
+                nodes[b]
+                    .master_w
+                    .max(nodes[b].master_h)
+                    .total_cmp(&nodes[a].master_w.max(nodes[a].master_h))
+                    .then_with(|| {
+                        (nodes[b].master_w * nodes[b].master_h)
+                            .total_cmp(&(nodes[a].master_w * nodes[a].master_h))
+                    })
+            }),
+            _ => order.sort_by(|&a, &b| {
+                let (_, ah) = state.sizes(nodes, a);
+                let (_, bh) = state.sizes(nodes, b);
+                bh.total_cmp(&ah)
+                    .then_with(|| nodes[b].master_w.total_cmp(&nodes[a].master_w))
+            }),
+        }
+
+        let mut cand_state = state.clone();
+        let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n);
+        for m in nodes {
+            if m.locked {
+                let o = normalize_def_orient(&m.fixed_orient);
+                let (ow, oh) = oriented_size(m.master_w, m.master_h, o);
+                cand_state.x[m.idx] = m.fixed_x;
+                cand_state.y[m.idx] = m.fixed_y;
+                cand_state.orient[m.idx] = o;
+                placed_halos.push([
+                    m.fixed_x - m.halo[0],
+                    m.fixed_y - m.halo[1],
+                    m.fixed_x + ow + m.halo[2],
+                    m.fixed_y + oh + m.halo[3],
+                ]);
+            }
+        }
+        let mut free_rects = base_free.clone();
+        let mut all_ok = true;
+
+        for &mi in &order {
+            let node = &nodes[mi];
+            let orig_o = cand_state.orient[mi];
+            let tx = state.x[mi];
+            let ty = state.y[mi];
+            let alt_o = if matches!(orig_o, "N" | "S" | "FN" | "FS") {
+                "W"
+            } else {
+                "N"
+            };
+            let orients_to_try: Vec<&'static str> = if allow_rot90 && (node.master_w - node.master_h).abs() > 0.1 {
+                vec![orig_o, alt_o]
+            } else {
+                vec![orig_o]
+            };
+
+            let mut best_pick: Option<(f64, f64, &'static str, f64)> = None;
+            for &try_o in &orients_to_try {
+                let (ow, oh) = oriented_size(node.master_w, node.master_h, try_o);
+                let h = node.halo;
+                for &fr in &free_rects {
+                    if fr[2] - fr[0] + 0.02 < ow || fr[3] - fr[1] + 0.02 < oh {
+                        continue;
+                    }
+                    let x_cands = [fr[0], fr[0] + h[0] + 0.02, fr[2] - ow, fr[2] - ow - h[2] - 0.02];
+                    let y_cands = [fr[1], fr[1] + h[1] + 0.02, fr[3] - oh, fr[3] - oh - h[3] - 0.02];
+                    for &cx in &x_cands {
+                        if cx < core_bbox[0] - 0.01 || cx + ow > core_bbox[2] + 0.01 {
+                            continue;
+                        }
+                        for &cy in &y_cands {
+                            if cy < core_bbox[1] - 0.01 || cy + oh > core_bbox[3] + 0.01 {
+                                continue;
+                            }
+                            let body = [cx, cy, cx + ow, cy + oh];
+                            let hr = [cx - h[0], cy - h[1], cx + ow + h[2], cy + oh + h[3]];
+                            if !position_legal_against(
+                                body,
+                                hr,
+                                core_poly,
+                                hard_blockages,
+                                &placed_halos,
+                                None,
+                            ) {
+                                continue;
+                            }
+                            let wall_d = (cx - core_bbox[0])
+                                .min(core_bbox[2] - (cx + ow))
+                                .min(cy - core_bbox[1])
+                                .min(core_bbox[3] - (cy + oh))
+                                .max(0.0);
+                            let short_fit = (fr[2] - fr[0] - ow).min(fr[3] - fr[1] - oh).max(0.0);
+                            let target_d = (cx - tx).abs() + (cy - ty).abs();
+                            let rot_pen = if try_o == orig_o { 0.0 } else { diag * 0.25 };
+                            let score = wall_d * 1.4 + target_d * 0.35 + short_fit * 0.15 + rot_pen;
+                            if best_pick.map_or(true, |b| score < b.3) {
+                                best_pick = Some((round4(cx), round4(cy), try_o, score));
+                            }
+                        }
+                    }
+                }
+                if best_pick.is_some() {
+                    break;
+                }
+                if let Some((lx, ly)) = find_legal_position(
+                    tx,
+                    ty,
+                    ow,
+                    oh,
+                    h,
+                    core_bbox,
+                    core_poly,
+                    hard_blockages,
+                    &placed_halos,
+                    None,
+                    step_x,
+                    step_y,
+                ) {
+                    best_pick = Some((lx, ly, try_o, 0.0));
+                    break;
+                }
+            }
+
+            if let Some((lx, ly, chosen_o, _)) = best_pick {
+                cand_state.x[mi] = lx;
+                cand_state.y[mi] = ly;
+                cand_state.orient[mi] = chosen_o;
+                let hr = cand_state.halo_rect(nodes, mi);
+                placed_halos.push(hr);
+                subtract_from_free_rects(&mut free_rects, hr);
+            } else {
+                all_ok = false;
+                break;
+            }
+        }
+
+        if all_ok {
+            let mut snapped = vec![false; n];
+            if px_opt.is_some() || py_opt.is_some() {
+                for &mi in &order {
+                    let node = &nodes[mi];
+                    let (ow, oh) = cand_state.sizes(nodes, mi);
+                    let sx = px_opt.map_or(cand_state.x[mi], |p| snap_to_step(cand_state.x[mi], ox, p));
+                    let sy = py_opt.map_or(cand_state.y[mi], |p| snap_to_step(cand_state.y[mi], oy, p));
+                    let sb = [sx, sy, sx + ow, sy + oh];
+                    let sh = [
+                        sx - node.halo[0],
+                        sy - node.halo[1],
+                        sx + ow + node.halo[2],
+                        sy + oh + node.halo[3],
+                    ];
+                    let others: Vec<[f64; 4]> = (0..n)
+                        .filter(|&j| j != mi)
+                        .map(|j| cand_state.halo_rect(nodes, j))
+                        .collect();
+                    if position_legal_against(sb, sh, core_poly, hard_blockages, &others, None) {
+                        cand_state.x[mi] = round4(sx);
+                        cand_state.y[mi] = round4(sy);
+                        snapped[mi] = true;
+                    }
+                }
+            }
+            *state = cand_state;
+            return Some(snapped);
+        }
+    }
+    None
 }
 
 fn state_to_placements(

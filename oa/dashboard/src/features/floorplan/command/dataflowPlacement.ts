@@ -98,6 +98,7 @@ export interface DataflowPlacementOptions {
   edgeMarginUm?: number
   maxStack?: number
   respectHalo: boolean
+  respectBlockages?: boolean
   edges?: AutoPlaceEdge[]
   zonePlan?: readonly ZonePlanEntry[]
   userBlockages?: readonly EditableBlockage[]
@@ -310,18 +311,27 @@ export async function computeDataflowMacroPlacement(
   }
 
   const fixedProfiles = extractMacroPinProfiles(scene, fixed, opts.pinPackStore)
-  const obstacles: Obstacle[] = buildPlacementObstacles(scene, fixed, opts.userBlockages, opts.respectHalo, fixedProfiles)
+  const obstacles: Obstacle[] = buildPlacementObstacles(
+    scene,
+    fixed,
+    opts.userBlockages,
+    opts.respectHalo,
+    fixedProfiles,
+    Boolean(opts.respectBlockages),
+  )
     .map(ob => {
+      const isBlockage = ob.source !== 'macro'
       const p = ob.pinProfile
       const gapOn = (side: AutoPlaceEdge) => {
-        if (ob.source !== 'macro') return 0
+        if (isBlockage) return 0
         if (!p?.totalPins) return open
         return p.pinCounts[side] / p.totalPins >= 0.2 ? channel(p.pinCounts[side]) : abut
       }
       return {
         box: [ob.bx0, ob.by0, ob.bx1, ob.by1],
-        halo: [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1],
+        halo: isBlockage ? [0, 0, 0, 0] : [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1],
         gap: [gapOn('left'), gapOn('bottom'), gapOn('right'), gapOn('top')],
+        isBlockage,
         poly: ob.isPoly ? ob.poly : undefined,
       }
     })
@@ -369,7 +379,10 @@ export async function computeDataflowMacroPlacement(
       return points.get(key) || free.get(key) || null
     }
 
-    const keepOut = (b: Block, l: Layout, box: Sides, halo: Sides, gap: Sides, base: number): Sides => {
+    const keepOut = (b: Block, l: Layout, box: Sides, halo: Sides, gap: Sides, base: number, isBlockage = false): Sides => {
+      if (isBlockage) {
+        return [box[0] - l.w, box[1] - l.h, box[2], box[3]]
+      }
       const sep = (mine: number, theirs: number) => Math.max(base, l.clear[mine], gap[theirs], b.halo[mine] + halo[theirs])
       return [box[0] - sep(2, 0) - l.w, box[1] - sep(3, 1) - l.h, box[2] + sep(0, 2), box[3] + sep(1, 3)]
     }
@@ -379,7 +392,7 @@ export async function computeDataflowMacroPlacement(
 
     interface Around { k: Sides; box: Sides; poly?: [number, number][] }
     const surroundings = (i: number, l: Layout, st: State): Around[] => [
-      ...obstacles.map(ob => ({ k: keepOut(blocks[i], l, ob.box, ob.halo, ob.gap, 0), box: ob.box, poly: ob.poly })),
+      ...obstacles.map(ob => ({ k: keepOut(blocks[i], l, ob.box, ob.halo, ob.gap, 0, ob.isBlockage), box: ob.box, poly: ob.poly })),
       ...st.flatMap((s, j) => (s && j !== i
         ? [{ k: keepOut(blocks[i], l, boxOf(s), blocks[j].halo, s.layout.clear, abut), box: boxOf(s) }] : [])),
     ]
@@ -667,12 +680,32 @@ export async function computeDataflowMacroPlacement(
   const placements = Array.from(placed.values(), p => ({ inst_name: p.m.inst_name, llx: p.x, lly: p.y, orient: p.o }))
 
   const clean = (list: readonly { inst_name: string; llx: number; lly: number; orient: Orient }[]) => {
+    if (list.length < targets.length) return false
     const map = new Map(opts.existingOverrides)
+    if (!opts.respectHalo) {
+      for (const m of scene.macros) {
+        const prev = map.get(m.inst_name)
+        map.set(m.inst_name, {
+          inst_name: m.inst_name,
+          llx: prev?.llx ?? m.llx,
+          lly: prev?.lly ?? m.lly,
+          orient: prev?.orient ?? m.orient,
+          halo_um: [0, 0, 0, 0],
+          locked: prev?.locked ?? false,
+          unplaced: prev?.unplaced ?? false,
+        })
+      }
+    }
     for (const p of list) {
-      map.set(p.inst_name, { ...p, halo_um: placed.get(p.inst_name)!.m.halo_um, locked: false, unplaced: false })
+      map.set(p.inst_name, {
+        ...p,
+        halo_um: opts.respectHalo ? placed.get(p.inst_name)!.m.halo_um : [0, 0, 0, 0],
+        locked: false,
+        unplaced: false,
+      })
     }
     const chk = evaluateSandboxState(scene, map)
-    return !list.some(p => chk.outOfBounds.has(p.inst_name) || (opts.respectHalo && chk.overlapping.has(p.inst_name)))
+    return !list.some(p => chk.outOfBounds.has(p.inst_name) || chk.overlapping.has(p.inst_name))
   }
   if (!clean(placements)) return { ok: false, reason: 'no_space' }
 

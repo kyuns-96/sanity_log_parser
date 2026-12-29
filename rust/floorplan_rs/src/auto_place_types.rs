@@ -156,6 +156,13 @@ pub struct FloorplanCanvasSpec {
     pub tracks: Vec<TrackSpec>,
     #[serde(default)]
     pub blockages: Vec<BlockageSpec>,
+    /// Default false: DEF/user placement blockages primarily block std-cells around macros
+    /// and must not break macro placement unless explicitly enabled.
+    #[serde(default)]
+    pub respect_blockages: bool,
+    /// When true, `blockages` replaces `pack.canvas.blockages` instead of concatenating.
+    #[serde(default)]
+    pub override_canvas_blockages: bool,
 }
 
 impl FloorplanCanvasSpec {
@@ -438,6 +445,13 @@ pub struct PlacementRequest {
     pub locked_macros: Vec<LockedMacroConstraint>,
     #[serde(default)]
     pub blockages: Vec<BlockageSpec>,
+    /// Default false: DEF/user placement blockages primarily block std-cells around macros
+    /// and must not break macro placement unless explicitly enabled.
+    #[serde(default)]
+    pub respect_blockages: bool,
+    /// When true, `blockages` replaces `pack.canvas.blockages` instead of concatenating.
+    #[serde(default)]
+    pub override_canvas_blockages: bool,
     #[serde(default = "default_util")]
     pub target_util: f64,
     #[serde(default = "default_dead_space")]
@@ -555,6 +569,8 @@ impl Default for PlacementRequest {
             ignore_existing_cells: true,
             locked_macros: Vec::new(),
             blockages: Vec::new(),
+            respect_blockages: false,
+            override_canvas_blockages: false,
             target_util: default_util(),
             target_dead_space: default_dead_space(),
             halo_um: default_halo(),
@@ -846,6 +862,33 @@ pub fn rect_inside_polygon(rect: [f64; 4], poly: &[[f64; 2]], eps: f64) -> bool 
 #[inline]
 pub fn rects_overlap(a: [f64; 4], b: [f64; 4], eps: f64) -> bool {
     a[0] < b[2] - eps && a[2] > b[0] + eps && a[1] < b[3] - eps && a[3] > b[1] + eps
+}
+
+/// Returns active hard blockages for macro placement & legality checks.
+/// When `req.respect_blockages` is false (the default), placement blockages are ignored
+/// because DEF hard/soft blockages are primarily std-cell keepouts around prior macro positions.
+pub fn effective_hard_blockages(
+    pack: &AutoPlacementInputPack,
+    req: &PlacementRequest,
+) -> Vec<(String, [f64; 4])> {
+    if !req.respect_blockages {
+        return Vec::new();
+    }
+    if req.override_canvas_blockages {
+        req.blockages
+            .iter()
+            .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
+            .map(|b| (b.name.clone(), b.bbox))
+            .collect()
+    } else {
+        pack.canvas
+            .blockages
+            .iter()
+            .chain(req.blockages.iter())
+            .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
+            .map(|b| (b.name.clone(), b.bbox))
+            .collect()
+    }
 }
 
 #[inline]

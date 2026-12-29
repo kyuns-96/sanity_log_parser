@@ -73,6 +73,7 @@ export interface Obstacle {
   box: Sides
   halo: Sides
   gap: Sides
+  isBlockage?: boolean
   poly?: [number, number][]
 }
 
@@ -82,6 +83,7 @@ export interface FlylinePlacementOptions {
   pairGapUm?: number
   edgeMarginUm?: number
   respectHalo: boolean
+  respectBlockages?: boolean
   edges?: AutoPlaceEdge[]
   zonePlan?: readonly ZonePlanEntry[]
   userBlockages?: readonly EditableBlockage[]
@@ -235,17 +237,26 @@ export async function computeFlylineMacroPlacement(
 
   const fixed = allMacros.filter(m => !index.has(m.inst_name))
   const profiles = extractMacroPinProfiles(scene, fixed, opts.pinPackStore)
-  const obstacles: Obstacle[] = buildPlacementObstacles(scene, fixed, opts.userBlockages, opts.respectHalo, profiles)
+  const obstacles: Obstacle[] = buildPlacementObstacles(
+    scene,
+    fixed,
+    opts.userBlockages,
+    opts.respectHalo,
+    profiles,
+    Boolean(opts.respectBlockages),
+  )
     .map(ob => {
+      const isBlockage = ob.source !== 'macro'
       const gapOn = (side: AutoPlaceEdge) => {
-        if (ob.source !== 'macro') return 0
+        if (isBlockage) return 0
         const p = ob.pinProfile
         return p && p.totalPins > 0 && p.pinCounts[side] / p.totalPins >= 0.2 ? pinChannel : channel
       }
       return {
         box: [ob.bx0, ob.by0, ob.bx1, ob.by1],
-        halo: [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1],
+        halo: isBlockage ? [0, 0, 0, 0] : [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1],
         gap: [gapOn('left'), gapOn('bottom'), gapOn('right'), gapOn('top')],
+        isBlockage,
         poly: ob.isPoly ? ob.poly : undefined,
       }
     })
@@ -254,7 +265,10 @@ export async function computeFlylineMacroPlacement(
   const haloOf = (n: Node): Sides => (opts.respectHalo ? n.m.halo_um : [0, 0, 0, 0])
 
   /** Keep-out rectangle around an obstacle for the lower-left body of `n` placed with orientation `o`. */
-  const keepOut = (n: Node, o: Orient, box: Sides, halo: Sides, gap: Sides, base: number): Sides => {
+  const keepOut = (n: Node, o: Orient, box: Sides, halo: Sides, gap: Sides, base: number, isBlockage = false): Sides => {
+    if (isBlockage) {
+      return [box[0] - n.w, box[1] - n.h, box[2], box[3]]
+    }
     const c = n.pinClear.get(o)!
     const nh = haloOf(n)
     const sep = (mine: number, theirs: number) => Math.max(base, c[mine], gap[theirs], nh[mine] + halo[theirs])
@@ -275,7 +289,7 @@ export async function computeFlylineMacroPlacement(
       if (j !== i && p && inside(peerKeepOut(n, s.o, j, p), s.x, s.y)) return false
     }
     for (const ob of obstacles) {
-      const k = keepOut(n, s.o, ob.box, ob.halo, ob.gap, 0)
+      const k = keepOut(n, s.o, ob.box, ob.halo, ob.gap, 0, ob.isBlockage)
       if (!inside(k, s.x, s.y)) continue
       if (!ob.poly) return false
       const pl = ob.box[0] - k[0] - n.w, pb = ob.box[1] - k[1] - n.h, pr = k[2] - ob.box[2], pt = k[3] - ob.box[3]
@@ -359,7 +373,7 @@ export async function computeFlylineMacroPlacement(
         }
       }
       const keepOuts: { k: Sides; box: Sides }[] = obstacles.map(ob => ({
-        k: keepOut(n, o, ob.box, ob.halo, ob.gap, 0), box: ob.box,
+        k: keepOut(n, o, ob.box, ob.halo, ob.gap, 0, ob.isBlockage), box: ob.box,
       }))
       st.forEach((s, j) => {
         if (!s || j === i) return
@@ -443,18 +457,32 @@ export async function computeFlylineMacroPlacement(
     lastYield = performance.now()
   }
 
-  const toOverrides = (st: State) => {
+  const toOverrides = (st: State, useHalo: boolean) => {
     const map = new Map(opts.existingOverrides)
+    if (!useHalo) {
+      for (const m of scene.macros) {
+        const prev = map.get(m.inst_name)
+        map.set(m.inst_name, {
+          inst_name: m.inst_name,
+          llx: prev?.llx ?? m.llx,
+          lly: prev?.lly ?? m.lly,
+          orient: prev?.orient ?? m.orient,
+          halo_um: [0, 0, 0, 0],
+          locked: prev?.locked ?? false,
+          unplaced: prev?.unplaced ?? false,
+        })
+      }
+    }
     nodes.forEach((n, i) => map.set(n.m.inst_name, {
       inst_name: n.m.inst_name, llx: st[i]!.x, lly: st[i]!.y, orient: st[i]!.o,
-      halo_um: n.m.halo_um, locked: false, unplaced: false,
+      halo_um: useHalo ? n.m.halo_um : [0, 0, 0, 0], locked: false, unplaced: false,
     }))
     return map
   }
   const drcClean = (st: State) => {
-    const chk = evaluateSandboxState(scene, toOverrides(st))
-    return !nodes.some(n => chk.outOfBounds.has(n.m.inst_name)
-      || (opts.respectHalo && chk.overlapping.has(n.m.inst_name)))
+    if (st.some(s => !s)) return false
+    const chk = evaluateSandboxState(scene, toOverrides(st, opts.respectHalo))
+    return !nodes.some(n => chk.outOfBounds.has(n.m.inst_name) || chk.overlapping.has(n.m.inst_name))
   }
 
   const allPlaced = nodes.every(n => !n.m.unplaced)
@@ -470,7 +498,7 @@ export async function computeFlylineMacroPlacement(
     // Too tight for corner insertion: seed from the shelf packer, which also spills over all walls.
     const res = computeSmartMacroAutoPlacement(movable, scene, fixed, { ...opts, zonePlan: opts.zonePlan })
     const at = new Map(res.placements.map(p => [p.inst_name, p]))
-    if (res.overflowCount > 0) return { ok: false, reason: 'no_space' }
+    if (!res.allPlaced || res.overflowCount > 0) return { ok: false, reason: 'no_space' }
     starts.push(nodes.map(n => {
       const p = at.get(n.m.inst_name)!
       return { x: p.llx, y: p.lly, o: p.orient }

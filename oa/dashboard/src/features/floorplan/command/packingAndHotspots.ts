@@ -67,6 +67,7 @@ export function computeMultiTierPacking(
     maxTiers: number
     sortBy: 'width_desc' | 'height_desc' | 'area_desc' | 'name'
     respectHalo: boolean
+    respectBlockages?: boolean
     userBlockages?: readonly EditableBlockage[]
   },
 ): PackGridResult {
@@ -146,34 +147,36 @@ export function computeMultiTierPacking(
       poly: haloPoly,
     })
   }
-  const activeBlockages = resolveEffectiveBlockages(scene.regions, opts.userBlockages).active
-  for (let rIdx = 0; rIdx < activeBlockages.length; rIdx++) {
-    const reg = activeBlockages[rIdx]
-    if (reg.kind !== 'blockage') continue
-    if (!reg.points || reg.points.length < 3) continue
-    let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity
-    for (const [px, py] of reg.points) {
-      if (px < rx0) rx0 = px
-      if (py < ry0) ry0 = py
-      if (px > rx1) rx1 = px
-      if (py > ry1) ry1 = py
+  if (opts.respectBlockages) {
+    const activeBlockages = resolveEffectiveBlockages(scene.regions, opts.userBlockages).active
+    for (let rIdx = 0; rIdx < activeBlockages.length; rIdx++) {
+      const reg = activeBlockages[rIdx]
+      if (reg.kind !== 'blockage') continue
+      if (!reg.points || reg.points.length < 3) continue
+      let rx0 = Infinity, ry0 = Infinity, rx1 = -Infinity, ry1 = -Infinity
+      for (const [px, py] of reg.points) {
+        if (px < rx0) rx0 = px
+        if (py < ry0) ry0 = py
+        if (px > rx1) rx1 = px
+        if (py > ry1) ry1 = py
+      }
+      if (rx1 - rx0 < 0.05 || ry1 - ry0 < 0.05) continue
+      const isPoly = reg.points.length > 4
+      obsList.push({
+        source: 'blockage',
+        key: `b:${reg.name || rIdx}`,
+        bx0: rx0,
+        by0: ry0,
+        bx1: rx1,
+        by1: ry1,
+        hx0: rx0,
+        hy0: ry0,
+        hx1: rx1,
+        hy1: ry1,
+        isPoly,
+        poly: isPoly ? reg.points : undefined,
+      })
     }
-    if (rx1 - rx0 < 0.05 || ry1 - ry0 < 0.05) continue
-    const isPoly = reg.points.length > 4
-    obsList.push({
-      source: 'blockage',
-      key: `b:${reg.name || rIdx}`,
-      bx0: rx0,
-      by0: ry0,
-      bx1: rx1,
-      by1: ry1,
-      hx0: rx0,
-      hy0: ry0,
-      hx1: rx1,
-      hy1: ry1,
-      isPoly,
-      poly: isPoly ? reg.points : undefined,
-    })
   }
 
   const diePolyXs = hasPolyDie ? Array.from(new Set(scene.die_polygon.map(p => p[0]))).sort((a, b) => a - b) : []
@@ -210,18 +213,19 @@ export function computeMultiTierPacking(
     const cx1 = llx + it.ow
     const cy1 = lly + it.oh
     for (const ob of obsList) {
-      // Combined clearance: satisfies BOTH halo non-overlap (DRC) AND obstacleGap channel spacing
-      const leftWall = Math.min(ob.bx0 - opts.obstacleGapXUm, ob.hx0 - it.hr)
-      const rightWall = Math.max(ob.bx1 + opts.obstacleGapXUm, ob.hx1 + it.hl)
-      const bottomWall = Math.min(ob.by0 - opts.obstacleGapYUm, ob.hy0 - it.ht)
-      const topWall = Math.max(ob.by1 + opts.obstacleGapYUm, ob.hy1 + it.hb)
+      const isMacroOb = ob.source === 'macro'
+      // For macro obstacles satisfy both halo non-overlap and channel gap; for hard blockages check body only
+      const leftWall = isMacroOb ? Math.min(ob.bx0 - opts.obstacleGapXUm, ob.hx0 - it.hr) : ob.bx0
+      const rightWall = isMacroOb ? Math.max(ob.bx1 + opts.obstacleGapXUm, ob.hx1 + it.hl) : ob.bx1
+      const bottomWall = isMacroOb ? Math.min(ob.by0 - opts.obstacleGapYUm, ob.hy0 - it.ht) : ob.by0
+      const topWall = isMacroOb ? Math.max(ob.by1 + opts.obstacleGapYUm, ob.hy1 + it.hb) : ob.by1
 
       if (cx0 < rightWall - 0.01 && cx1 > leftWall + 0.01 && cy0 < topWall - 0.01 && cy1 > bottomWall + 0.01) {
         if (ob.isPoly && ob.poly) {
-          const padL = Math.max(opts.obstacleGapXUm, it.hl)
-          const padB = Math.max(opts.obstacleGapYUm, it.hb)
-          const padR = Math.max(opts.obstacleGapXUm, it.hr)
-          const padT = Math.max(opts.obstacleGapYUm, it.ht)
+          const padL = isMacroOb ? Math.max(opts.obstacleGapXUm, it.hl) : 0
+          const padB = isMacroOb ? Math.max(opts.obstacleGapYUm, it.hb) : 0
+          const padR = isMacroOb ? Math.max(opts.obstacleGapXUm, it.hr) : 0
+          const padT = isMacroOb ? Math.max(opts.obstacleGapYUm, it.ht) : 0
           const candPoly: [number, number][] = [
             [cx0 - padL, cy0 - padB],
             [cx1 + padR, cy0 - padB],
@@ -527,45 +531,7 @@ export function computeMultiTierPacking(
 
   const finalPlacements = chosen ? [...chosen.placements] : []
   const placedNames = new Set(finalPlacements.map(p => p.inst_name))
-  const unplaced = items.filter(it => !placedNames.has(it.m.inst_name))
-  const overflowCount = unplaced.length
-
-  // Place any overflow macros cleanly beyond the last tier (no overlap, clearly flagged as out-of-die)
-  if (unplaced.length > 0) {
-    const baseSecondary = flow === 'column_first'
-      ? (xGrowDir === 1
-        ? (finalPlacements.length ? Math.max(...finalPlacements.map(p => p.llx + p.ow)) + opts.gapXUm : usableMinX)
-        : (finalPlacements.length ? Math.min(...finalPlacements.map(p => p.llx)) - opts.gapXUm : usableMaxX))
-      : (yGrowDir === 1
-        ? (finalPlacements.length ? Math.max(...finalPlacements.map(p => p.lly + p.oh)) + opts.gapYUm : usableMinY)
-        : (finalPlacements.length ? Math.min(...finalPlacements.map(p => p.lly)) - opts.gapYUm : usableMaxY))
-    let primCursor = flow === 'column_first'
-      ? (yGrowDir === 1 ? usableMinY : usableMaxY)
-      : (xGrowDir === 1 ? usableMinX : usableMaxX)
-    for (const it of unplaced) {
-      const llx = flow === 'column_first'
-        ? (xGrowDir === 1 ? baseSecondary : baseSecondary - it.ow)
-        : (xGrowDir === 1 ? primCursor : primCursor - it.ow)
-      const lly = flow === 'column_first'
-        ? (yGrowDir === 1 ? primCursor : primCursor - it.oh)
-        : (yGrowDir === 1 ? baseSecondary : baseSecondary - it.oh)
-      finalPlacements.push({
-        inst_name: it.m.inst_name,
-        llx,
-        lly,
-        ow: it.ow,
-        oh: it.oh,
-        orient: it.m.orient,
-        halo_um: it.m.halo_um,
-        tierIndex: Math.max(0, maxTiers - 1),
-      })
-      if (flow === 'column_first') {
-        primCursor += yGrowDir * (it.oh + Math.max(opts.gapYUm, it.ht + it.hb))
-      } else {
-        primCursor += xGrowDir * (it.ow + Math.max(opts.gapXUm, it.hr + it.hl))
-      }
-    }
-  }
+  const overflowCount = items.filter(it => !placedNames.has(it.m.inst_name)).length
 
   let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity
   for (const p of finalPlacements) {

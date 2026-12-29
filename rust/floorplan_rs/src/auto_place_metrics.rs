@@ -2,10 +2,10 @@
 //! and MAGE / PlaceReasoner-Beta 4 Normalized Human-Likeness Metrics (S_notch, S_whitespace,
 //! S_pocket, S_alignment) + Proxy QoR Metrics.
 use crate::auto_place_types::{
-    def_to_openroad_orient, normalize_def_orient, oriented_size, point_in_polygon, polygon_area,
-    rect_gap_distance, rect_inside_polygon, rects_overlap, round4, transform_local_point,
-    AutoPlacementInputPack, DrcViolationItem, HumanLikenessScores, LegalityCheck,
-    MacroPlacementOut, PlacementRequest, ProxyMetrics, SubBlockPolygonOut,
+    def_to_openroad_orient, effective_hard_blockages, normalize_def_orient, oriented_size,
+    point_in_polygon, polygon_area, rect_gap_distance, rect_inside_polygon, rects_overlap, round4,
+    transform_local_point, AutoPlacementInputPack, DrcViolationItem, HumanLikenessScores,
+    LegalityCheck, MacroPlacementOut, PlacementRequest, ProxyMetrics, SubBlockPolygonOut,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -60,12 +60,7 @@ pub fn check_legality(
     let mut io_keepout_violations = 0usize;
     let mut pdn_snap_misaligned = 0usize;
 
-    let all_blockages: Vec<_> = pack
-        .canvas
-        .blockages
-        .iter()
-        .chain(req.blockages.iter())
-        .collect();
+    let hard_blockages = effective_hard_blockages(pack, req);
 
     for m in placements {
         let body = macro_body_rect(m);
@@ -79,15 +74,15 @@ pub fn check_legality(
                 bbox: Some(body),
             });
         }
-        // Hard blockage check
-        for blk in &all_blockages {
-            if blk.kind.eq_ignore_ascii_case("hard") && rects_overlap(body, blk.bbox, EPS) {
-                blockage_collisions.push(format!("{} <-> {}", m.inst_name, blk.name));
+        // Hard blockage check (only active when req.respect_blockages is explicitly enabled)
+        for (blk_name, blk_bbox) in &hard_blockages {
+            if rects_overlap(body, *blk_bbox, EPS) {
+                blockage_collisions.push(format!("{} <-> {}", m.inst_name, blk_name));
                 violations.push(DrcViolationItem {
                     rule: "hard_blockage".to_string(),
                     severity: "error".to_string(),
-                    message: format!("Macro {} overlaps hard blockage {}", m.inst_name, blk.name),
-                    targets: vec![m.inst_name.clone(), blk.name.clone()],
+                    message: format!("Macro {} overlaps hard blockage {}", m.inst_name, blk_name),
+                    targets: vec![m.inst_name.clone(), blk_name.clone()],
                     bbox: Some(body),
                 });
             }
@@ -298,13 +293,9 @@ pub fn compute_human_likeness_scores(
     let mut core_cells = 0usize;
     let mut free_cells = 0usize;
 
-    let hard_blockages: Vec<[f64; 4]> = pack
-        .canvas
-        .blockages
-        .iter()
-        .chain(req.blockages.iter())
-        .filter(|b| b.kind.eq_ignore_ascii_case("hard"))
-        .map(|b| b.bbox)
+    let hard_blockages: Vec<[f64; 4]> = effective_hard_blockages(pack, req)
+        .into_iter()
+        .map(|(_, bbox)| bbox)
         .collect();
     let macro_rects: Vec<[f64; 4]> = placements.iter().map(macro_halo_rect).collect();
 

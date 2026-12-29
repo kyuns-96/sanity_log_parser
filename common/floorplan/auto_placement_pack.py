@@ -241,6 +241,8 @@ class AutoPlacementRequest(BaseModel):
     ignore_existing_cells: bool = True
     locked_macros: list[LockedMacroConstraintModel] = Field(default_factory=list, max_length=4000)
     blockages: list[BlockageSpecModel] = Field(default_factory=list, max_length=500)
+    respect_blockages: bool = False
+    override_canvas_blockages: bool = False
     target_util: float = Field(default=0.65, ge=0.2, le=0.95)
     target_dead_space: float = Field(default=0.15, ge=0.0, le=0.5)
     halo_um: float = Field(default=3.0, ge=0.0, le=30.0)
