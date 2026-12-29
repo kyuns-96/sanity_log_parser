@@ -4,7 +4,7 @@ import { type InspectorTab } from '../FloorplanInspector'
 import { type CtsPanelTab } from '../CtsAnalyzerDock'
 import { extractGroupRulesFromLayers } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
-import { type DataFlowEdge, type FlowView } from '../mermaidDataPath'
+import { type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import { type CellPackStore } from '../cellPack'
 import { type CtsViewState } from '../ctsPack'
 import { BIST_CHECKLIST_ITEM_ID, CMU_CHECKLIST_ITEM_ID, normalizeOffsetMap, type CapturedCanvasSnapshot, type ChecklistTemplateItem, type ChecklistViewConfig, type ColorBy, type FloorplanVersionDetail } from '../floorplanApi'
@@ -48,6 +48,9 @@ export interface UseChecklistViewsControllerParams {
   mermaidSource: string
   flowEdges: DataFlowEdge[]
   flowView: FlowView | null
+  flowStepMode: FlowStepMode
+  flowStepUnit: FlowStepUnit
+  flowStep: number
   withCtsNames: (view: CtsViewState) => CtsViewState
   ctsView: CtsViewState
   colorBy: ColorBy
@@ -97,6 +100,9 @@ export function useChecklistViewsController({
   mermaidSource,
   flowEdges,
   flowView,
+  flowStepMode,
+  flowStepUnit,
+  flowStep,
   withCtsNames,
   ctsView,
   colorBy,
@@ -483,6 +489,7 @@ export function useChecklistViewsController({
             ...(mermaidSource.trim() ? { mermaidSource } : { mermaidSource: undefined }),
             ...(flowEdges.length > 0 ? { flowEdges } : { flowEdges: undefined }),
             flowView: flowView ?? undefined,
+            ...(flowEdges.length > 0 ? { flowStepMode, flowStepUnit, flowStep } : { flowStepMode: undefined, flowStepUnit: undefined, flowStep: undefined }),
             selectedModule,
             selectedInst,
             selectedBistGroup,
@@ -501,6 +508,7 @@ export function useChecklistViewsController({
         ...(mermaidSource.trim() ? { mermaidSource } : { mermaidSource: undefined }),
         ...(flowEdges.length > 0 ? { flowEdges } : { flowEdges: undefined }),
         flowView: flowView ?? undefined,
+        ...(flowEdges.length > 0 ? { flowStepMode, flowStepUnit, flowStep } : { flowStepMode: undefined, flowStepUnit: undefined, flowStep: undefined }),
         selectedModule,
         selectedInst,
         selectedBistGroup,
@@ -508,7 +516,7 @@ export function useChecklistViewsController({
       } : v))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active view only
-  }, [colorBy, highlightAhbOnCanvas, moduleLayers, mermaidSource, flowEdges, flowView, selectedModule, selectedInst, selectedBistGroup, ctsView])
+  }, [colorBy, highlightAhbOnCanvas, moduleLayers, mermaidSource, flowEdges, flowView, flowStepMode, flowStepUnit, flowStep, selectedModule, selectedInst, selectedBistGroup, ctsView])
 
   const handleCanvasViewStateChange = useCallback((st: CanvasViewState) => {
     if (suppressViewSyncRef.current) return
@@ -577,6 +585,9 @@ export function useChecklistViewsController({
     moduleLayers,
     flowEdges,
     flowView,
+    flowStepMode,
+    flowStepUnit,
+    flowStep,
     selectedModule,
     selectedInst,
     selectedBistGroup,
@@ -605,6 +616,9 @@ export function useChecklistViewsController({
     moduleLayers,
     flowEdges,
     flowView,
+    flowStepMode,
+    flowStepUnit,
+    flowStep,
     resolvedChecklistViews,
     selectedBistGroup,
     selectedInst,

@@ -12,7 +12,7 @@ import {
 import type { CanvasHandle, CanvasTool } from '../FloorplanCanvas'
 import type { InspectorTab } from '../FloorplanInspector'
 import { MODULE_PALETTE, type ModuleLayer } from '../moduleContours'
-import type { DataFlowEdge, FlowView } from '../mermaidDataPath'
+import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import type { CellNamePackStore } from '../cellNamePack'
 import type {
@@ -85,6 +85,9 @@ export function useUtilAndMermaidController({
   const [mermaidSource, setMermaidSource] = useState('')
   const [flowEdges, setFlowEdges] = useState<DataFlowEdge[]>([])
   const [flowView, setFlowView] = useState<FlowView | null>(null)
+  const [flowStepMode, setFlowStepMode] = useState<FlowStepMode>('step')
+  const [flowStepUnit, setFlowStepUnit] = useState<FlowStepUnit>('stage')
+  const [flowStep, setFlowStep] = useState<number>(1)
 
   const selectedModulesRef = useRef<string[]>(selectedModules)
   selectedModulesRef.current = selectedModules
@@ -96,6 +99,12 @@ export function useUtilAndMermaidController({
   flowEdgesRef.current = flowEdges
   const flowViewRef = useRef<FlowView | null>(flowView)
   flowViewRef.current = flowView
+  const flowStepModeRef = useRef<FlowStepMode>(flowStepMode)
+  flowStepModeRef.current = flowStepMode
+  const flowStepUnitRef = useRef<FlowStepUnit>(flowStepUnit)
+  flowStepUnitRef.current = flowStepUnit
+  const flowStepRef = useRef<number>(flowStep)
+  flowStepRef.current = flowStep
 
   const [utilProbes, setUtilProbes] = useState<UtilProbeRegion[]>([])
   const [selectedUtilProbeId, setSelectedUtilProbeId] = useState<string | null>(null)
@@ -109,6 +118,9 @@ export function useUtilAndMermaidController({
     setMermaidSource('')
     setFlowEdges([])
     setFlowView(null)
+    setFlowStepMode('step')
+    setFlowStepUnit('stage')
+    setFlowStep(1)
     setUtilProbes([])
     setSelectedUtilProbeId(null)
     setInstanceUtilPath(null)
@@ -338,6 +350,9 @@ export function useUtilAndMermaidController({
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
     flowView?: FlowView | null
+    flowStepMode?: FlowStepMode
+    flowStepUnit?: FlowStepUnit
+    flowStep?: number
     enableDatapathsLayer?: boolean
   }) => {
     pendingCellPackDefaultRef.current = null
@@ -348,6 +363,18 @@ export function useUtilAndMermaidController({
     if (payload.flowView !== undefined) {
       flowViewRef.current = payload.flowView
       setFlowView(payload.flowView)
+    }
+    if (payload.flowStepMode !== undefined) {
+      flowStepModeRef.current = payload.flowStepMode
+      setFlowStepMode(payload.flowStepMode)
+    }
+    if (payload.flowStepUnit !== undefined) {
+      flowStepUnitRef.current = payload.flowStepUnit
+      setFlowStepUnit(payload.flowStepUnit)
+    }
+    if (payload.flowStep !== undefined) {
+      flowStepRef.current = payload.flowStep
+      setFlowStep(payload.flowStep)
     }
     handleModuleLayersStateChange(payload.moduleLayers)
     if (payload.enableDatapathsLayer !== false && canvasHandleRef.current) {
@@ -362,9 +389,15 @@ export function useUtilAndMermaidController({
     mermaidSourceRef.current = ''
     flowEdgesRef.current = []
     flowViewRef.current = null
+    flowStepModeRef.current = 'step'
+    flowStepUnitRef.current = 'stage'
+    flowStepRef.current = 1
     setMermaidSource('')
     setFlowEdges([])
     setFlowView(null)
+    setFlowStepMode('step')
+    setFlowStepUnit('stage')
+    setFlowStep(1)
     if (opts?.clearLayers) {
       handleModuleLayersStateChange([])
     }
@@ -411,6 +444,12 @@ export function useUtilAndMermaidController({
     setFlowEdges,
     flowView,
     setFlowView,
+    flowStepMode,
+    setFlowStepMode,
+    flowStepUnit,
+    setFlowStepUnit,
+    flowStep,
+    setFlowStep,
     utilProbes,
     setUtilProbes,
     selectedUtilProbeId,

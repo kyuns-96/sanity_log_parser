@@ -21,7 +21,7 @@ import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from '
 import type { CatalogVersionGroup, DesignStep } from '../designSteps'
 import { extractGroupRulesFromLayers } from '../checklistReuse'
 import type { ModuleLayer } from '../moduleContours'
-import { normalizeDataFlowEdges, type DataFlowEdge, type FlowView } from '../mermaidDataPath'
+import { normalizeDataFlowEdges, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import {
@@ -93,6 +93,12 @@ export interface UseViewerModeAndTabsControllerParams {
   setFlowEdges: Dispatch<SetStateAction<DataFlowEdge[]>>
   flowView: FlowView | null
   setFlowView: Dispatch<SetStateAction<FlowView | null>>
+  flowStepMode: FlowStepMode
+  setFlowStepMode: Dispatch<SetStateAction<FlowStepMode>>
+  flowStepUnit: FlowStepUnit
+  setFlowStepUnit: Dispatch<SetStateAction<FlowStepUnit>>
+  flowStep: number
+  setFlowStep: Dispatch<SetStateAction<number>>
   selectedModule: string
   setSelectedModule: Dispatch<SetStateAction<string>>
   selectedInst: string
@@ -157,6 +163,12 @@ export function useViewerModeAndTabsController({
   setFlowEdges,
   flowView,
   setFlowView,
+  flowStepMode,
+  setFlowStepMode,
+  flowStepUnit,
+  setFlowStepUnit,
+  flowStep,
+  setFlowStep,
   selectedModule,
   setSelectedModule,
   selectedInst,
@@ -440,6 +452,9 @@ export function useViewerModeAndTabsController({
     setMermaidSource(typeof cfg.mermaidSource === 'string' ? cfg.mermaidSource : '')
     setFlowEdges(normalizeDataFlowEdges(cfg.flowEdges))
     setFlowView(cfg.flowView ?? null)
+    setFlowStepMode(cfg.flowStepMode ?? 'step')
+    setFlowStepUnit(cfg.flowStepUnit ?? 'stage')
+    setFlowStep(cfg.flowStep ?? 1)
     setSelectedModule(cfg.selectedModule || '')
     setSelectedInst(cfg.selectedInst || '')
     setSelectedBistGroup(cfg.selectedBistGroup || '')
@@ -518,6 +533,7 @@ export function useViewerModeAndTabsController({
       ...(mermaidSource.trim() ? { mermaidSource } : { mermaidSource: undefined }),
       ...(flowEdges.length > 0 ? { flowEdges } : { flowEdges: undefined }),
       flowView: flowView ?? undefined,
+      ...(flowEdges.length > 0 ? { flowStepMode, flowStepUnit, flowStep } : { flowStepMode: undefined, flowStepUnit: undefined, flowStep: undefined }),
       selectedModule,
       selectedInst,
       selectedBistGroup,
@@ -582,6 +598,7 @@ export function useViewerModeAndTabsController({
       ...(mermaidSource.trim() ? { mermaidSource } : {}),
       ...(flowEdges.length > 0 ? { flowEdges } : {}),
       ...(flowView ? { flowView } : {}),
+      ...(flowEdges.length > 0 ? { flowStepMode, flowStepUnit, flowStep } : {}),
       selectedModule,
       selectedInst,
       selectedBistGroup,

@@ -13,7 +13,7 @@ import type { RoutingPackStore } from '../routingPack'
 import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
-import { type DataFlowEdge, type FlowView } from '../mermaidDataPath'
+import { type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import {
   type InstanceStdUtilResult,
@@ -188,6 +188,9 @@ export interface FloorplanCommandHost {
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowStep?: number
   boundDrawMode?: boolean
   boundDrawFfOnly?: boolean
   boundPreferredTool?: BoundSourceTool
@@ -251,10 +254,16 @@ export interface FloorplanCommandHost {
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
     flowView?: FlowView | null
+    flowStepMode?: FlowStepMode
+    flowStepUnit?: FlowStepUnit
+    flowStep?: number
     enableDatapathsLayer?: boolean
   }) => void
   clearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
   setFlowView?: (view: FlowView | null) => void
+  setFlowStepMode?: (mode: FlowStepMode) => void
+  setFlowStepUnit?: (unit: FlowStepUnit) => void
+  setFlowStep?: (step: number) => void
   setBoundDrawMode?: (on: boolean) => void
   setBoundDrawFfOnly?: (on: boolean) => void
   setBoundPreferredTool?: (tool: BoundSourceTool) => void
@@ -444,6 +453,9 @@ export interface FloorplanUndoSnapshot {
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowStep?: number
   showStepProgression: boolean
   reviewPins: ReviewPin[]
   checklistVerdicts: ChecklistVerdict[]

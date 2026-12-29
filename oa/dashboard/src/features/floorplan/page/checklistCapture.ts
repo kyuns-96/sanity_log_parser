@@ -2,7 +2,7 @@ import type { MutableRefObject } from 'react'
 import type { CanvasHandle, CanvasLayerKey } from '../FloorplanCanvas'
 import { normalizeDensityMapMode } from '../densityMap'
 import type { ModuleLayer } from '../moduleContours'
-import type { DataFlowEdge, FlowView } from '../mermaidDataPath'
+import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsViewState } from '../ctsPack'
 import {
@@ -23,6 +23,9 @@ export interface CaptureAllChecklistViewsParams {
   moduleLayers: ModuleLayer[]
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowStep?: number
   selectedModule: string
   selectedInst: string
   selectedBistGroup: string
@@ -52,6 +55,9 @@ export async function captureAllChecklistViewsOffscreen(
     moduleLayers,
     flowEdges = [],
     flowView = null,
+    flowStepMode = 'step',
+    flowStepUnit = 'stage',
+    flowStep = 1,
     selectedModule,
     selectedInst,
     selectedBistGroup,
@@ -108,6 +114,7 @@ export async function captureAllChecklistViewsOffscreen(
       moduleLayers: prevPage.moduleLayers.map(l => ({ ...l })),
       ...(flowEdges.length > 0 ? { flowEdges } : {}),
       ...(flowView ? { flowView } : {}),
+      ...(flowEdges.length > 0 ? { flowStepMode, flowStepUnit, flowStep } : {}),
       selectedModule: prevPage.selectedModule,
       selectedInst: prevPage.selectedInst,
       selectedBistGroup: prevPage.selectedBistGroup,
@@ -160,6 +167,9 @@ export async function captureAllChecklistViewsOffscreen(
           moduleLayers: cfg.moduleLayers || [],
           flowEdges: cfg.flowEdges,
           flowView: cfg.flowView,
+          flowStepMode: cfg.flowStepMode ?? 'step',
+          flowStepUnit: cfg.flowStepUnit ?? 'stage',
+          flowStep: cfg.flowStep ?? 1,
           selectedModule: cfg.selectedModule || '',
           selectedInst: cfg.selectedInst || '',
           selectedBistGroup: cfg.selectedBistGroup || '',

@@ -265,6 +265,12 @@ export default function FloorplanReviewPage() {
     setFlowEdges: utilCtrl.setFlowEdges,
     flowView: utilCtrl.flowView,
     setFlowView: utilCtrl.setFlowView,
+    flowStepMode: utilCtrl.flowStepMode,
+    setFlowStepMode: utilCtrl.setFlowStepMode,
+    flowStepUnit: utilCtrl.flowStepUnit,
+    setFlowStepUnit: utilCtrl.setFlowStepUnit,
+    flowStep: utilCtrl.flowStep,
+    setFlowStep: utilCtrl.setFlowStep,
     selectedModule,
     setSelectedModule,
     selectedInst,
@@ -344,6 +350,9 @@ export default function FloorplanReviewPage() {
     mermaidSource: utilCtrl.mermaidSource,
     flowEdges: utilCtrl.flowEdges,
     flowView: utilCtrl.flowView,
+    flowStepMode: utilCtrl.flowStepMode,
+    flowStepUnit: utilCtrl.flowStepUnit,
+    flowStep: utilCtrl.flowStep,
     withCtsNames: tabsCtrl.withCtsNames,
     ctsView,
     colorBy,
@@ -832,6 +841,9 @@ export default function FloorplanReviewPage() {
     mermaidSource: utilCtrl.mermaidSource,
     flowEdges: utilCtrl.flowEdges,
     flowView: utilCtrl.flowView,
+    flowStepMode: utilCtrl.flowStepMode,
+    flowStepUnit: utilCtrl.flowStepUnit,
+    flowStep: utilCtrl.flowStep,
     boundDrawMode: boundsCtrl.boundDrawMode,
     boundDrawFfOnly: boundsCtrl.boundDrawFfOnly,
     boundPreferredTool: boundsCtrl.boundPreferredTool,
@@ -883,6 +895,9 @@ export default function FloorplanReviewPage() {
     handleApplyMermaidDataPath: utilCtrl.handleApplyMermaidDataPath,
     handleClearMermaidDataPath: utilCtrl.handleClearMermaidDataPath,
     setFlowView: utilCtrl.setFlowView,
+    setFlowStepMode: utilCtrl.setFlowStepMode,
+    setFlowStepUnit: utilCtrl.setFlowStepUnit,
+    setFlowStep: utilCtrl.setFlowStep,
     setBoundDrawMode: boundsCtrl.setBoundDrawMode,
     setBoundDrawFfOnly: boundsCtrl.setBoundDrawFfOnly,
     setBoundPreferredTool: boundsCtrl.setBoundPreferredTool,
@@ -1232,9 +1247,15 @@ export default function FloorplanReviewPage() {
           mermaidSource={utilCtrl.mermaidSource}
           flowEdges={utilCtrl.flowEdges}
           flowView={utilCtrl.flowView}
+          flowStepMode={utilCtrl.flowStepMode}
+          flowStepUnit={utilCtrl.flowStepUnit}
+          flowStep={utilCtrl.flowStep}
           onApplyMermaidDataPath={utilCtrl.handleApplyMermaidDataPath}
           onClearMermaidDataPath={utilCtrl.handleClearMermaidDataPath}
           onFlowViewChange={utilCtrl.setFlowView}
+          onFlowStepModeChange={utilCtrl.setFlowStepMode}
+          onFlowStepUnitChange={utilCtrl.setFlowStepUnit}
+          onFlowStepChange={utilCtrl.setFlowStep}
           toggleModuleLayer={utilCtrl.toggleModuleLayer}
           setSelectedModule={setSelectedModule}
           selectedBistGroup={selectedBistGroup}

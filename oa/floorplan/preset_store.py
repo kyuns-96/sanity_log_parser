@@ -388,6 +388,13 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
         out["flowView"] = raw["flowView"]
     elif raw.get("showControlFlowEdges") is False:  # saved before flowView
         out["flowView"] = "data"
+    if raw.get("flowStepMode") in ("step", "trail", "all"):
+        out["flowStepMode"] = raw["flowStepMode"]
+    if raw.get("flowStepUnit") in ("stage", "edge"):
+        out["flowStepUnit"] = raw["flowStepUnit"]
+    raw_flow_step = raw.get("flowStep")
+    if isinstance(raw_flow_step, (int, float)) and not isinstance(raw_flow_step, bool) and raw_flow_step >= 1:
+        out["flowStep"] = min(1000, int(raw_flow_step))
     cts = sanitize_cts_view(raw.get("cts"), strip_design_specific=strip_design_specific)
     if cts is not None:
         out["cts"] = cts

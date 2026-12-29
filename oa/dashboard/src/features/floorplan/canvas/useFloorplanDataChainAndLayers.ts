@@ -5,7 +5,18 @@ import type { CellNamePackStore } from '../cellNamePack'
 import type { CellPackStore } from '../cellPack'
 import type { CtsPackStore, CtsViewState } from '../ctsPack'
 import { BIST_PALETTE, type BistGroupSummary, type ColorBy, type EffectiveMacroBox, type FloorplanScene } from '../floorplanApi'
-import { analyzeDataFlowPlacement, resolvePinPattern, worstDetourEdgeIds, type DataFlowEdge, type FlowView } from '../mermaidDataPath'
+import {
+  analyzeDataFlowPlacement,
+  buildDataFlowStepPlan,
+  clampFlowStep,
+  currentFlowView,
+  resolvePinPattern,
+  worstDetourEdgeIds,
+  type DataFlowEdge,
+  type FlowStepMode,
+  type FlowStepUnit,
+  type FlowView,
+} from '../mermaidDataPath'
 import { moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer, type ModuleLodTier, type PreparedModuleRegion } from '../moduleContours'
 import { computeBistVisualGroups, computeCellLegendItems, groupAnchorsOf } from './bistAndLegendHelpers'
 import { computeCellLabelLayout, computeGroupFlowOverlay, linkedGroupKeys } from './flowLabelLayout'
@@ -36,6 +47,9 @@ export interface UseFloorplanDataChainAndLayersParams {
   layers: Record<LayerKey, boolean>
   flowEdges?: DataFlowEdge[]
   flowView: FlowView | null
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowStep?: number
   cellLabelMode: CellLabelMode
   groupPillOffsets: Record<string, [number, number]>
   setGroupPillOffsets: Dispatch<SetStateAction<Record<string, [number, number]>>>
@@ -77,6 +91,9 @@ export function useFloorplanDataChainAndLayers({
   layers,
   flowEdges,
   flowView,
+  flowStepMode = 'step',
+  flowStepUnit = 'stage',
+  flowStep = 1,
   cellLabelMode,
   groupPillOffsets,
   setGroupPillOffsets,
@@ -130,9 +147,127 @@ export function useFloorplanDataChainAndLayers({
 
   const selectedModuleSet = useMemo(() => new Set(selectedModules), [selectedModules])
 
+  const activeFocusModule = hoveredModule || selectedModule
+
+  const cellLegendItems = useMemo(
+    () => computeCellLegendItems({
+      cellPackStore,
+      cellNamePackStore,
+      moduleLayers,
+      selectedModules,
+      selectionColor: isDarkTheme ? '#38bdf8' : '#2563eb',
+      effectiveMacros,
+      pins: scene.pins,
+      regionByPath,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cellPackRev triggers anchor re-evaluation as chunks decode
+    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, effectiveMacros, scene.pins, regionByPath],
+  )
+
+  const hasMermaidFlow = Boolean(layers.datapaths && !isCtsEnabled && flowEdges && flowEdges.length > 0)
+
+  const dataFlowDetourEdgeIds = useMemo(() => {
+    if (!flowEdges || flowEdges.length < 2) return undefined
+    return worstDetourEdgeIds(analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(cellLegendItems)).detours)
+  }, [flowEdges, cellLegendItems])
+
+  const dataFlowStepPlan = useMemo(() => {
+    if (!flowEdges || flowEdges.length === 0) return null
+    const viewEdges = currentFlowView(flowEdges, flowView, flowStepMode)?.edges || []
+    const allGroupIds: string[] = []
+    const nameByGroupId = new Map<string, string>()
+    for (const it of cellLegendItems) {
+      const gid = it.layer.groupId
+      if (!gid) continue
+      if (!nameByGroupId.has(gid)) {
+        allGroupIds.push(gid)
+        nameByGroupId.set(gid, it.groupName || it.layer.groupName || it.layer.path)
+      }
+    }
+    return buildDataFlowStepPlan(viewEdges, {
+      unit: flowStepUnit,
+      allEdges: flowEdges,
+      allGroupIds,
+      nameByGroupId,
+      anchorByGroupId: groupAnchorsOf(cellLegendItems),
+      detourEdgeIds: dataFlowDetourEdgeIds,
+    })
+  }, [flowEdges, flowView, flowStepMode, flowStepUnit, cellLegendItems, dataFlowDetourEdgeIds])
+
+  const activeFlowStepIndex = useMemo(
+    () => (dataFlowStepPlan ? clampFlowStep(flowStep, dataFlowStepPlan.steps.length) : 0),
+    [dataFlowStepPlan, flowStep],
+  )
+
+  const currentFlowStep = useMemo(
+    () => (dataFlowStepPlan && activeFlowStepIndex > 0 ? dataFlowStepPlan.steps[activeFlowStepIndex - 1] : null),
+    [dataFlowStepPlan, activeFlowStepIndex],
+  )
+
+  const isStepIsolated = Boolean(hasMermaidFlow && flowStepMode !== 'all' && currentFlowStep)
+
+  const { stepActiveKeys, stepTrailKeys, stepFromKeys, stepToKeys, currentStepBbox } = useMemo(() => {
+    const activeSet = new Set<string>()
+    const trailSet = new Set<string>()
+    const fromSet = new Set<string>()
+    const toSet = new Set<string>()
+    if (isStepIsolated && currentFlowStep && dataFlowStepPlan) {
+      for (const gid of currentFlowStep.nodeGroupIds) activeSet.add(`grp:${gid}`)
+      for (const gid of currentFlowStep.fromGroupIds) fromSet.add(`grp:${gid}`)
+      for (const gid of currentFlowStep.toGroupIds) toSet.add(`grp:${gid}`)
+      if (flowStepMode === 'trail') {
+        for (let si = 0; si < activeFlowStepIndex - 1; si++) {
+          for (const gid of dataFlowStepPlan.steps[si].nodeGroupIds) {
+            const kKey = `grp:${gid}`
+            if (!activeSet.has(kKey)) trailSet.add(kKey)
+          }
+        }
+      }
+    }
+    let bbox: [number, number, number, number] | null = null
+    if (activeSet.size > 0) {
+      let x0 = Infinity
+      let y0 = Infinity
+      let x1 = -Infinity
+      let y1 = -Infinity
+      for (const it of cellLegendItems) {
+        if (!activeSet.has(it.key) || !it.anchor) continue
+        const [bx0, by0, bx1, by1] = it.anchor.bbox
+        if (bx0 < x0) x0 = bx0
+        if (by0 < y0) y0 = by0
+        if (bx1 > x1) x1 = bx1
+        if (by1 > y1) y1 = by1
+      }
+      if (Number.isFinite(x0) && Number.isFinite(x1)) bbox = [x0, y0, x1, y1]
+    }
+    return {
+      stepActiveKeys: activeSet,
+      stepTrailKeys: trailSet,
+      stepFromKeys: fromSet,
+      stepToKeys: toSet,
+      currentStepBbox: bbox,
+    }
+  }, [isStepIsolated, currentFlowStep, dataFlowStepPlan, flowStepMode, activeFlowStepIndex, cellLegendItems])
+
+  const linkedKeys = useMemo(
+    () => linkedGroupKeys(layers.datapaths && !isCtsEnabled && flowEdges || [], activeFocusModule),
+    [layers.datapaths, isCtsEnabled, flowEdges, activeFocusModule],
+  )
+
   const moduleShapes = useMemo(() => {
     if (cellPackStore) return []
     const painted = moduleLayers.flatMap(layer => {
+      const fKey = moduleLayerFocusKey(layer)
+      if (
+        isStepIsolated &&
+        layer.groupId &&
+        !stepActiveKeys.has(fKey) &&
+        !(flowStepMode === 'trail' && stepTrailKeys.has(fKey)) &&
+        fKey !== activeFocusModule &&
+        !linkedKeys.has(fKey)
+      ) {
+        return []
+      }
       const mr = regionByPath.get(layer.path)
       if (!mr) return []
       let prepared = preparedCache.get(layer.path)
@@ -159,7 +294,7 @@ export function useFloorplanDataChainAndLayers({
       return [{ layer: { path, color: selColor }, mr, prepared, contour }]
     })
     return extras.length ? [...painted, ...extras] : painted
-  }, [cellPackStore, moduleLayers, selectedModules, isDarkTheme, regionByPath, preparedCache, scene.die_bbox, lod])
+  }, [cellPackStore, moduleLayers, selectedModules, isDarkTheme, regionByPath, preparedCache, scene.die_bbox, lod, isStepIsolated, stepActiveKeys, flowStepMode, stepTrailKeys, activeFocusModule, linkedKeys])
 
   const bistModuleShapes = useMemo(() => {
     if (cellPackStore || !bistVisualGroups.length) return []
@@ -192,8 +327,6 @@ export function useFloorplanDataChainAndLayers({
     [moduleShapes, bistModuleShapes],
   )
 
-  const activeFocusModule = hoveredModule || selectedModule
-
   // Map each Hard Macro to its active highlight layer (exact Macro/Memory match beats parent hierarchy prefix)
   const macroModuleMap = useMemo(() => {
     const out = new Map<string, ModuleLayer>()
@@ -203,6 +336,17 @@ export function useFloorplanDataChainAndLayers({
     const prefixLayers: ModuleLayer[] = []
     for (const layer of moduleLayers) {
       if (layer.isPin || layer.path.toLowerCase().startsWith('pin:')) continue
+      const fKey = moduleLayerFocusKey(layer)
+      if (
+        isStepIsolated &&
+        layer.groupId &&
+        !stepActiveKeys.has(fKey) &&
+        !(flowStepMode === 'trail' && stepTrailKeys.has(fKey)) &&
+        fKey !== activeFocusModule &&
+        !linkedKeys.has(fKey)
+      ) {
+        continue
+      }
       exactByInst.set(layer.path, layer)
       if (!layer.isMacro) prefixLayers.push(layer)
     }
@@ -221,7 +365,7 @@ export function useFloorplanDataChainAndLayers({
       }
     }
     return out
-  }, [moduleLayers, effectiveMacros, cellPackStore])
+  }, [moduleLayers, effectiveMacros, cellPackStore, isStepIsolated, stepActiveKeys, flowStepMode, stepTrailKeys, activeFocusModule, linkedKeys])
 
   // Merge all grouped std-cell layers + active selected-module previews + BIST controller std-cells into ONE WebGL2 draw per group
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
@@ -232,21 +376,51 @@ export function useFloorplanDataChainAndLayers({
     for (const layer of moduleLayers) {
       if (layer.isMacro || layer.isPin || layer.path.toLowerCase().startsWith('pin:')) continue
       paintedModulePaths.add(layer.path)
-      const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
-      const isDeep = !nodeIds.length && Boolean(cellNamePackStore)
-      if (!nodeIds.length && !isDeep) continue
       const fKey = moduleLayerFocusKey(layer)
       const focused = fKey === activeFocusModule || layer.path === activeFocusModule
       const isSelectedMod = selectedModuleSet.has(layer.path)
+      const isStepTrailLayer = Boolean(
+        isStepIsolated &&
+        layer.groupId &&
+        !stepActiveKeys.has(fKey) &&
+        flowStepMode === 'trail' &&
+        stepTrailKeys.has(fKey) &&
+        !focused &&
+        !linkedKeys.has(fKey),
+      )
+      if (
+        isStepIsolated &&
+        layer.groupId &&
+        !stepActiveKeys.has(fKey) &&
+        !isStepTrailLayer &&
+        !focused &&
+        !isSelectedMod &&
+        !linkedKeys.has(fKey)
+      ) {
+        continue
+      }
+      const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
+      const isDeep = !nodeIds.length && Boolean(cellNamePackStore)
+      if (!nodeIds.length && !isDeep) continue
       const outlineOnly = layer.fillStyle === 'outline'
       let entry = grouped.get(fKey)
       if (!entry) {
-        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), selected: isSelectedMod, outlineOnly, nodeSet: new Set<number>(), deepPaths: new Set<string>() }
+        entry = {
+          path: fKey,
+          color: layer.color,
+          focused,
+          dimmed: Boolean(activeFocusBist) || isStepTrailLayer,
+          selected: isSelectedMod,
+          outlineOnly,
+          nodeSet: new Set<number>(),
+          deepPaths: new Set<string>(),
+        }
         grouped.set(fKey, entry)
         order.push(fKey)
       } else {
         if (focused) entry.focused = true
         if (isSelectedMod) entry.selected = true
+        if (!isStepTrailLayer && !activeFocusBist) entry.dimmed = false
         if (!outlineOnly) entry.outlineOnly = false
       }
       if (isDeep) {
@@ -312,7 +486,7 @@ export function useFloorplanDataChainAndLayers({
     if (order.length > 1 && activeFocusModule && !activeFocusBist) {
       for (const key of order) {
         const entry = grouped.get(key)
-        if (entry && !entry.focused) entry.dimmed = true
+        if (entry && !entry.focused && !linkedKeys.has(key)) entry.dimmed = true
       }
     }
     if (!isCtsEnabled && colorBy === 'bist' && bistVisualGroups.length > 0) {
@@ -347,22 +521,7 @@ export function useFloorplanDataChainAndLayers({
         ...(dp ? { deepPaths: dp } : {}),
       }
     })
-  }, [cellPackStore, cellNamePackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
-
-  const cellLegendItems = useMemo(
-    () => computeCellLegendItems({
-      cellPackStore,
-      cellNamePackStore,
-      moduleLayers,
-      selectedModules,
-      selectionColor: isDarkTheme ? '#38bdf8' : '#2563eb',
-      effectiveMacros,
-      pins: scene.pins,
-      regionByPath,
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cellPackRev triggers anchor re-evaluation as chunks decode
-    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, effectiveMacros, scene.pins, regionByPath],
-  )
+  }, [cellPackStore, cellNamePackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist, isStepIsolated, stepActiveKeys, flowStepMode, stepTrailKeys, linkedKeys])
 
   const pinHighlightMarkers = useMemo(() => {
     const pinLayers = moduleLayers.filter(l => l.isPin || l.path.toLowerCase().startsWith('pin:'))
@@ -371,7 +530,24 @@ export function useFloorplanDataChainAndLayers({
     const hasFocus = Boolean(activeFocusModule && cellLegendItems.some(it => it.key === activeFocusModule))
     for (const layer of pinLayers) {
       const fKey = moduleLayerFocusKey(layer)
-      const dimmed = hasFocus && fKey !== activeFocusModule
+      const isTrailPin = Boolean(
+        isStepIsolated &&
+        layer.groupId &&
+        !stepActiveKeys.has(fKey) &&
+        flowStepMode === 'trail' &&
+        stepTrailKeys.has(fKey),
+      )
+      if (
+        isStepIsolated &&
+        layer.groupId &&
+        !stepActiveKeys.has(fKey) &&
+        !isTrailPin &&
+        fKey !== activeFocusModule &&
+        !linkedKeys.has(fKey)
+      ) {
+        continue
+      }
+      const dimmed = isTrailPin || (hasFocus && fKey !== activeFocusModule && !linkedKeys.has(fKey))
       const matched = resolvePinPattern(layer.path, scene.pins)
       const stride = matched.length > 64 ? Math.ceil(matched.length / 64) : 1
       for (let i = 0; i < matched.length; i += stride) {
@@ -380,17 +556,16 @@ export function useFloorplanDataChainAndLayers({
       }
     }
     return out
-  }, [moduleLayers, scene.pins, activeFocusModule, cellLegendItems])
+  }, [moduleLayers, scene.pins, activeFocusModule, cellLegendItems, isStepIsolated, stepActiveKeys, flowStepMode, stepTrailKeys, linkedKeys])
 
-  const dataFlowDetourEdgeIds = useMemo(() => {
-    if (!flowEdges || flowEdges.length < 2) return undefined
-    return worstDetourEdgeIds(analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(cellLegendItems)).detours)
-  }, [flowEdges, cellLegendItems])
-
-  const isNumbered = !flowEdges?.length || cellLabelMode === 'number'
   const groupOrderByKey = useMemo(() => {
     const map = new Map<string, number>()
-    if (!isNumbered) return map
+    if (dataFlowStepPlan && dataFlowStepPlan.nodeOrderByGroupId.size > 0) {
+      for (const [gid, ord] of dataFlowStepPlan.nodeOrderByGroupId.entries()) {
+        map.set(`grp:${gid}`, ord)
+      }
+      return map
+    }
     let idx = 0
     for (const it of cellLegendItems) {
       if ((it.layer.groupId || it.groupName) && it.anchor) {
@@ -399,12 +574,7 @@ export function useFloorplanDataChainAndLayers({
       }
     }
     return map
-  }, [cellLegendItems, isNumbered])
-
-  const linkedKeys = useMemo(
-    () => linkedGroupKeys(layers.datapaths && !isCtsEnabled && flowEdges || [], activeFocusModule),
-    [layers.datapaths, isCtsEnabled, flowEdges, activeFocusModule],
-  )
+  }, [cellLegendItems, dataFlowStepPlan])
 
   const cellLabelLayout = useMemo(
     () => computeCellLabelLayout({
@@ -427,6 +597,12 @@ export function useFloorplanDataChainAndLayers({
       activeFocusBist,
       hoveredBistGroup,
       selectedBistGroup,
+      hasMermaidFlow,
+      flowStepMode,
+      stepActiveKeys,
+      stepTrailKeys,
+      stepFromKeys,
+      stepToKeys,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- stageSize w/h tracked directly
     [
@@ -450,6 +626,12 @@ export function useFloorplanDataChainAndLayers({
       activeFocusBist,
       hoveredBistGroup,
       selectedBistGroup,
+      hasMermaidFlow,
+      flowStepMode,
+      stepActiveKeys,
+      stepTrailKeys,
+      stepFromKeys,
+      stepToKeys,
     ],
   )
 
@@ -462,6 +644,9 @@ export function useFloorplanDataChainAndLayers({
       layersDatapaths: layers.datapaths,
       flowEdges,
       flowView,
+      flowStepMode,
+      stepPlan: dataFlowStepPlan,
+      activeStepIndex: activeFlowStepIndex,
       detourEdgeIds: dataFlowDetourEdgeIds,
       cellLabelLayout,
       groupPillOffsets,
@@ -485,6 +670,9 @@ export function useFloorplanDataChainAndLayers({
       layers.datapaths,
       flowEdges,
       flowView,
+      flowStepMode,
+      dataFlowStepPlan,
+      activeFlowStepIndex,
       dataFlowDetourEdgeIds,
       cellLabelLayout,
       groupPillOffsets,
@@ -723,6 +911,10 @@ export function useFloorplanDataChainAndLayers({
     cellLegendItems,
     pinHighlightMarkers,
     groupOrderByKey,
+    dataFlowStepPlan,
+    activeFlowStepIndex,
+    currentFlowStep,
+    currentStepBbox,
     cellLabelLayout,
     groupFlowOverlay,
     hasCustomFlowOffsets,

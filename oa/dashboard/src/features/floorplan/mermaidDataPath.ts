@@ -22,6 +22,14 @@ export type DataFlowEdgeStyle = 'thick' | 'normal' | 'dashed'
 export type FlowView = 'key' | 'data' | 'all'
 export const FLOW_VIEW_LABEL: Record<FlowView, string> = { key: '핵심', data: '데이터', all: '전체' }
 export const isFlowView = (v: unknown): v is FlowView => v === 'key' || v === 'data' || v === 'all'
+/** How Mermaid data flow is stepped through on the canvas: current step only, cumulative trail, or full overview. */
+export type FlowStepMode = 'step' | 'trail' | 'all'
+export const FLOW_STEP_MODE_LABEL: Record<FlowStepMode, string> = { step: '단계', trail: '누적', all: '전체' }
+export const isFlowStepMode = (v: unknown): v is FlowStepMode => v === 'step' || v === 'trail' || v === 'all'
+/** Granularity of each step: topological pipeline stage or single edge hop. */
+export type FlowStepUnit = 'stage' | 'edge'
+export const FLOW_STEP_UNIT_LABEL: Record<FlowStepUnit, string> = { stage: '스테이지', edge: '연결씩' }
+export const isFlowStepUnit = (v: unknown): v is FlowStepUnit => v === 'stage' || v === 'edge'
 export type MermaidNodeKind = 'module' | 'sram' | 'pin' | 'mux'
 export type MermaidDirection = 'LR' | 'RL' | 'TD' | 'TB' | 'BT'
 /** `sure`: the diagram gives the block's own name; `guess`: a similar name that the user still confirms. */
@@ -128,6 +136,32 @@ export interface DataFlowAnalysisSummary {
   edges: DataFlowEdgeAnalysis[]
   detours: DataFlowDetourWarning[]
   detourEdgeIds: Set<string>
+}
+
+export interface DataFlowStep {
+  /** 1-based step index. */
+  index: number
+  /** Compact Korean/symbol label summarizing this step (e.g. "① IN ⇒ ② DMA_RD"). */
+  title: string
+  kind: 'data' | 'feedback' | 'control'
+  fromGroupIds: string[]
+  toGroupIds: string[]
+  nodeGroupIds: string[]
+  edges: DataFlowEdge[]
+  maxBitWidth: number | null
+  totalManhattanUm: number | null
+  hasDetour: boolean
+}
+
+export interface DataFlowStepPlan {
+  unit: FlowStepUnit
+  steps: DataFlowStep[]
+  /** Stable 1-based topological order for every groupId in the diagram. */
+  nodeOrderByGroupId: Map<string, number>
+  /** Maps edge ID -> 1-based step index. */
+  edgeStepIndex: Map<string, number>
+  /** Maps groupId -> first 1-based step index where the node participates. */
+  nodeFirstStepIndex: Map<string, number>
 }
 
 export const MERMAID_MAX_SOURCE_LEN = 24_000
@@ -846,11 +880,331 @@ export function flowViewsOf(edges: readonly DataFlowEdge[]): { view: FlowView; e
   return views.filter((v, i) => v.edges.length > 0 && v.edges.length !== views[i + 1]?.edges.length)
 }
 
-/** The view to draw: the user's choice, or the main arrows when the diagram is too dense to open whole. */
-export function currentFlowView(edges: readonly DataFlowEdge[], chosen: FlowView | null | undefined) {
+/** The view to draw: the user's choice, data pipeline in step/trail mode, or main arrows when a dense diagram opens whole. */
+export function currentFlowView(
+  edges: readonly DataFlowEdge[],
+  chosen: FlowView | null | undefined,
+  stepMode: FlowStepMode = 'step',
+) {
   const order: FlowView[] = ['key', 'data', 'all']
-  const wanted = order.indexOf(chosen ?? (edges.length > MAX_ARROWS_AT_OPEN ? 'key' : 'all'))
+  const fallback: FlowView = stepMode === 'all'
+    ? (edges.length > MAX_ARROWS_AT_OPEN ? 'key' : 'all')
+    : 'data'
+  const wanted = order.indexOf(chosen ?? fallback)
   return flowViewsOf(edges).find(v => order.indexOf(v.view) >= wanted)
+}
+
+const CIRCLED_NUMS = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+
+/** Format a 1-based topological order as a compact circled badge (①..⑳, or [N]). */
+export function formatFlowOrderBadge(order: number | undefined): string {
+  if (!order || order < 1) return ''
+  return order <= CIRCLED_NUMS.length ? CIRCLED_NUMS[order - 1] : `[${order}]`
+}
+
+/** Clamp a 1-based step index into `1..stepCount` (or `0` when there are no steps). */
+export function clampFlowStep(step: number | null | undefined, stepCount: number): number {
+  if (stepCount <= 0) return 0
+  if (typeof step !== 'number' || !Number.isFinite(step) || step < 1) return 1
+  return Math.min(stepCount, Math.trunc(step))
+}
+
+export interface BuildDataFlowStepPlanOptions {
+  unit?: FlowStepUnit
+  /** Full unfiltered edge set so node topological numbers remain stable across view filters. */
+  allEdges?: readonly DataFlowEdge[]
+  /** All diagram groupIds in declaration order (including nodes without active edges). */
+  allGroupIds?: readonly string[]
+  nameByGroupId?: ReadonlyMap<string, string>
+  anchorByGroupId?: ReadonlyMap<string, { x: number; y: number; name: string }>
+  detourEdgeIds?: ReadonlySet<string>
+}
+
+/**
+ * Partition Mermaid Data-path edges into ordered sequential steps (pipeline stages or individual hops)
+ * and assign deterministic 1-based topological order numbers to every node.
+ */
+export function buildDataFlowStepPlan(
+  activeEdges: readonly DataFlowEdge[],
+  opts: BuildDataFlowStepPlanOptions = {},
+): DataFlowStepPlan {
+  const unit: FlowStepUnit = opts.unit ?? 'stage'
+  const refEdges = opts.allEdges && opts.allEdges.length > 0 ? opts.allEdges : activeEdges
+  const declIdx = new Map<string, number>()
+  const noteNode = (gid: string) => {
+    if (gid && !declIdx.has(gid)) declIdx.set(gid, declIdx.size)
+  }
+  if (opts.allGroupIds) {
+    for (const gid of opts.allGroupIds) noteNode(gid)
+  }
+  for (const e of refEdges) {
+    noteNode(e.fromGroupId)
+    noteNode(e.toGroupId)
+  }
+  for (const e of activeEdges) {
+    noteNode(e.fromGroupId)
+    noteNode(e.toGroupId)
+  }
+  const allNodes = Array.from(declIdx.keys())
+  if (allNodes.length === 0) {
+    return {
+      unit,
+      steps: [],
+      nodeOrderByGroupId: new Map(),
+      edgeStepIndex: new Map(),
+      nodeFirstStepIndex: new Map(),
+    }
+  }
+
+  // 1. Separate directed non-control edges for DAG topological leveling; detect back-edges via deterministic DFS.
+  const directedRef = refEdges.filter(e => e.style !== 'dashed' && !e.bidirectional)
+  const bidirRef = refEdges.filter(e => e.style !== 'dashed' && Boolean(e.bidirectional))
+  const outRef = new Map<string, DataFlowEdge[]>()
+  const inDegRef = new Map<string, number>()
+  const directedNodes = new Set<string>()
+  for (const e of directedRef) {
+    directedNodes.add(e.fromGroupId)
+    directedNodes.add(e.toGroupId)
+    const list = outRef.get(e.fromGroupId) || []
+    list.push(e)
+    outRef.set(e.fromGroupId, list)
+    inDegRef.set(e.toGroupId, (inDegRef.get(e.toGroupId) || 0) + 1)
+  }
+  const dfsState = new Map<string, 0 | 1 | 2>()
+  const backEdgeIds = new Set<string>()
+  const visit = (u: string) => {
+    dfsState.set(u, 1)
+    for (const e of outRef.get(u) || []) {
+      const v = e.toGroupId
+      const st = dfsState.get(v) ?? 0
+      if (st === 1) {
+        backEdgeIds.add(e.id)
+      } else if (st === 0) {
+        visit(v)
+      }
+    }
+    dfsState.set(u, 2)
+  }
+  const rootsFirst = [...directedNodes].sort((a, b) => {
+    const da = (inDegRef.get(a) || 0) === 0 ? 0 : 1
+    const db = (inDegRef.get(b) || 0) === 0 ? 0 : 1
+    return da - db || (declIdx.get(a) ?? 0) - (declIdx.get(b) ?? 0)
+  })
+  for (const n of rootsFirst) {
+    if ((dfsState.get(n) ?? 0) === 0) visit(n)
+  }
+
+  // 2. Longest-path DAG level via Kahn's topological sort (excluding back-edges).
+  const dagOut = new Map<string, string[]>()
+  const dagInDeg = new Map<string, number>()
+  for (const n of directedNodes) dagInDeg.set(n, 0)
+  for (const e of directedRef) {
+    if (backEdgeIds.has(e.id)) continue
+    const list = dagOut.get(e.fromGroupId) || []
+    list.push(e.toGroupId)
+    dagOut.set(e.fromGroupId, list)
+    dagInDeg.set(e.toGroupId, (dagInDeg.get(e.toGroupId) || 0) + 1)
+  }
+  const levelByGroup = new Map<string, number>()
+  const queue = [...directedNodes]
+    .filter(n => (dagInDeg.get(n) || 0) === 0)
+    .sort((a, b) => (declIdx.get(a) ?? 0) - (declIdx.get(b) ?? 0))
+  for (const n of queue) levelByGroup.set(n, 0)
+  for (let qi = 0; qi < queue.length; qi++) {
+    const u = queue[qi]
+    const lu = levelByGroup.get(u) ?? 0
+    for (const v of dagOut.get(u) || []) {
+      const nextLv = lu + 1
+      if (nextLv > (levelByGroup.get(v) ?? -1)) levelByGroup.set(v, nextLv)
+      const rem = (dagInDeg.get(v) || 1) - 1
+      dagInDeg.set(v, rem)
+      if (rem === 0) queue.push(v)
+    }
+  }
+
+  // 3. Place bidirectional-only side tabs (e.g. Weight SRAM <--> PE) right alongside the pipeline node they serve.
+  const bidirAdj = new Map<string, string[]>()
+  for (const e of bidirRef) {
+    const la = bidirAdj.get(e.fromGroupId) || []
+    la.push(e.toGroupId)
+    bidirAdj.set(e.fromGroupId, la)
+    const lb = bidirAdj.get(e.toGroupId) || []
+    lb.push(e.fromGroupId)
+    bidirAdj.set(e.toGroupId, lb)
+  }
+  for (const n of allNodes) {
+    if (levelByGroup.has(n)) continue
+    const neighbors = bidirAdj.get(n) || []
+    const dagNeighbors = neighbors.filter(nb => levelByGroup.has(nb))
+    if (dagNeighbors.length > 0) {
+      const minLv = Math.min(...dagNeighbors.map(nb => levelByGroup.get(nb)!))
+      levelByGroup.set(n, Math.max(0, minLv - 1))
+    }
+  }
+  // BFS fallback for purely bidirectional sub-components with no directed anchor.
+  for (const n of allNodes) {
+    if (levelByGroup.has(n) || !(bidirAdj.get(n)?.length)) continue
+    const bfsQ = [n]
+    levelByGroup.set(n, 0)
+    for (let i = 0; i < bfsQ.length; i++) {
+      const u = bfsQ[i]
+      const lu = levelByGroup.get(u) ?? 0
+      for (const v of bidirAdj.get(u) || []) {
+        if (!levelByGroup.has(v)) {
+          levelByGroup.set(v, lu + 1)
+          bfsQ.push(v)
+        }
+      }
+    }
+  }
+  const maxAssignedLv = Math.max(0, ...levelByGroup.values())
+  for (const n of allNodes) {
+    if (!levelByGroup.has(n)) levelByGroup.set(n, maxAssignedLv + 1)
+  }
+
+  // 4. Assign stable 1-based topological order numbers to every node.
+  const orderedNodes = [...allNodes].sort((a, b) => {
+    const la = levelByGroup.get(a) ?? 0
+    const lb = levelByGroup.get(b) ?? 0
+    if (la !== lb) return la - lb
+    return (declIdx.get(a) ?? 0) - (declIdx.get(b) ?? 0)
+  })
+  const nodeOrderByGroupId = new Map<string, number>()
+  orderedNodes.forEach((gid, idx) => nodeOrderByGroupId.set(gid, idx + 1))
+
+  // 5. Bucket active edges into ordered pipeline stages, feedback loops, and control signals.
+  type Bucket = { key: string; sortKey: number; kind: 'data' | 'feedback' | 'control'; edges: DataFlowEdge[] }
+  const bucketMap = new Map<string, Bucket>()
+  const pushToBucket = (key: string, sortKey: number, kind: 'data' | 'feedback' | 'control', edge: DataFlowEdge) => {
+    let b = bucketMap.get(key)
+    if (!b) {
+      b = { key, sortKey, kind, edges: [] }
+      bucketMap.set(key, b)
+    }
+    b.edges.push(edge)
+  }
+
+  for (const e of activeEdges) {
+    const lf = levelByGroup.get(e.fromGroupId) ?? 0
+    const lt = levelByGroup.get(e.toGroupId) ?? 0
+    if (e.style === 'dashed') {
+      pushToBucket('control', 2_000_000, 'control', e)
+    } else if (e.bidirectional) {
+      const fInDag = directedNodes.has(e.fromGroupId)
+      const tInDag = directedNodes.has(e.toGroupId)
+      const stage = fInDag && !tInDag
+        ? Math.max(0, lf - 1)
+        : tInDag && !fInDag
+          ? Math.max(0, lt - 1)
+          : Math.min(lf, lt)
+      pushToBucket(`stage:${stage}`, stage, 'data', e)
+    } else if (backEdgeIds.has(e.id) || lf >= lt) {
+      pushToBucket(`feedback:${lf}`, 1_000_000 + lf, 'feedback', e)
+    } else {
+      pushToBucket(`stage:${lf}`, lf, 'data', e)
+    }
+  }
+
+  const sortedBuckets = [...bucketMap.values()].sort((a, b) => a.sortKey - b.sortKey)
+  for (const b of sortedBuckets) {
+    b.edges.sort((a, c) => {
+      const fa = nodeOrderByGroupId.get(a.fromGroupId) ?? 0
+      const fc = nodeOrderByGroupId.get(c.fromGroupId) ?? 0
+      if (fa !== fc) return fa - fc
+      const ta = nodeOrderByGroupId.get(a.toGroupId) ?? 0
+      const tc = nodeOrderByGroupId.get(c.toGroupId) ?? 0
+      if (ta !== tc) return ta - tc
+      return (c.bitWidth ?? 0) - (a.bitWidth ?? 0) || a.id.localeCompare(c.id)
+    })
+  }
+
+  const labelOf = (gid: string) => {
+    const raw = opts.nameByGroupId?.get(gid) || opts.anchorByGroupId?.get(gid)?.name || gid.replace(/^mmd_/, '')
+    const ord = nodeOrderByGroupId.get(gid)
+    const badge = formatFlowOrderBadge(ord)
+    return badge ? `${badge} ${raw}` : raw
+  }
+
+  const summarizeNodes = (gids: readonly string[]) => {
+    if (gids.length === 0) return ''
+    if (gids.length <= 2) return gids.map(labelOf).join(', ')
+    return `${labelOf(gids[0])}, ${labelOf(gids[1])} 외 ${gids.length - 2}`
+  }
+
+  const makeStep = (index: number, kind: 'data' | 'feedback' | 'control', edges: DataFlowEdge[]): DataFlowStep => {
+    const fromSet = new Set<string>()
+    const toSet = new Set<string>()
+    const nodeSet = new Set<string>()
+    let maxBitWidth: number | null = null
+    let totalManhattan = 0
+    let hasResolvedDist = false
+    let hasDetour = false
+    for (const e of edges) {
+      fromSet.add(e.fromGroupId)
+      toSet.add(e.toGroupId)
+      nodeSet.add(e.fromGroupId)
+      nodeSet.add(e.toGroupId)
+      if (e.bitWidth && (maxBitWidth === null || e.bitWidth > maxBitWidth)) {
+        maxBitWidth = e.bitWidth
+      }
+      if (opts.detourEdgeIds?.has(e.id)) hasDetour = true
+      const a = opts.anchorByGroupId?.get(e.fromGroupId)
+      const b = opts.anchorByGroupId?.get(e.toGroupId)
+      if (a && b) {
+        totalManhattan += Math.abs(b.x - a.x) + Math.abs(b.y - a.y)
+        hasResolvedDist = true
+      }
+    }
+    const fromGroupIds = [...fromSet]
+    const toGroupIds = [...toSet]
+    const arrow = edges.length === 1
+      ? (edges[0].bidirectional ? '↔' : edges[0].style === 'thick' ? '⇒' : edges[0].style === 'dashed' ? '⇢' : '→')
+      : kind === 'control' ? '⇢' : '→'
+    const prefix = kind === 'feedback' ? '피드백 · ' : kind === 'control' ? '제어 · ' : ''
+    const title = `${prefix}${summarizeNodes(fromGroupIds)} ${arrow} ${summarizeNodes(toGroupIds)}`
+    return {
+      index,
+      title,
+      kind,
+      fromGroupIds,
+      toGroupIds,
+      nodeGroupIds: [...nodeSet],
+      edges,
+      maxBitWidth,
+      totalManhattanUm: hasResolvedDist ? Math.round(totalManhattan) : null,
+      hasDetour,
+    }
+  }
+
+  const steps: DataFlowStep[] = []
+  if (unit === 'edge') {
+    for (const b of sortedBuckets) {
+      for (const e of b.edges) {
+        steps.push(makeStep(steps.length + 1, b.kind, [e]))
+      }
+    }
+  } else {
+    for (const b of sortedBuckets) {
+      steps.push(makeStep(steps.length + 1, b.kind, b.edges))
+    }
+  }
+
+  const edgeStepIndex = new Map<string, number>()
+  const nodeFirstStepIndex = new Map<string, number>()
+  for (const st of steps) {
+    for (const e of st.edges) edgeStepIndex.set(e.id, st.index)
+    for (const gid of st.nodeGroupIds) {
+      if (!nodeFirstStepIndex.has(gid)) nodeFirstStepIndex.set(gid, st.index)
+    }
+  }
+
+  return {
+    unit,
+    steps,
+    nodeOrderByGroupId,
+    edgeStepIndex,
+    nodeFirstStepIndex,
+  }
 }
 
 /**

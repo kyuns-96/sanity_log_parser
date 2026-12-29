@@ -121,6 +121,9 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "node_id": "nodeId",
     "show_control_edges": "showControlEdges",
     "flow_view": "flowView",
+    "flow_step_mode": "flowStepMode",
+    "flow_step_unit": "flowStepUnit",
+    "flow_step": "flowStep",
     "include_edges": "includeEdges",
     "only_detours": "onlyDetours",
     "mermaid_source": "mermaid",
@@ -895,6 +898,10 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "remap_mermaid_node": "datapath.import_mermaid",
             "confirm_mermaid_guess": "datapath.import_mermaid",
             "set_flow_view": "datapath.import_mermaid",
+            "set_flow_step": "datapath.import_mermaid",
+            "step_dataflow": "datapath.import_mermaid",
+            "next_flow_step": "datapath.import_mermaid",
+            "prev_flow_step": "datapath.import_mermaid",
             "extract_dataflow": "datapath.import_mermaid",
             "extract_data_flow": "datapath.import_mermaid",
             "show_dataflow": "datapath.import_mermaid",
@@ -916,6 +923,14 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["operation"] = "confirm_guess"
         elif orig_atype == "set_flow_view" and "operation" not in norm:
             norm["operation"] = "set_view"
+        elif orig_atype in ("set_flow_step", "step_dataflow") and "operation" not in norm:
+            norm["operation"] = "set_step"
+        elif orig_atype == "next_flow_step":
+            norm.setdefault("operation", "set_step")
+            norm.setdefault("flowStep", "next")
+        elif orig_atype == "prev_flow_step":
+            norm.setdefault("operation", "set_step")
+            norm.setdefault("flowStep", "prev")
         elif orig_atype in ("extract_dataflow", "extract_data_flow", "show_dataflow") and "operation" not in norm:
             norm["operation"] = "extract"
         elif orig_atype == "set_datapath_link" and "operation" not in norm:
@@ -932,6 +947,28 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm.setdefault("flowView", "all" if show_control else "data")
         if norm.get("operation") == "toggle_control":
             norm["operation"] = "set_view"
+        for alias, key in (
+            ("step", "flowStep"),
+            ("stepIndex", "flowStep"),
+            ("stepMode", "flowStepMode"),
+            ("step_mode", "flowStepMode"),
+            ("stepUnit", "flowStepUnit"),
+            ("step_unit", "flowStepUnit"),
+        ):
+            if alias in norm and key not in norm:
+                norm[key] = norm.pop(alias)
+        if isinstance(norm.get("flowStep"), str):
+            fs_low = norm["flowStep"].strip().lower()
+            fs_alias = {"다음": "next", "이전": "prev", "previous": "prev", "처음": "first", "첫": "first", "마지막": "last", "끝": "last"}
+            norm["flowStep"] = fs_alias.get(fs_low, fs_low)
+        if isinstance(norm.get("flowStepMode"), str):
+            fm_low = norm["flowStepMode"].strip().lower()
+            fm_alias = {"단계": "step", "단독": "step", "single": "step", "누적": "trail", "cumulative": "trail", "전체": "all", "overview": "all"}
+            norm["flowStepMode"] = fm_alias.get(fm_low, fm_low)
+        if isinstance(norm.get("flowStepUnit"), str):
+            fu_low = norm["flowStepUnit"].strip().lower()
+            fu_alias = {"스테이지": "stage", "단계": "stage", "연결": "edge", "연결씩": "edge", "hop": "edge"}
+            norm["flowStepUnit"] = fu_alias.get(fu_low, fu_low)
         if norm.get("operation") == "set_link":
             for alias, key in (("from", "fromNode"), ("to", "toNode"), ("bitWidth", "bits"), ("weight", "bits")):
                 if alias in norm and key not in norm:

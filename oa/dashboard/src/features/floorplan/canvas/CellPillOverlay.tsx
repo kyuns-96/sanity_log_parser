@@ -95,6 +95,7 @@ export interface CellPillOverlayProps {
   setHoveredFlowSegId: Dispatch<SetStateAction<string>>
   onSelectBistGroup?: (group: string) => void
   onFocusModule: (path: string) => void
+  onSelectFlowStep?: (stepIndex: number) => void
 }
 
 export function CellPillOverlay({
@@ -128,6 +129,7 @@ export function CellPillOverlay({
   setHoveredFlowSegId,
   onSelectBistGroup,
   onFocusModule,
+  onSelectFlowStep,
 }: CellPillOverlayProps) {
   return (
     <>
@@ -145,6 +147,8 @@ export function CellPillOverlay({
                 bistController,
                 bistCtrlMacroCount,
                 isNumOnly,
+                stepRole,
+                isStepTrail,
                 hasManualOffset,
                 memberPaths,
                 label,
@@ -161,13 +165,15 @@ export function CellPillOverlay({
                 compact,
               } = item
               const isBist = kind === 'bist' && Boolean(bistGroup)
-              const grpOrder = !isBist && (groupFlowOverlay.segments.length > 0 || isNumOnly) ? groupOrderByKey.get(key) : undefined
+              const grpOrder = !isBist && (groupFlowOverlay.segments.length > 0 || isNumOnly || groupOrderByKey.size >= 2) ? groupOrderByKey.get(key) : undefined
               const isDraggingThis = draggingFlowId === key
+              const roleStr = stepRole === 'from' ? ' · 현재 Step 출발' : stepRole === 'to' ? ' · 현재 Step 도착' : stepRole === 'both' ? ' · 현재 Step' : isStepTrail ? ' · 이전 Step' : ''
               const pillTitle = isBist
                 ? `${bistGroup} · ${bistMemberCount}개 SRAM${bistController ? ` · Controller: ${bistController}${cellCount > 0 ? ` (${cellCount.toLocaleString()} cells)` : (bistCtrlMacroCount > 0 ? ` (${bistCtrlMacroCount} macro)` : '')}` : ''} · 최대 이격 ${bistMaxSpanUm} µm (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
                 : groupName
-                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
+                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName}${roleStr} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
                   : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조 · 드래그: 위치 조정)`
+              const roleCls = stepRole === 'from' ? ' is-step-from' : stepRole === 'to' ? ' is-step-to' : isStepTrail ? ' is-step-trail' : ''
               return (
                 <div key={`cell-lbl-${key}`}>
                   {(compact || isHov || hasManualOffset) && (
@@ -181,7 +187,7 @@ export function CellPillOverlay({
                     type="button"
                     data-pill-key={key}
                     data-bist-group={isBist ? bistGroup || undefined : undefined}
-                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
+                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${roleCls}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
                       : {
@@ -273,19 +279,43 @@ export function CellPillOverlay({
 
             {groupFlowOverlay.segments.map(seg => {
               const d = `M ${seg.x1} ${seg.y1} Q ${seg.qx} ${seg.qy} ${seg.x2} ${seg.y2}`
+              if (seg.isTrail) {
+                return (
+                  <g key={seg.id} className="fp-gf-seg is-trail">
+                    <path d={d} className="fp-gf-line" />
+                    <g transform={`translate(${seg.mx}, ${seg.my}) rotate(${seg.angleDeg})`}>
+                      {seg.bidirectional ? (
+                        <>
+                          <path d="M1 -3.4 L6.5 0 L1 3.4 L2.4 0 Z" className="fp-gf-arrow" />
+                          <path d="M-1 -3.4 L-6.5 0 L-1 3.4 L-2.4 0 Z" className="fp-gf-arrow" />
+                        </>
+                      ) : (
+                        <path d="M-6 -4 L4 0 L-6 4 L-3.6 0 Z" className="fp-gf-arrow" />
+                      )}
+                    </g>
+                  </g>
+                )
+              }
               const isDrag = draggingFlowId === seg.id
               const styleCls = seg.style === 'thick' ? ' is-thick' : seg.style === 'dashed' ? ' is-dashed' : ''
               const detourCls = seg.isDetour ? ' is-detour' : ''
+              const denseCls = seg.denseBg ? ' is-dense-bg' : ''
               const arrowStr = seg.bidirectional ? '↔' : '→'
+              const stepTag = seg.stepIndex ? `Step ${seg.stepIndex} · ` : ''
               const distStr = seg.manhattanUm !== null ? ` · ${seg.manhattanUm.toLocaleString()} µm` : ''
               const lblStr = seg.label ? ` · ${seg.label}` : ''
               const detourStr = seg.isDetour ? ' · ⚠ 역행/우회 의심' : ''
-              const segTitle = `${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''})`
+              const clickHint = groupFlowOverlay.stepMode === 'all' && seg.stepIndex && onSelectFlowStep
+                ? ' · 클릭: 해당 Step 보기'
+                : ''
+              const segTitle = `${stepTag}${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''}${clickHint})`
+              const stepPrefix = groupFlowOverlay.stepMode === 'all' && seg.highlighted && seg.stepIndex ? `S${seg.stepIndex}` : ''
               const badgeText = [
+                stepPrefix,
                 seg.showLabel ? seg.label : '',
                 seg.highlighted && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '',
               ].filter(Boolean).join(' · ')
-              const badgeW = badgeText ? Math.min(148, Math.max(32, badgeText.length * 6.2 + 12)) : 0
+              const badgeW = badgeText ? Math.min(168, Math.max(32, badgeText.length * 6.2 + 12)) : 0
               // Offset edge label perpendicular to the edge so it never overlaps the midpoint arrow
               const isSteepVertical = Math.abs(seg.uy) > 0.72
               const lblOffsetX = isSteepVertical ? badgeW * 0.5 + 11 : 0
@@ -293,16 +323,23 @@ export function CellPillOverlay({
               return (
                 <g
                   key={seg.id}
-                  className={`fp-gf-seg${styleCls}${detourCls}${seg.highlighted ? ' is-highlighted' : ''}${isDrag ? ' is-dragging' : ''}`}
-                  opacity={seg.dimmed ? 0.18 : 1}
+                  className={`fp-gf-seg${styleCls}${detourCls}${denseCls}${seg.highlighted ? ' is-highlighted' : ''}${isDrag ? ' is-dragging' : ''}`}
+                  opacity={seg.dimmed ? 0.18 : seg.denseBg ? 0.45 : 1}
                 >
-                  <path d={d} className="fp-gf-halo" />
+                  {!seg.denseBg && <path d={d} className="fp-gf-halo" />}
                   <path d={d} className="fp-gf-line" />
                   <g
                     data-flow-seg-id={seg.id}
                     className={`fp-gf-handle${tool === 'inspect' ? ' is-interactive' : ''}${seg.isManual ? ' is-manual' : ''}`}
                     transform={`translate(${seg.mx}, ${seg.my})`}
                     onMouseDown={e => startArcDrag(e, seg)}
+                    onClick={e => {
+                      if (flowDragMovedRef.current) return
+                      if (groupFlowOverlay.stepMode === 'all' && seg.stepIndex && onSelectFlowStep) {
+                        e.stopPropagation()
+                        onSelectFlowStep(seg.stepIndex)
+                      }
+                    }}
                     onMouseEnter={() => {
                       if (!flowDragRef.current) setHoveredFlowSegId(seg.id)
                     }}

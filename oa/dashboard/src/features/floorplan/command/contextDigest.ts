@@ -6,7 +6,13 @@ import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
 import { getEffectiveMacrosForPane, type FloorplanCommandHost } from './engineTypesAndMatchers'
 import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
-import { currentFlowView, flowViewsOf, resolveMermaidToFloorplan } from '../mermaidDataPath'
+import {
+  buildDataFlowStepPlan,
+  clampFlowStep,
+  currentFlowView,
+  flowViewsOf,
+  resolveMermaidToFloorplan,
+} from '../mermaidDataPath'
 
 /* -------------------------------------------------------------------------- */
 /* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
@@ -302,6 +308,24 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         const parsed = resolved?.parsed
         const placedGids = new Set((primaryPane?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
         const unmappedIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId)).map(n => n.id) : []
+        const stepMode = host.flowStepMode ?? 'step'
+        const stepUnit = host.flowStepUnit ?? 'stage'
+        const curVw = currentFlowView(edges, host.flowView, stepMode)
+        const nameByGroupId = new Map<string, string>()
+        if (parsed) {
+          for (const n of parsed.nodes) nameByGroupId.set(n.groupId, n.label)
+        }
+        for (const l of primaryPane?.moduleLayers || []) {
+          if (l.groupId && !nameByGroupId.has(l.groupId)) nameByGroupId.set(l.groupId, l.groupName || l.path)
+        }
+        const plan = buildDataFlowStepPlan(curVw?.edges || [], {
+          unit: stepUnit,
+          allEdges: edges,
+          allGroupIds: parsed ? parsed.nodes.map(n => n.groupId) : Array.from(nameByGroupId.keys()),
+          nameByGroupId,
+        })
+        const activeStep = clampFlowStep(host.flowStep, plan.steps.length)
+        const curStepObj = activeStep > 0 ? plan.steps[activeStep - 1] : null
         return {
           active: true,
           node_count: parsed ? parsed.nodes.length : placedGids.size,
@@ -310,8 +334,13 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           unmapped_nodes: unmappedIds.slice(0, 12),
           nodes: parsed ? parsed.nodes.slice(0, 48).map(n => `${n.id}=${n.label}`) : [],
           edge_count: edges.length,
-          flow_view: currentFlowView(edges, host.flowView)?.view ?? null,
+          flow_view: curVw?.view ?? null,
           flow_view_counts: Object.fromEntries(flowViewsOf(edges).map(v => [v.view, v.edges.length])),
+          flow_step_mode: stepMode,
+          flow_step_unit: stepUnit,
+          flow_step: stepMode === 'all' ? null : (activeStep || null),
+          flow_step_count: plan.steps.length,
+          current_step_title: stepMode === 'all' ? null : (curStepObj?.title ?? null),
         }
       })(),
       cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,
