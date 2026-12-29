@@ -1,5 +1,5 @@
 /** Multi-tier corner macro packing solver, ruler endpoint resolver, and grid hotspot detector. */
-import { macroWorldBodyRects, macroWorldHaloRects, macroWorldPolygon, offsetPolygonHalo, orientedSize, pointInPolygon, polygonsOverlap, rectInsidePolygonExact, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type Orient } from '../floorplanApi'
+import { macroWorldBodyRects, macroWorldHaloRects, macroWorldPolygon, offsetPolygonHalo, orientedSize, polygonsOverlap, rectInsidePolygonExact, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type Orient } from '../floorplanApi'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { type RulerEndpointSpec, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { findMatchingMacros, macroBoundsOf } from './engineTypesAndMatchers'
