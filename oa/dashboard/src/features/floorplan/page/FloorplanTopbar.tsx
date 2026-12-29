@@ -1,6 +1,6 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import { Check, ChevronDown, ChevronRight, Crown, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Crown, Ellipsis, FolderInput, LayoutDashboard, LayoutGrid, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { findProjectTopBlock, formatProjectOptionLabel, isProjectTopBlock, type AtlasCatalog, type AtlasProjectPreferences } from '@/features/atlas/atlasContext'
@@ -34,30 +34,24 @@ export interface CompareKpiDelta {
 }
 
 export interface FloorplanTopbarProps {
-  atlas: {
-    scope: { projectId: string; blockId: string; versionId: string }
-    selectScope: (next: { projectId: string; blockId: string; versionId: string }) => Promise<void> | void
-    projectPreferences?: AtlasProjectPreferences
-  }
+  atlas: { projectPreferences?: AtlasProjectPreferences }
   projects: AtlasProject[]
   project: AtlasProject | undefined
   projectId: string
-  setProjectId: Dispatch<SetStateAction<string>>
   areaProjectId: string
   blocks: AtlasBlock[]
   selectedBlock?: AtlasBlock
   selectedBlockId: string
-  setSelectedBlockId: Dispatch<SetStateAction<string>>
+  /** Switch project/block together with the URL; without a block, the project's last viewed one or its TOP. */
+  openScope: (projectId: string, blockId?: string) => void
+  /** Leave the viewer for the block picker. */
+  openHome: () => void
   isExplicitTop: boolean
   canSetTopBlock: boolean
   onSetTopBlock: (topBlockId: string | null) => Promise<void> | void
-  setSelectedFpId: Dispatch<SetStateAction<string>>
   selectedFpId: string
   compareFpId: string
   setCompareFpId: Dispatch<SetStateAction<string>>
-  setSelectedUploadId: Dispatch<SetStateAction<string>>
-  initialScopeVersionRef: MutableRefObject<string>
-  initialUrlStepRef: MutableRefObject<DesignStep | null>
   versionGroups: VersionGroup[]
   activeVersionGroup: VersionGroup | null | undefined
   selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
@@ -88,22 +82,18 @@ export function FloorplanTopbar({
   projects,
   project,
   projectId,
-  setProjectId,
   areaProjectId,
   blocks,
   selectedBlock,
   selectedBlockId,
-  setSelectedBlockId,
+  openScope,
+  openHome,
   isExplicitTop,
   canSetTopBlock,
   onSetTopBlock,
-  setSelectedFpId,
   selectedFpId,
   compareFpId,
   setCompareFpId,
-  setSelectedUploadId,
-  initialScopeVersionRef,
-  initialUrlStepRef,
   versionGroups,
   activeVersionGroup,
   selectSnapshot,
@@ -165,15 +155,8 @@ export function FloorplanTopbar({
     if (!project) return
     const topBlkObj = findProjectTopBlock(project, blocks)
     if (topBlkObj) {
-      const nextBid = topBlkObj.area_id || topBlkObj.id
-      setSelectedBlockId(nextBid)
-      setSelectedFpId('')
-      setCompareFpId('')
-      setSelectedUploadId('')
-      initialScopeVersionRef.current = ''
-      initialUrlStepRef.current = null
+      openScope(project.id, topBlkObj.id)
       setTopReviewMode('planner')
-      void atlas.selectScope({ projectId: project.id, blockId: topBlkObj.id, versionId: '' })
     } else {
       if (isSplit) handleUnsplitAll()
       setTopReviewMode('planner')
@@ -183,6 +166,10 @@ export function FloorplanTopbar({
   return (
       <header className="fp-topbar">
           <div className="fp-topbar-selectors" role="group" aria-label="검토 대상 선택">
+            <button type="button" className="fp-home-button" aria-label="Floorplan 홈" title="Floorplan 홈 · 블록 선택 화면으로" onClick={openHome}>
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span>홈</span>
+            </button>
             <label className="fp-select-field" title="프로젝트">
               <span className="sr-only">프로젝트</span>
               <select
@@ -191,16 +178,11 @@ export function FloorplanTopbar({
                 onChange={e => {
                   const nextPid = e.target.value
                   if (!nextPid || nextPid === projectId) return
-                  setProjectId(nextPid)
-                  setSelectedFpId('')
-                  setCompareFpId('')
-                  setSelectedUploadId('')
-                  initialScopeVersionRef.current = ''
-                  initialUrlStepRef.current = null
+                  openScope(nextPid)
                 }}
               >
                 <option value="">프로젝트 선택</option>
-                {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
+                {projects.map(p => <option key={p.id} value={p.id} disabled={!p.blocks.length}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
               </select>
             </label>
 
@@ -212,17 +194,7 @@ export function FloorplanTopbar({
                 value={selectedBlockId}
                 onChange={e => {
                   const nextBid = e.target.value
-                  if (nextBid === selectedBlockId) return
-                  setSelectedBlockId(nextBid)
-                  setSelectedFpId('')
-                  setCompareFpId('')
-                  setSelectedUploadId('')
-                  initialScopeVersionRef.current = ''
-                  initialUrlStepRef.current = null
-                  const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
-                  if (project && blkObj) {
-                    void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
-                  }
+                  if (project && nextBid !== selectedBlockId) openScope(project.id, nextBid)
                 }}
               >
                 {blocks.map(b => {

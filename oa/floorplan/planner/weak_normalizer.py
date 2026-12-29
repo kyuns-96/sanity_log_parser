@@ -824,6 +824,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "switch_workspace": "scope.select_workspace",
             "select_project": "scope.select_workspace",
             "select_block": "scope.select_workspace",
+            "open_home": "scope.open_home",
+            "go_home": "scope.open_home",
             "set_favorite": "scope.set_favorite",
             "favorite": "scope.set_favorite",
             "star": "scope.set_favorite",

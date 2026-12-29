@@ -27,6 +27,12 @@ function readRecent(userId: string): RecentBlock[] {
   }
 }
 
+/** The block to show when only a project was chosen: the last one viewed there, else its first card (TOP). */
+export function defaultBlockOf(userId: string, project: AtlasProject): AtlasBlock | undefined {
+  const recent = readRecent(userId).find(row => row.projectId === project.id && project.blocks.some(block => block.id === row.blockId))
+  return recent ? project.blocks.find(block => block.id === recent.blockId) : sortProjectBlocks(project, project.blocks)[0]
+}
+
 export function porVersionOf(block?: AtlasBlock): PorVersionRef | null {
   const versionId = block?.por?.version_id
   return versionId ? { versionId, areaVersionId: block.versions.find(row => row.id === versionId)?.area_id } : null

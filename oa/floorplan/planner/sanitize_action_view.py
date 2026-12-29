@@ -1326,6 +1326,7 @@ VIEW_ACTION_HANDLERS: dict[str, ActionHandler] = {
     "scope.switch_step": _sanitize_generic_fields,
     "scope.set_compare": _sanitize_generic_fields,
     "scope.select_workspace": _sanitize_scope_select_workspace,
+    "scope.open_home": _sanitize_noop_out,
     "scope.set_favorite": _sanitize_scope_set_favorite,
     "scope.set_top_block": _sanitize_scope_set_top_block,
     "ui.set_inspector_tab": _sanitize_ui_set_inspector_tab,

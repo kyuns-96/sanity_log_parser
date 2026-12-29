@@ -35,7 +35,7 @@ import { useUtilAndMermaidController } from './page/useUtilAndMermaidController'
 import { useViewerModeAndTabsController } from './page/useViewerModeAndTabsController'
 import { useChecklistViewsController } from './page/useChecklistViewsController'
 import { useViewerPresetsAndReuse } from './page/useViewerPresetsAndReuse'
-import { FloorplanLanding, porVersionOf, rememberFloorplanBlock } from './page/FloorplanLanding'
+import { FloorplanLanding, defaultBlockOf, porVersionOf, rememberFloorplanBlock } from './page/FloorplanLanding'
 import { useSplitWorkspaceController } from './page/useSplitWorkspaceController'
 import { usePpaFloorplanBridge } from './page/usePpaFloorplanBridge'
 import { useSchematicAndTopBusState, useSchematicAndTopBusSync } from './page/useSchematicAndTopBusSync'
@@ -43,7 +43,7 @@ import { useAutoPlacementController } from './page/useAutoPlacementController'
 import { useFloorplanCommandHost } from './page/useFloorplanCommandHost'
 
 export default function FloorplanReviewPage() {
-  const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
+  const { atlas, projects, projectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
   const blocks = project?.blocks || []
 
@@ -61,7 +61,7 @@ export default function FloorplanReviewPage() {
     if (atlas.scope.versionId) initialScopeVersionRef.current = atlas.scope.versionId
   }, [atlas.scope.versionId])
 
-  // Going back to a URL without a block returns to the block picker.
+  // The home button and browser back drop the block from the URL, which returns to the block picker.
   const previousScopeRef = useRef(atlas.scope)
   useEffect(() => {
     const previous = previousScopeRef.current
@@ -443,6 +443,25 @@ export default function FloorplanReviewPage() {
     setPrimaryVtTargetDraft(null)
   }, [canWrite, handleSaveBlockTargetLvt, primaryProjectKey, selectedBlockId])
 
+  const userId = auth.session?.user_id || ''
+  // The URL owns the open block, so every switch goes through it. Only openHome leaves the viewer.
+  const openScope = useCallback((nextProjectId: string, blockId?: string) => {
+    const nextProject = projects.find(p => p.id === nextProjectId)
+    const nextBlock = nextProject && (blockId
+      ? nextProject.blocks.find(b => b.area_id === blockId || b.id === blockId)
+      : defaultBlockOf(userId, nextProject))
+    if (!nextProject || !nextBlock) return
+    setSelectedFpId('')
+    setCompareFpId('')
+    setSelectedUploadId('')
+    initialScopeVersionRef.current = ''
+    initialUrlStepRef.current = null
+    void atlas.selectScope({ projectId: nextProject.id, blockId: nextBlock.id, versionId: '' }).catch(() => undefined)
+  }, [atlas.selectScope, projects, setCompareFpId, setSelectedFpId, setSelectedUploadId, userId])
+  const openHome = useCallback(() => {
+    void atlas.selectScope({ projectId, blockId: '', versionId: '' }).catch(() => undefined)
+  }, [atlas.selectScope, projectId])
+
   const syncUrlStep = useCallback((nextStep: DesignStep | null) => {
     if (typeof window === 'undefined') return
     const url = new URL(window.location.href)
@@ -498,8 +517,7 @@ export default function FloorplanReviewPage() {
     primaryViewApplyTick,
     compareApplyNonceRef,
     promotedPrimaryFpIdRef,
-    setProjectId,
-    setSelectedBlockId,
+    openScope,
     setSelectedFpId,
     setCompareFpId,
     setSelectedUploadId,
@@ -875,11 +893,8 @@ export default function FloorplanReviewPage() {
     setSelectedUploadId,
     openReuseDialog: presetsCtrl.openReuseDialog,
     setReuseOpen,
-    setProjectId,
-    setSelectedBlockId,
-    setSelectedFpId,
-    initialScopeVersionRef,
-    initialUrlStepRef,
+    openScope,
+    openHome,
     handleReorderViewerTabs: tabsCtrl.handleReorderViewerTabs,
     setSplitRoot,
     handleOpenCtsTreeSplit: splitCtrl.handleOpenCtsTreeSplit,
@@ -921,7 +936,6 @@ export default function FloorplanReviewPage() {
     handleOpenPpaSplitCompare: ppaCtrl.handleOpenPpaSplitCompare,
   })
 
-  const userId = auth.session?.user_id || ''
   const openedProjectId = project?.id || ''
   const openedBlockId = selectedBlock?.id || ''
   useEffect(() => {
@@ -934,14 +948,7 @@ export default function FloorplanReviewPage() {
         <FloorplanLanding
           projects={projects}
           focusProjectId={atlas.scope.projectId}
-          onOpen={(nextProject, nextBlock) => {
-            setSelectedFpId('')
-            setCompareFpId('')
-            setSelectedUploadId('')
-            initialScopeVersionRef.current = ''
-            initialUrlStepRef.current = null
-            void atlas.selectScope({ projectId: nextProject.id, blockId: nextBlock.id, versionId: '' })
-          }}
+          onOpen={(nextProject, nextBlock) => openScope(nextProject.id, nextBlock.id)}
         />
       </main>
     )
@@ -954,22 +961,18 @@ export default function FloorplanReviewPage() {
         projects={projects}
         project={project}
         projectId={projectId}
-        setProjectId={setProjectId}
         areaProjectId={areaProjectId}
         blocks={blocks}
         selectedBlock={selectedBlock}
         selectedBlockId={selectedBlockId}
-        setSelectedBlockId={setSelectedBlockId}
+        openScope={openScope}
+        openHome={openHome}
         isExplicitTop={isExplicitTop}
         canSetTopBlock={canSetTopBlock}
         onSetTopBlock={handleSetProjectTopBlock}
-        setSelectedFpId={setSelectedFpId}
         selectedFpId={selectedFpId}
         compareFpId={compareFpId}
         setCompareFpId={setCompareFpId}
-        setSelectedUploadId={setSelectedUploadId}
-        initialScopeVersionRef={initialScopeVersionRef}
-        initialUrlStepRef={initialUrlStepRef}
         versionGroups={versionGroups}
         activeVersionGroup={activeVersionGroup}
         selectSnapshot={selectSnapshot}
@@ -1138,14 +1141,8 @@ export default function FloorplanReviewPage() {
           onScanPanelTabChange={setScanPanelTab}
           detail={detail}
           setPrimaryPaneMode={setPrimaryPaneMode}
-          setProjectId={setProjectId}
-          setSelectedFpId={setSelectedFpId}
-          setCompareFpId={setCompareFpId}
           setSelectedUploadId={setSelectedUploadId}
-          initialScopeVersionRef={initialScopeVersionRef}
-          initialUrlStepRef={initialUrlStepRef}
-          atlas={atlas}
-          setSelectedBlockId={setSelectedBlockId}
+          openScope={openScope}
           blocks={blocks}
           project={project}
           selectSnapshot={selectSnapshot}

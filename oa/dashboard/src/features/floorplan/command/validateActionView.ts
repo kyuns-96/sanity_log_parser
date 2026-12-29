@@ -1051,6 +1051,9 @@ export function validateViewCategoryAction(
       }
     }
 
+    case 'scope.open_home':
+      return { ok: true, value: { type }, errors: [] }
+
     case 'scope.set_favorite': {
       const favorite = asBoolean(raw.favorite)
       const project = asNonEmptyString(raw.project, 160)

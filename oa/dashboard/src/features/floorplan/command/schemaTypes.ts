@@ -314,6 +314,7 @@ export type FloorplanAction =
   | { type: 'scope.switch_step'; step?: string; fpId?: string; pane?: PaneTarget }
   | { type: 'scope.set_compare'; step?: string | null; fpId?: string | null }
   | { type: 'scope.select_workspace'; project?: string; block?: string; version?: string }
+  | { type: 'scope.open_home' }
   | { type: 'scope.set_top_block'; block?: string | null; clear?: boolean }
   | { type: 'scope.set_favorite'; target: 'project' | 'block'; favorite: boolean; project?: string; block?: string }
   | { type: 'ui.set_inspector_tab'; tab: InspectorTab; pane?: PaneTarget }

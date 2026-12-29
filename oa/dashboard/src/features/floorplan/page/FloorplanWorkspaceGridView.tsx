@@ -83,14 +83,8 @@ export interface FloorplanWorkspaceGridViewProps {
   onScanPanelTabChange: (next: ScanPanelTab) => void
   detail: FloorplanVersionDetail | null
   setPrimaryPaneMode: import("react").Dispatch<import("react").SetStateAction<SplitPaneViewMode>>
-  setProjectId: import("react").Dispatch<import("react").SetStateAction<string>>
-  setSelectedFpId: import("react").Dispatch<import("react").SetStateAction<string>>
-  setCompareFpId: import("react").Dispatch<import("react").SetStateAction<string>>
   setSelectedUploadId: import("react").Dispatch<import("react").SetStateAction<string>>
-  initialScopeVersionRef: import("react").RefObject<string>
-  initialUrlStepRef: import("react").RefObject<string | null>
-  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
-  setSelectedBlockId: import("react").Dispatch<import("react").SetStateAction<string>>
+  openScope: (projectId: string, blockId?: string) => void
   blocks: import("@/features/atlas/atlasContext").AtlasBlock[]
   project: import("@/features/atlas/atlasContext").AtlasProject | undefined
   selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
@@ -402,14 +396,8 @@ export function FloorplanWorkspaceGridView({
   onScanPanelTabChange,
   detail,
   setPrimaryPaneMode,
-  setProjectId,
-  setSelectedFpId,
-  setCompareFpId,
   setSelectedUploadId,
-  initialScopeVersionRef,
-  initialUrlStepRef,
-  atlas,
-  setSelectedBlockId,
+  openScope,
   blocks,
   project,
   selectSnapshot,
@@ -776,26 +764,10 @@ export function FloorplanWorkspaceGridView({
                     onChangeViewMode={setPrimaryPaneMode}
                     onFocus={() => focusPane(PRIMARY_PANE_ID)}
                     onChangeProject={nextPid => {
-                      if (!nextPid || nextPid === projectId) return
-                      setProjectId(nextPid)
-                      setSelectedFpId('')
-                      setCompareFpId('')
-                      setSelectedUploadId('')
-                      initialScopeVersionRef.current = ''
-                      initialUrlStepRef.current = null
+                      if (nextPid && nextPid !== projectId) openScope(nextPid)
                     }}
                     onChangeBlock={nextBid => {
-                      if (nextBid === selectedBlockId) return
-                      setSelectedBlockId(nextBid)
-                      setSelectedFpId('')
-                      setCompareFpId('')
-                      setSelectedUploadId('')
-                      initialScopeVersionRef.current = ''
-                      initialUrlStepRef.current = null
-                      const blkObj = blocks.find(b => (b.area_id || b.id) === nextBid)
-                      if (project && blkObj) {
-                        void atlas.selectScope({ projectId: project.id, blockId: blkObj.id, versionId: '' })
-                      }
+                      if (project && nextBid !== selectedBlockId) openScope(project.id, nextBid)
                     }}
                     onChangeFpId={nextFpId => {
                       const row = (workspace?.versions || []).find(v => v.id === nextFpId)

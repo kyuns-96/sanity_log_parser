@@ -75,6 +75,8 @@
 
 .fp-topbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
 .fp-topbar-selectors { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 2px; min-width: 0; }
+.fp-home-button { display: inline-flex; align-items: center; gap: 5px; height: 28px; margin-right: 6px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); font-size: var(--text-caption); font-weight: 600; cursor: pointer; }
+.fp-home-button:hover { border-color: var(--accent-line); color: var(--accent); }
 .fp-crumb-sep { flex: none; color: var(--muted-foreground); opacity: .55; }
 .fp-select-field { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--muted-foreground); }
 .fp-select-field select { height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); font-size: var(--text-data); font-weight: 600; }

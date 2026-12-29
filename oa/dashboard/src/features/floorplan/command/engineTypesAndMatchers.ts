@@ -284,6 +284,7 @@ export interface FloorplanCommandHost {
   setSelectedUploadId?: (uploadId: string) => void
   openReuseDialog?: (tab?: ReuseDialogTab) => void
   closeReuseDialog?: () => void
+  openHome?: () => void
   selectWorkspaceScope?: (opts: { projectId?: string; blockId?: string; versionGroupKey?: string }) => void
   setProjectTopBlock?: (topBlockId: string | null) => Promise<void>
   setFavorite?: (projectId: string, blockId: string | null, favorite: boolean) => Promise<void>
