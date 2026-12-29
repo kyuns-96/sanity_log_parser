@@ -13,6 +13,7 @@ import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPat
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
 import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import { selectedCellsPairDistance } from './cellPairDistance'
 
 export interface UseFloorplanImperativeHandleParams {
   canvasHandleRef: MutableRefObject<CanvasHandle | null> | undefined
@@ -26,7 +27,7 @@ export interface UseFloorplanImperativeHandleParams {
   applyGenRef: import("react").RefObject<number>
   suppressViewSyncRef: import("react").RefObject<boolean>
   setLayers: import("react").Dispatch<import("react").SetStateAction<Record<CanvasLayerKey, boolean>>>
-  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; connectivityPackSummary: ConnectivityPackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact", fit?: { fallbackBbox: [number, number, number, number] | null }) => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; clearFlylines: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; avgCellHeightUm: number; } | null>
+  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; connectivityPackSummary: ConnectivityPackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact", fit?: { fallbackBbox: [number, number, number, number] | null }) => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; clearFlylines: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; rulerObstaclesFor: (r: RulerItem) => ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; avgCellHeightUm: number; } | null>
   setDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
   setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
   setCellLabelMode: import("react").Dispatch<import("react").SetStateAction<CellLabelMode>>
@@ -595,7 +596,7 @@ export function useFloorplanImperativeHandle({
           return { ok: true, detail: `자 #${opts.removeIndex + 1} 삭제` }
         }
         if (opts.explode && ops) {
-          commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, ops.rulerObstacles, makeRulerId) : [r])))
+          commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, ops.rulerObstaclesFor(r), makeRulerId) : [r])))
           return { ok: true, detail: '자동 분할 자를 개별 자로 분해' }
         }
         return { ok: true, detail: '자 옵션 업데이트' }
@@ -749,6 +750,7 @@ export function useFloorplanImperativeHandle({
           flylineFanoutCount: aux.flylineFanoutCount,
           cellSelectMode: aux.cellSelectMode,
           selectedCellsCount: selectedCellsRef.current.size,
+          selectedCellsPairDistanceUm: selectedCellsPairDistance(selectedCellsRef.current)?.distUm ?? null,
           paintedCellsCount: paintedCellsRef.current.size,
           snapEnabled: aux.snapEnabled,
           snapUm: aux.snapUm,

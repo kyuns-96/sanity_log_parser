@@ -100,6 +100,8 @@ export interface CanvasAuxStateSnapshot {
   flylineFanoutCount: number
   cellSelectMode: boolean
   selectedCellsCount: number
+  /** Shortest boundary distance (µm) when exactly two cells are selected, else `null`. */
+  selectedCellsPairDistanceUm: number | null
   paintedCellsCount: number
   snapEnabled: boolean
   snapUm: number

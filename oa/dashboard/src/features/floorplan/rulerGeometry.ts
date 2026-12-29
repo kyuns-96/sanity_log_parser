@@ -6,7 +6,8 @@
  *   Halo boundaries, Blockage polygons, Die boundary, and existing ruler endpoints/lines.
  * - Orthogonal (H/V) & free-angle ruler constraint with axis-aligned edge snapping.
  * - Auto-Chop: exact polygon-boundary intersection splitting a ruler into labeled
- *   open-channel gaps vs. macro/blockage interior spans.
+ *   open-channel gaps vs. macro/blockage interior spans. Std-cell outlines (when cells are
+ *   distinguishable) and physical pins (Physical-Pins layer ON) are chopped too (`cell` / `pin` spans).
  * - Interactive Manual Chop:
  *   1) Click-Split: splits any placed ruler into 2 independent rulers at a clicked point.
  *   2) Box/Range-Chop (Virtuoso-style): cuts out the dragged region from intersected rulers,
@@ -35,7 +36,7 @@ export interface RulerItem {
   /** When autoChop is true, hide macro/blockage interior spans so only open channels display */
   channelsOnly: boolean
   /** Optional origin kind (set when exploded or manually chopped) */
-  segmentKind?: 'channel' | 'macro' | 'blockage'
+  segmentKind?: 'channel' | 'macro' | 'blockage' | 'cell' | 'pin'
   /**
    * Optional L-shaped Manhattan measurement path:
    * - 'hv': horizontal leg (x1,y1)->(x2,y1), then vertical leg (x2,y1)->(x2,y2)
@@ -60,7 +61,7 @@ export interface ResolvedRulerEnd {
 }
 
 export interface RulerObstacle {
-  kind: 'macro' | 'blockage' | 'die' | 'halo'
+  kind: 'macro' | 'blockage' | 'die' | 'halo' | 'cell' | 'pin'
   name: string
   points: Pt[]
   bbox: [number, number, number, number]
@@ -80,7 +81,7 @@ export interface ChopSegment {
   x2: number
   y2: number
   lengthUm: number
-  kind: 'channel' | 'macro' | 'blockage'
+  kind: 'channel' | 'macro' | 'blockage' | 'cell' | 'pin'
   obstacleName?: string
   t0: number
   t1: number
@@ -548,6 +549,8 @@ export function computeChopSegments(ruler: RulerItem, obstacles: RulerObstacle[]
   const cutParams: number[] = [0, 1]
   const activeMacros: RulerObstacle[] = []
   const activeBlockages: RulerObstacle[] = []
+  const activeCells: RulerObstacle[] = []
+  const activePins: RulerObstacle[] = []
 
   for (const ob of obstacles) {
     if (ob.kind === 'halo') continue
@@ -555,6 +558,8 @@ export function computeChopSegments(ruler: RulerItem, obstacles: RulerObstacle[]
     if (bx1 < rMinX || bx0 > rMaxX || by1 < rMinY || by0 > rMaxY) continue
     if (ob.kind === 'macro') activeMacros.push(ob)
     else if (ob.kind === 'blockage') activeBlockages.push(ob)
+    else if (ob.kind === 'cell') activeCells.push(ob)
+    else if (ob.kind === 'pin') activePins.push(ob)
 
     const pts = ob.points
     const n = pts.length
@@ -590,21 +595,20 @@ export function computeChopSegments(ruler: RulerItem, obstacles: RulerObstacle[]
     let kind: ChopSegment['kind'] = 'channel'
     let obstacleName: string | undefined
 
-    for (const m of activeMacros) {
-      const [bx0, by0, bx1, by1] = m.bbox
-      if (mx >= bx0 && mx <= bx1 && my >= by0 && my <= by1 && pointInPolygon(mx, my, m.points, false)) {
-        kind = 'macro'
-        obstacleName = m.name
-        break
-      }
-    }
-    if (kind === 'channel') {
-      for (const b of activeBlockages) {
-        const [bx0, by0, bx1, by1] = b.bbox
-        if (mx >= bx0 && mx <= bx1 && my >= by0 && my <= by1 && pointInPolygon(mx, my, b.points, false)) {
-          kind = 'blockage'
-          obstacleName = b.name
-          break
+    // Most specific obstacle wins: pin ⊂ cell ⊂ macro ⊂ blockage.
+    const classOrder: ReadonlyArray<readonly [ChopSegment['kind'], RulerObstacle[]]> = [
+      ['pin', activePins],
+      ['cell', activeCells],
+      ['macro', activeMacros],
+      ['blockage', activeBlockages],
+    ]
+    classify: for (const [candKind, list] of classOrder) {
+      for (const ob of list) {
+        const [bx0, by0, bx1, by1] = ob.bbox
+        if (mx >= bx0 && mx <= bx1 && my >= by0 && my <= by1 && pointInPolygon(mx, my, ob.points, false)) {
+          kind = candKind
+          obstacleName = ob.name
+          break classify
         }
       }
     }

@@ -27,6 +27,8 @@ import {
 } from './helpers'
 import { PtTimingOverlay } from './PtTimingOverlay'
 import { RulerOverlay } from './RulerOverlay'
+import { CellPairDistanceOverlay } from './CellPairDistanceOverlay'
+import type { CellPairDistance } from './cellPairDistance'
 import { FloorplanScanOverlaySvg } from './FloorplanScanOverlaySvg'
 import type { OccClusterEntry, ScanElementEntry, ScanLongHopEntry, ScanPackStore, ScanViewState } from '../scanPack'
 import { type BlockageTransformDraft } from './BlockageAndHaloOverlay'
@@ -518,6 +520,8 @@ export interface FloorplanSvgWorldProps {
   computedRulers: { ruler: RulerItem; legs: { x1: number; y1: number; x2: number; y2: number; allSegs: ChopSegment[]; visibleSegs: ChopSegment[]; }[]; totalUm: number; }[]
   draftComputed: { legs: { x1: number; y1: number; x2: number; y2: number; allSegs: ChopSegment[]; visibleSegs: ChopSegment[]; }[]; totalUm: number; ruler: RulerItem; } | null
   rulerSnapPreview: RulerSnapResult | null
+  /** Shortest distance between exactly two selected cells (temporary overlay). */
+  cellPairDistance: CellPairDistance | null
   chopHover: { rulerId: string; x: number; y: number; t: number; } | null
   chopBox: { x1: number; y1: number; x2: number; y2: number; } | null
   commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
@@ -643,6 +647,7 @@ export function FloorplanSvgWorld({
   computedRulers,
   draftComputed,
   rulerSnapPreview,
+  cellPairDistance,
   chopHover,
   chopBox,
   commitRulers,
@@ -1762,6 +1767,9 @@ export function FloorplanSvgWorld({
             clipRect={svgClipRect}
             commitRulers={commitRulers}
           />
+          {cellPairDistance && (
+            <CellPairDistanceOverlay pair={cellPairDistance} px={px} screen={screen} />
+          )}
         </svg>
   )
 }

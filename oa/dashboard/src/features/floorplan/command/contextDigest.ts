@@ -268,6 +268,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       cell_kind_filter: focusedPane?.cellKindFilter ?? 'all',
       cell_select_mode: auxState?.cellSelectMode ?? false,
       selected_cells_count: auxState?.selectedCellsCount ?? 0,
+      selected_cells_pair_distance_um: auxState?.selectedCellsPairDistanceUm ?? null,
       painted_cells_count: auxState?.paintedCellsCount ?? 0,
       snap_enabled: auxState?.snapEnabled ?? true,
       snap_um: auxState?.snapUm ?? 5,

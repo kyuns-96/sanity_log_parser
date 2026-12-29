@@ -217,7 +217,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - 2026-12-07: `context_digest.subblocks[].kind`(`subblock`=BLK / `macro`=고정 Macro)를 노출한다. 엔진은 `macro`에 대한 `top.swap_real_db`·`top.switch_to_blackbox`를 사유와 함께 건너뛰며(크기 변경 계열은 기존과 같이 `subblock`만 허용), 캔버스는 고정 Macro를 실선·무해칭으로 그리고 inspector에서 Black-box/실제 DB 전환을 숨긴다.
 - 2026-12-07: TOP 계획 초기화(`buildTopPlanFromScene` · `buildBlankTopPlan`) 시 프로젝트 카탈로그에 실제 Floorplan DB(`fp_versions`)가 존재하는 `subblock`은 기본 `mode="real_db"`(최신 버전 자동 연결 및 번들 프리로드)로 우선 설정되며, 실제 DB가 없는 `subblock`만 `mode="blackbox"`로 시작한다. `top.swap_real_db`와 `top.switch_to_blackbox`는 `inst="*"` 일괄 전환도 지원한다.
 - 2026-12-07: TOP Planning 인터페이스를 Macro Place 규격과 통일(공통 `AiCommandBarShell`, `fp-canvas-toolbar` + 2단 `fp-sandbox` 배치 바 + `fp-statusbar`, 다중 선택·마퀴·정렬/배열·자석 스냅·자(Ruler)·인스펙터 리사이저·전체화면). 이에 맞춰 Tier 0 액션 `top.select_blocks`, `top.set_view`, `top.measure`와 `context_digest.ui` 확장 필드(`selected_insts`, `active_tool`, `layers`, `snap_enabled`, `snap_grid_um`, `ruler_count`, `is_fullscreen`)를 추가했다.
-
+- 2026-12-29: Floorplan 리뷰 **자(Ruler) 셀·물리 핀 Chop 및 2셀 최단 거리 임시 표시**(`rulerGeometry.ts`, `canvas/rulerCellObstacles.ts`, `canvas/cellPairDistance.ts`, `canvas/CellPairDistanceOverlay.tsx`, `canvas/useFloorplanPointerDrag.ts`, `FloorplanCanvas.tsx`): ① 자동 Chop(`ruler.set_options.autoChop`)이 Hard Macro·Blockage·Die에 더해 표준 셀 외곽(셀이 화면에서 구분되는 배율일 때만)과 물리 핀(**물리 핀 레이어가 켜져 있고 핀이 그려지는 배율일 때만**, 셀·Hard Macro 핀 모두)에서도 구간을 나눈다. 우선순위는 pin ⊂ cell ⊂ macro ⊂ blockage이며 `채널만 표시`는 빈 간격만 남긴다. 별도 토글·새 옵션은 없다. ② `Ctrl+클릭`으로 **정확히 2개** 셀만 선택하면 두 셀 외곽 사이 최단 거리·Δx·Δy를 점선 자로 임시 표시하고 선택이 바뀌면 사라진다. `context_digest.active_view.selected_cells_pair_distance_um`을 TS·Python에 반영했다. 2셀 거리는 기존 `cells.select`로 AI가 재현한다(새 액션 ID 없음).
 ---
 
 ## 5. 스키마 패리티 검증 체크포인트

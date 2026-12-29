@@ -143,16 +143,8 @@ export function RulerOverlay({
                               const sPx = slen / k
                               const midX = (seg.x1 + seg.x2) * 0.5
                               const midY = (seg.y1 + seg.y2) * 0.5
-                              const cls = seg.kind === 'macro'
-                                ? 'fp-ruler-line-macro'
-                                : seg.kind === 'blockage'
-                                  ? 'fp-ruler-line-blockage'
-                                  : 'fp-ruler-line-channel'
-                              const pillCls = seg.kind === 'macro'
-                                ? 'fp-ruler-pill is-macro'
-                                : seg.kind === 'blockage'
-                                  ? 'fp-ruler-pill is-blockage'
-                                  : 'fp-ruler-pill'
+                              const cls = `fp-ruler-line-${seg.kind}`
+                              const pillCls = seg.kind === 'channel' ? 'fp-ruler-pill' : `fp-ruler-pill is-${seg.kind}`
                               const showTicks = seg.kind === 'channel' && sPx >= 24
                               const tickCount = showTicks ? Math.min(50, Math.floor(slen / tickStep)) : 0
                               const labelText = !isManhattan && !legIsMulti && isDiagonal
