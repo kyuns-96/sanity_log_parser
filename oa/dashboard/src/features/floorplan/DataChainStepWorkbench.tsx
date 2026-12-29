@@ -12,7 +12,7 @@
  *    never bloats the panel.
  */
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -37,7 +37,7 @@ import { compileSearchPattern, scoreMatch } from './checklistReuse'
 import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
 import { MermaidDataPathPanel } from './MermaidDataPathPanel'
-import { buildDataFlowStepPlan, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from './mermaidDataPath'
+import { buildDataFlowStepPlan, parseMermaidDataPath, subgraphGroups, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from './mermaidDataPath'
 
 interface DataChainStepWorkbenchProps {
   scene: FloorplanScene | null
@@ -406,9 +406,9 @@ export function DataChainStepWorkbench({
     setDraftGroups(prev => prev.filter(d => d.id !== targetGroup.id))
   }
 
-  function recolorGroup(groupId: string, color: string) {
-    setDraftGroups(prev => prev.map(d => d.id === groupId ? { ...d, color } : d))
-    onModuleLayersChange(moduleLayers.map(l => l.groupId === groupId ? { ...l, color } : l))
+  function recolorGroups(groupIds: readonly string[], color: string) {
+    setDraftGroups(prev => prev.map(d => groupIds.includes(d.id) ? { ...d, color } : d))
+    onModuleLayersChange(moduleLayers.map(l => l.groupId && groupIds.includes(l.groupId) ? { ...l, color } : l))
     setColorPickerKey(null)
   }
 
@@ -532,6 +532,247 @@ export function DataChainStepWorkbench({
     if (!flowTopoOrder) return groups
     return [...groups].sort((a, b) => (flowTopoOrder.get(a.id) ?? 9999) - (flowTopoOrder.get(b.id) ?? 9999))
   }, [groups, flowTopoOrder])
+  // Blocks of one Mermaid subgraph are one row of the list, at the place of the first of them.
+  const subgraphs = useMemo(
+    () => (flowEdges.length && mermaidSource ? subgraphGroups(parseMermaidDataPath(mermaidSource)) : []),
+    [flowEdges.length, mermaidSource],
+  )
+  const listRows = useMemo(() => {
+    const rows: { key: string; title: string | null; items: DerivedGroup[] }[] = []
+    for (const g of displayGroups) {
+      const sg = subgraphs.find(s => s.groupIds.includes(g.id))
+      const key = sg ? `subgraph:${sg.index}` : g.id
+      const row = rows.find(r => r.key === key)
+      if (row) row.items.push(g)
+      else rows.push({ key, title: sg?.title ?? null, items: [g] })
+    }
+    return rows
+  }, [displayGroups, subgraphs])
+
+  const renderGroup = (grp: DerivedGroup, gIdx: number) => {
+    const isTarget = activeGroupId === grp.id
+    const isExpanded = expandedGroupIds.has(grp.id)
+    const focusKey = `grp:${grp.id}`
+    const isFocused = selectedModule === focusKey
+    const isEditing = editingGroup?.id === grp.id
+    const showPalette = colorPickerKey === focusKey
+    const orderNum = flowTopoOrder?.get(grp.id) ?? (gIdx + 1)
+    const canReorderManual = !flowTopoOrder && canWrite && groups.length >= 2
+    const canMoveUp = canReorderManual && gIdx > 0 && groups[gIdx - 1].isDraftOnly === grp.isDraftOnly
+    const canMoveDown = canReorderManual && gIdx < groups.length - 1 && groups[gIdx + 1].isDraftOnly === grp.isDraftOnly
+    return (
+      <div
+        key={grp.id}
+        className={`fp-dc-group-card${isTarget ? ' is-target' : ''}${isFocused ? ' is-focused' : ''}`}
+        style={{ borderLeftColor: grp.color }}
+      >
+        <div className="fp-dc-group-top">
+          <button
+            type="button"
+            className="fp-dc-swatch-btn"
+            style={{ background: grp.color }}
+            title="색상 변경"
+            aria-label={`${grp.name} 색상 변경`}
+            disabled={!canWrite}
+            onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
+          />
+          <span
+            className="fp-dc-order"
+            title={flowTopoOrder ? 'Mermaid Data-path 흐름 순서 번호' : 'Data Path 화살표 순서'}
+          >
+            {orderNum}
+          </span>
+          {canReorderManual && (
+            <span className="fp-dc-order-ctrl">
+              <button
+                type="button"
+                disabled={!canMoveUp}
+                title="순서 위로 (Data Path 앞 단계로)"
+                aria-label={`${grp.name} 순서 위로`}
+                onClick={() => moveGroupOrder(grp.id, -1)}
+              >
+                <ArrowUp size={9} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={!canMoveDown}
+                title="순서 아래로 (Data Path 다음 단계로)"
+                aria-label={`${grp.name} 순서 아래로`}
+                onClick={() => moveGroupOrder(grp.id, 1)}
+              >
+                <ArrowDown size={9} aria-hidden="true" />
+              </button>
+            </span>
+          )}
+          {isEditing ? (
+            <input
+              className="fp-dc-rename-input"
+              autoFocus
+              maxLength={40}
+              aria-label="그룹 이름 편집"
+              value={editingGroup.name}
+              onFocus={e => e.currentTarget.select()}
+              onChange={e => setEditingGroup({ id: grp.id, name: e.target.value })}
+              onBlur={commitGroupRename}
+              onKeyDown={e => {
+                if (e.key === 'Enter') commitGroupRename()
+                if (e.key === 'Escape') setEditingGroup(null)
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="fp-dc-name-btn"
+              disabled={!canWrite}
+              title="클릭하여 그룹 이름 변경"
+              onClick={() => setEditingGroup({ id: grp.id, name: grp.name })}
+            >
+              <strong>{grp.name}</strong>
+            </button>
+          )}
+
+          {grp.members.length > 0 && (
+            <button
+              type="button"
+              className={`fp-dc-expand-cnt${isExpanded ? ' is-open' : ''}`}
+              aria-expanded={isExpanded}
+              title={isExpanded ? '포함 목록 접기' : '포함된 항목 목록 보기'}
+              onClick={() => toggleGroupExpanded(grp.id)}
+            >
+              <span>{grp.members.length}</span>
+              {isExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+            </button>
+          )}
+
+          {canWrite && (
+            <button
+              type="button"
+              className={`fp-dc-brush-pill${isTarget ? ' is-active' : ''}`}
+              title={isTarget ? '담기 모드 종료' : '아래 검색/목록 클릭 시 이 그룹에 바로 추가'}
+              onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
+            >
+              <StableLabel reserve="담기 중">{isTarget ? '담기 중' : '담기'}</StableLabel>
+            </button>
+          )}
+
+          <div className="fp-dc-row-tools">
+            {canWrite && canvasSelectedMacros.length > 0 && (
+              <button
+                type="button"
+                className="fp-dc-mini-add"
+                title="도면에서 선택한 Memory/Macro를 이 그룹에 추가"
+                onClick={() => addCanvasSelectionToGroup(grp)}
+              >
+                +{canvasSelectedMacros.length}
+              </button>
+            )}
+            {grp.members.length > 0 && (
+              <button
+                type="button"
+                className={`fp-dc-icon${isFocused ? ' is-on' : ''}`}
+                title={isFocused ? '단독 강조 해제' : '이 그룹만 도면에서 강조'}
+                aria-label={`${grp.name} 도면 강조`}
+                onClick={() => onFocusModule(isFocused ? '' : focusKey)}
+              >
+                <Crosshair size={12} />
+              </button>
+            )}
+            {canWrite && grp.members.length > 1 && (
+              <button
+                type="button"
+                className="fp-dc-icon"
+                title="그룹 해제 (개별 색칠로 분리)"
+                aria-label={`${grp.name} 그룹 해제`}
+                onClick={() => ungroupMembers(grp.id)}
+              >
+                <Ungroup size={11} />
+              </button>
+            )}
+            {canWrite && (
+              <button
+                type="button"
+                className="fp-dc-icon is-danger"
+                title="그룹 삭제"
+                aria-label={`${grp.name} 삭제`}
+                onClick={() => deleteGroup(grp.id)}
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showPalette && canWrite && (
+          <div className="fp-dc-palette" role="group" aria-label="그룹 색상 선택">
+            {MODULE_PALETTE.map(c => (
+              <button
+                key={c}
+                type="button"
+                className={`fp-dc-pal-dot${c === grp.color ? ' is-active' : ''}`}
+                style={{ background: c }}
+                aria-label={`색상 ${c}`}
+                onClick={() => recolorGroups([grp.id], c)}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Bounded scrollable member list ONLY when user expands the count pill */}
+        {isExpanded && grp.members.length > 0 && (() => {
+          const savedPatterns = Array.from(new Set(grp.members.map(m => m.matchPattern).filter((p): p is string => Boolean(p))))
+          return (
+          <div className="fp-dc-member-drawer">
+            {savedPatterns.length > 0 && (
+              <div className="fp-dc-pattern-strip" title="다른 프로젝트 재활용 시 이 패턴으로 자동 매칭됩니다">
+                <span>재활용 패턴</span>
+                {savedPatterns.map(pat => <code key={pat}>{pat}</code>)}
+              </div>
+            )}
+            {grp.members.slice(0, drawerRowLimit).map(m => (
+              <div
+                key={m.path}
+                className="fp-dc-mdrawer-row"
+                title={`${m.path} — 우클릭: 경로·이름 복사`}
+                onContextMenu={e =>
+                  copyMenu.openMenu(e, {
+                    fullPath: m.path,
+                    separator: hierSep,
+                    badge: m.isMacro ? 'MACRO' : 'MOD',
+                  })
+                }
+              >
+                <span className="fp-dc-mdrawer-name">
+                  {m.isPin && <em className="fp-dc-mtag">P</em>}
+                  {m.isMacro && <em className="fp-dc-mtag">M</em>}
+                  <span>{m.path}</span>
+                </span>
+                {canWrite && (
+                  <button
+                    type="button"
+                    className="fp-dc-icon"
+                    aria-label={`${m.path} 제거`}
+                    onClick={() => removeMember(m.path)}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            ))}
+            {grp.members.length > drawerRowLimit && (
+              <button
+                type="button"
+                className="fp-link-btn fp-dc-more-btn"
+                onClick={() => setDrawerRowLimit(n => n + 100)}
+              >
+                + {Math.min(100, grp.members.length - drawerRowLimit)}개 더 보기 (총 {grp.members.length}개)
+              </button>
+            )}
+          </div>
+          )
+        })()}
+      </div>
+    )
+  }
 
   return (
     <div className="fp-dc-wb">
@@ -541,7 +782,7 @@ export function DataChainStepWorkbench({
           색칠 · 그룹
           {hasAnyColored && (
             <em className="fp-dc-badge">
-              {groups.length > 0 ? `그룹 ${groups.length}` : ''}
+              {groups.length > 0 ? `그룹 ${listRows.length}` : ''}
               {groups.length > 0 && ungrouped.length > 0 ? ' · ' : ''}
               {ungrouped.length > 0 ? `개별 ${ungrouped.length}` : ''}
             </em>
@@ -606,227 +847,45 @@ export function DataChainStepWorkbench({
       {/* Compact Scrollable Active Groups & Colored Items (never bloats even with 100+ members) */}
       {hasAnyColored && (
         <div className="fp-dc-active-list">
-          {displayGroups.map((grp, gIdx) => {
-            const isTarget = activeGroupId === grp.id
-            const isExpanded = expandedGroupIds.has(grp.id)
-            const focusKey = `grp:${grp.id}`
-            const isFocused = selectedModule === focusKey
-            const isEditing = editingGroup?.id === grp.id
-            const showPalette = colorPickerKey === focusKey
-            const orderNum = flowTopoOrder?.get(grp.id) ?? (gIdx + 1)
-            const canReorderManual = !flowTopoOrder && canWrite && groups.length >= 2
-            const canMoveUp = canReorderManual && gIdx > 0 && groups[gIdx - 1].isDraftOnly === grp.isDraftOnly
-            const canMoveDown = canReorderManual && gIdx < groups.length - 1 && groups[gIdx + 1].isDraftOnly === grp.isDraftOnly
+          {listRows.map(({ key, title, items }) => {
+            if (title === null) return <Fragment key={key}>{renderGroup(items[0], displayGroups.indexOf(items[0]))}</Fragment>
+            const color = items.every(g => g.color === items[0].color) ? items[0].color : null
+            const holdsCurrent = items.some(g => g.id === activeGroupId || selectedModule === `grp:${g.id}`)
+            const isOpen = holdsCurrent || expandedGroupIds.has(key)
+            const showPalette = colorPickerKey === key
             return (
-              <div
-                key={grp.id}
-                className={`fp-dc-group-card${isTarget ? ' is-target' : ''}${isFocused ? ' is-focused' : ''}`}
-                style={{ borderLeftColor: grp.color }}
-              >
+              <div key={key} className="fp-dc-subgraph" style={{ borderLeftColor: color ?? undefined }}>
                 <div className="fp-dc-group-top">
                   <button
                     type="button"
                     className="fp-dc-swatch-btn"
-                    style={{ background: grp.color }}
-                    title="색상 변경"
-                    aria-label={`${grp.name} 색상 변경`}
+                    style={{ background: color ?? `conic-gradient(${items.map(g => g.color).join(', ')})` }}
+                    title="subgraph 색상 변경"
+                    aria-label={`${title} subgraph 색상 변경`}
                     disabled={!canWrite}
-                    onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
+                    onClick={() => setColorPickerKey(showPalette ? null : key)}
                   />
-                  <span
-                    className="fp-dc-order"
-                    title={flowTopoOrder ? 'Mermaid Data-path 흐름 순서 번호' : 'Data Path 화살표 순서'}
-                  >
-                    {orderNum}
-                  </span>
-                  {canReorderManual && (
-                    <span className="fp-dc-order-ctrl">
-                      <button
-                        type="button"
-                        disabled={!canMoveUp}
-                        title="순서 위로 (Data Path 앞 단계로)"
-                        aria-label={`${grp.name} 순서 위로`}
-                        onClick={() => moveGroupOrder(grp.id, -1)}
-                      >
-                        <ArrowUp size={9} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canMoveDown}
-                        title="순서 아래로 (Data Path 다음 단계로)"
-                        aria-label={`${grp.name} 순서 아래로`}
-                        onClick={() => moveGroupOrder(grp.id, 1)}
-                      >
-                        <ArrowDown size={9} aria-hidden="true" />
-                      </button>
-                    </span>
-                  )}
-                  {isEditing ? (
-                    <input
-                      className="fp-dc-rename-input"
-                      autoFocus
-                      maxLength={40}
-                      aria-label="그룹 이름 편집"
-                      value={editingGroup.name}
-                      onFocus={e => e.currentTarget.select()}
-                      onChange={e => setEditingGroup({ id: grp.id, name: e.target.value })}
-                      onBlur={commitGroupRename}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') commitGroupRename()
-                        if (e.key === 'Escape') setEditingGroup(null)
-                      }}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      className="fp-dc-name-btn"
-                      disabled={!canWrite}
-                      title="클릭하여 그룹 이름 변경"
-                      onClick={() => setEditingGroup({ id: grp.id, name: grp.name })}
-                    >
-                      <strong>{grp.name}</strong>
-                    </button>
-                  )}
-
-                  {grp.members.length > 0 && (
-                    <button
-                      type="button"
-                      className={`fp-dc-expand-cnt${isExpanded ? ' is-open' : ''}`}
-                      aria-expanded={isExpanded}
-                      title={isExpanded ? '포함 목록 접기' : '포함된 항목 목록 보기'}
-                      onClick={() => toggleGroupExpanded(grp.id)}
-                    >
-                      <span>{grp.members.length}</span>
-                      {isExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
-                    </button>
-                  )}
-
-                  {canWrite && (
-                    <button
-                      type="button"
-                      className={`fp-dc-brush-pill${isTarget ? ' is-active' : ''}`}
-                      title={isTarget ? '담기 모드 종료' : '아래 검색/목록 클릭 시 이 그룹에 바로 추가'}
-                      onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
-                    >
-                      <StableLabel reserve="담기 중">{isTarget ? '담기 중' : '담기'}</StableLabel>
-                    </button>
-                  )}
-
-                  <div className="fp-dc-row-tools">
-                    {canWrite && canvasSelectedMacros.length > 0 && (
-                      <button
-                        type="button"
-                        className="fp-dc-mini-add"
-                        title="도면에서 선택한 Memory/Macro를 이 그룹에 추가"
-                        onClick={() => addCanvasSelectionToGroup(grp)}
-                      >
-                        +{canvasSelectedMacros.length}
-                      </button>
-                    )}
-                    {grp.members.length > 0 && (
-                      <button
-                        type="button"
-                        className={`fp-dc-icon${isFocused ? ' is-on' : ''}`}
-                        title={isFocused ? '단독 강조 해제' : '이 그룹만 도면에서 강조'}
-                        aria-label={`${grp.name} 도면 강조`}
-                        onClick={() => onFocusModule(isFocused ? '' : focusKey)}
-                      >
-                        <Crosshair size={12} />
-                      </button>
-                    )}
-                    {canWrite && grp.members.length > 1 && (
-                      <button
-                        type="button"
-                        className="fp-dc-icon"
-                        title="그룹 해제 (개별 색칠로 분리)"
-                        aria-label={`${grp.name} 그룹 해제`}
-                        onClick={() => ungroupMembers(grp.id)}
-                      >
-                        <Ungroup size={11} />
-                      </button>
-                    )}
-                    {canWrite && (
-                      <button
-                        type="button"
-                        className="fp-dc-icon is-danger"
-                        title="그룹 삭제"
-                        aria-label={`${grp.name} 삭제`}
-                        onClick={() => deleteGroup(grp.id)}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    )}
-                  </div>
+                  <button type="button" className="fp-dc-subgraph-name" aria-expanded={isOpen} onClick={() => toggleGroupExpanded(key)}>
+                    <strong>{title}</strong>
+                    <span>블록 {items.length}</span>
+                    {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  </button>
                 </div>
-
                 {showPalette && canWrite && (
-                  <div className="fp-dc-palette" role="group" aria-label="그룹 색상 선택">
+                  <div className="fp-dc-palette" role="group" aria-label="subgraph 색상 선택">
                     {MODULE_PALETTE.map(c => (
                       <button
                         key={c}
                         type="button"
-                        className={`fp-dc-pal-dot${c === grp.color ? ' is-active' : ''}`}
+                        className={`fp-dc-pal-dot${c === color ? ' is-active' : ''}`}
                         style={{ background: c }}
                         aria-label={`색상 ${c}`}
-                        onClick={() => recolorGroup(grp.id, c)}
+                        onClick={() => recolorGroups(items.map(g => g.id), c)}
                       />
                     ))}
                   </div>
                 )}
-
-                {/* Bounded scrollable member list ONLY when user expands the count pill */}
-                {isExpanded && grp.members.length > 0 && (() => {
-                  const savedPatterns = Array.from(new Set(grp.members.map(m => m.matchPattern).filter((p): p is string => Boolean(p))))
-                  return (
-                  <div className="fp-dc-member-drawer">
-                    {savedPatterns.length > 0 && (
-                      <div className="fp-dc-pattern-strip" title="다른 프로젝트 재활용 시 이 패턴으로 자동 매칭됩니다">
-                        <span>재활용 패턴</span>
-                        {savedPatterns.map(pat => <code key={pat}>{pat}</code>)}
-                      </div>
-                    )}
-                    {grp.members.slice(0, drawerRowLimit).map(m => (
-                      <div
-                        key={m.path}
-                        className="fp-dc-mdrawer-row"
-                        title={`${m.path} — 우클릭: 경로·이름 복사`}
-                        onContextMenu={e =>
-                          copyMenu.openMenu(e, {
-                            fullPath: m.path,
-                            separator: hierSep,
-                            badge: m.isMacro ? 'MACRO' : 'MOD',
-                          })
-                        }
-                      >
-                        <span className="fp-dc-mdrawer-name">
-                          {m.isPin && <em className="fp-dc-mtag">P</em>}
-                          {m.isMacro && <em className="fp-dc-mtag">M</em>}
-                          <span>{m.path}</span>
-                        </span>
-                        {canWrite && (
-                          <button
-                            type="button"
-                            className="fp-dc-icon"
-                            aria-label={`${m.path} 제거`}
-                            onClick={() => removeMember(m.path)}
-                          >
-                            <X size={10} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                    {grp.members.length > drawerRowLimit && (
-                      <button
-                        type="button"
-                        className="fp-link-btn fp-dc-more-btn"
-                        onClick={() => setDrawerRowLimit(n => n + 100)}
-                      >
-                        + {Math.min(100, grp.members.length - drawerRowLimit)}개 더 보기 (총 {grp.members.length}개)
-                      </button>
-                    )}
-                  </div>
-                  )
-                })()}
+                {isOpen && items.map(g => renderGroup(g, displayGroups.indexOf(g)))}
               </div>
             )
           })}

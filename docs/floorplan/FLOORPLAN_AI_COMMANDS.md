@@ -149,6 +149,13 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-29: **Mermaid 흐름도의 스타일·subgraph 색·중첩 상자·미선언 노드**(`mermaidStyle.ts`, `mermaidDataPath.ts`, `flowchartLayout.ts`, `canvas/FlowchartDock.tsx`, `canvas/flowchartDrawing.ts`, `DataChainStepWorkbench.tsx`, `MermaidDataPathPanel.tsx`):
+  - **스타일:** `classDef`(`default` 포함)·`class`·`:::name`·`style`의 `fill`·`stroke`·`stroke-width`·`stroke-dasharray`·`color`를 흐름도와 캡처에 그린다. 색은 hex·rgb·hsl·이름만 받는다. 순번 원은 도면 색을 유지한다.
+  - **매핑 실패와 그림 전용 구분:** 도면에서 찾지 못한 노드는 점선 대신 `?`로 표시한다. class 이름이 `ghost`·`virtual`·`dummy`·`phantom`·`external` 계열이거나, 점선 스타일이면서 블록 이름을 적지 않은 노드는 매핑되지 않아도 "그림 전용"으로 보고 확인할 노드에서 뺀다.
+  - **subgraph = 색 하나:** 노드는 자신을 바로 감싼 subgraph의 색으로 칠하고, 우측 목록은 subgraph 한 줄로 묶어 색을 한 번에 바꾼다. 화살표·순번·거리 분석에 쓰는 노드별 `groupId`는 그대로다. 이미 저장된 뷰는 저장된 색을 쓰며 `도면에 적용`을 다시 누르면 바뀐다.
+  - **중첩 subgraph:** 원문의 포함 관계대로 상자를 모두 그린다.
+  - **경고:** 다른 노드는 선언돼 있는데 화살표에만 나온 노드, `class`·`style`에만 나온 이름을 편집기와 적용 후 패널에 표시한다.
+  - **AI 동기화:** `color.manage`의 `target`에 subgraph 제목을 쓸 수 있다(`rename` 제외). `context_digest.active_view.mermaid_datapath`에 `subgraphs`·`virtual_nodes`·`undeclared_nodes`, `query.datapath_flow`에 `virtual_nodes`·`undeclared_nodes`를 추가했다. 액션 ID·JSON 카탈로그 변경은 없다.
 - 2026-12-29: **Mermaid Data-path를 도면 아래 흐름도로 표시**(`flowchartLayout.ts`, `canvas/FlowchartDock.tsx`, `canvas/flowchartDrawing.ts`, `canvas/flowLabelLayout.ts`, `canvas/canvasCapture.ts`, `MermaidDataPathPanel.tsx`): 물리 위치 위에 화살표를 모두 겹쳐 그리지 않고, 붙여 넣은 Mermaid를 도면 아래에 흐름도로 그린다. 아래 "순번·단계별 순차 보기" 항목의 화면 구성(기본 모드·하단 스텝 바·우측 단계 목록)을 대신한다.
   - **흐름도:** 원문의 방향 지정과 관계없이 왼쪽→오른쪽으로 놓는다. subgraph는 서로 겹치지 않는 상자, 노드 모양(포트·SRAM·분기)과 `==>` 굵기는 원문을 따르며, 되돌아가는 연결은 바깥으로 돌린다. 도면에서 찾지 못한 노드는 점선이다. 제어(`-.->`) 화살표는 `제어 신호`를 켤 때만 모두 보인다.
   - **도면:** 색칠과 순번만 남는다. 흐름도나 도면에서 블록·화살표를 가리키거나 누르면 해당 화살표만 도면에 그리고 양쪽을 함께 강조한다.

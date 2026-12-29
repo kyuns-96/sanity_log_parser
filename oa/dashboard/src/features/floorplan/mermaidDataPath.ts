@@ -10,10 +10,12 @@
  *    two (0 removes them). `%%` and `//` start a comment.
  *  - Edge styles: `==>` (thick/critical), `-->` (normal), `-.->` (dashed/control), bidirectional `<-->`,
  *    labels (`-->|128b|`, `-- 128b -->`), chains (`A --> B ==> C`), `&` groups, and arrows to a whole `subgraph`.
+ *  - Nested subgraphs, each one colour on the drawing, and `classDef` / `class` / `:::name` / `style` for the chart.
  */
 
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { matchDiagramNodes, splitHierPath, type ResolveMermaidContext } from './mermaidNodeMatcher'
+import { MermaidStyles, type MermaidStyle } from './mermaidStyle'
 
 export { resolvePinPattern, type ResolveMermaidContext } from './mermaidNodeMatcher'
 
@@ -56,7 +58,13 @@ export interface MermaidParsedNode {
   patterns: string[]
   /** The names come from `%% @map`, so the label no longer matters. */
   mapped?: boolean
-  subgraph: string | null
+  /** Index of the innermost subgraph around it. */
+  subgraph: number | null
+  style?: MermaidStyle
+  /** Drawn for context only (`class E1 ghost`), so having no block in the floorplan is not a mistake. */
+  virtual?: boolean
+  /** Only arrows mention it, while other nodes are declared: possibly a misspelt id. */
+  undeclared?: boolean
 }
 
 export interface MermaidParsedEdge {
@@ -72,6 +80,9 @@ export interface MermaidSubgraphInfo {
   id: string
   title: string
   nodeIds: string[]
+  /** Index of the subgraph around it. */
+  parent: number | null
+  style?: MermaidStyle
 }
 
 export interface MermaidParseResult {
@@ -99,6 +110,8 @@ export interface MermaidResolveResult {
   mappedCount: number
   guessedNodes: ResolvedMermaidNode[]
   unmappedNodes: ResolvedMermaidNode[]
+  /** Nodes without a block that the diagram itself marks as not being in the design. */
+  virtualNodes: ResolvedMermaidNode[]
 }
 
 export interface DataFlowEdgeAnalysis {
@@ -322,6 +335,8 @@ interface ParsedNodeToken {
   label: string
   patterns: string[]
   levels: string[]
+  /** Class names after `:::`. */
+  classes: string[]
 }
 
 const NODE_SHAPES: ReadonlyArray<{ open: string; close: string; kind: MermaidNodeKind }> = [
@@ -347,24 +362,25 @@ function kindOf(patterns: readonly string[], shape: MermaidNodeKind): MermaidNod
 }
 
 function parseNodeToken(rawToken: string): ParsedNodeToken | null {
-  // Strip trailing Mermaid class shorthand (`:::myClass`)
-  const cleaned = rawToken.trim().replace(/:::[A-Za-z0-9_-]+$/g, '').trim()
+  const suffix = /(?::::[\w-]+)+$/.exec(rawToken.trim())?.[0] ?? ''
+  const classes = suffix.split(':::').filter(Boolean)
+  const cleaned = rawToken.trim().slice(0, rawToken.trim().length - suffix.length).trim()
   if (!cleaned) return null
   const idMatch = /^([A-Za-z0-9_.-]+)(.*)$/s.exec(cleaned)
   if (!idMatch) return null
   const id = idMatch[1]
   const rest = idMatch[2].trim()
   if (!rest) {
-    return { id, hasDecl: false, kind: 'module', ...splitLabelAndPatterns(id, id) }
+    return { id, hasDecl: false, kind: 'module', classes, ...splitLabelAndPatterns(id, id) }
   }
   for (const sh of NODE_SHAPES) {
     if (rest.startsWith(sh.open) && rest.endsWith(sh.close) && rest.length >= sh.open.length + sh.close.length) {
       const inner = rest.slice(sh.open.length, rest.length - sh.close.length).trim()
       const parsed = splitLabelAndPatterns(inner, id)
-      return { id, hasDecl: true, kind: kindOf(parsed.patterns, sh.kind), ...parsed }
+      return { id, hasDecl: true, kind: kindOf(parsed.patterns, sh.kind), classes, ...parsed }
     }
   }
-  return { id, hasDecl: false, kind: 'module', ...splitLabelAndPatterns(id, id) }
+  return { id, hasDecl: false, kind: 'module', classes, ...splitLabelAndPatterns(id, id) }
 }
 
 interface ScannedArrow {
@@ -541,6 +557,7 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   const edges: MermaidParsedEdge[] = []
   const subgraphs: MermaidSubgraphInfo[] = []
   const subgraphStack: MermaidSubgraphInfo[] = []
+  const styles = new MermaidStyles()
   const commentMaps = new Map<string, string[]>()
   const commentLinks: { a: string; b: string; bits: number }[] = []
   const declared = new Set<string>()
@@ -576,7 +593,8 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
       levelsOf.set(tok.id, tok.levels)
     }
     if (tok.hasDecl) declared.add(tok.id)
-    node.subgraph ??= subgraphStack.at(-1)?.title ?? null
+    for (const name of tok.classes) styles.addClass(tok.id, name)
+    if (subgraphStack.length) node.subgraph ??= subgraphs.indexOf(subgraphStack.at(-1)!)
     for (const sg of subgraphStack) if (!sg.nodeIds.includes(tok.id)) sg.nodeIds.push(tok.id)
     return node
   }
@@ -617,15 +635,16 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
       continue
     }
 
-    // Ignore styling / layout / directive statements
+    if (styles.read(line)) continue
+    // Ignore layout / directive statements
     if (/^(?:direction|classDef|class|style|linkStyle|click|accTitle|accDescr)\b/i.test(line)) {
       continue
     }
 
     // Subgraph open/close
-    const sgMatch = /^subgraph\s+(.+)$/i.exec(line)
+    const sgMatch = /^subgraph(?:\s+(.+))?$/i.exec(line)
     if (sgMatch) {
-      const body = sgMatch[1].trim()
+      const body = (sgMatch[1] || '').trim()
       let sgId = body
       let sgTitle = body
       const bracketTitle = /^([A-Za-z0-9_.-]+)\s*\[(.+)\]$/.exec(body)
@@ -636,7 +655,8 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
         sgTitle = stripOuterQuotes(body)
         sgId = sgTitle.replace(/[^A-Za-z0-9_-]/g, '_') || `sg_${subgraphs.length + 1}`
       }
-      const sg: MermaidSubgraphInfo = { id: sgId, title: sgTitle, nodeIds: [] }
+      const outer = subgraphStack.at(-1)
+      const sg: MermaidSubgraphInfo = { id: sgId, title: sgTitle, nodeIds: [], parent: outer ? subgraphs.indexOf(outer) : null }
       subgraphs.push(sg)
       subgraphStack.push(sg)
       continue
@@ -708,9 +728,16 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
     for (const sg of subgraphs) sg.nodeIds = sg.nodeIds.filter(n => n !== id)
   }
 
+  for (const sg of subgraphs) sg.style = styles.of(sg.id, false)
+  const undeclared = declared.size ? nodeOrder.filter(id => !declared.has(id)) : []
+  const styledOnly = styles.targets().filter(id => !nodeMap.has(id) && !overflowNodes.has(id) && !subgraphs.some(sg => sg.id === id))
+
   const sameLabel = new Map<string, MermaidParsedNode[]>()
   for (const [id, node] of nodeMap) {
     const mapped = commentMaps.get(id)
+    node.style = styles.of(id, true)
+    if (styles.isVirtual(id, Boolean(mapped || node.patterns.length))) node.virtual = true
+    if (undeclared.includes(id)) node.undeclared = true
     if (mapped) {
       node.patterns = mapped
       node.mapped = true
@@ -749,6 +776,13 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   if (overflowNodes.size || overflowEdges) {
     warnings.push(`한도(노드 ${MERMAID_MAX_NODES} · 연결 ${MERMAID_MAX_EDGES})를 넘어 노드 ${overflowNodes.size}개 · 연결 ${overflowEdges}개를 뺐습니다.`)
   }
+  const listed = (ids: readonly string[]) => `${ids.slice(0, 6).join(', ')}${ids.length > 6 ? ` 외 ${ids.length - 6}개` : ''}`
+  if (undeclared.length) {
+    warnings.push(`선언 없이 화살표에만 나온 노드 ${undeclared.length}개: ${listed(undeclared)}. 오타가 아닌지 확인하세요.`)
+  }
+  if (styledOnly.length) {
+    warnings.push(`class·style에만 나오고 그림에 없는 이름 ${styledOnly.length}개: ${listed(styledOnly)}`)
+  }
   if (unclearLinks) {
     warnings.push(`subgraph끼리 이은 화살표 ${unclearLinks}개는 시작·끝 노드가 많아 뺐습니다. 노드끼리 이어 주세요.`)
   }
@@ -775,9 +809,13 @@ export function resolveMermaidToFloorplan(
     : rawSourceOrParsed
 
   const matches = matchDiagramNodes(parsed.nodes, ctx)
+  // A subgraph is one colour on the drawing; a node outside of them has its own.
+  const colorOf = new Map<string, string>()
   const nodes = parsed.nodes.map((node, i): ResolvedMermaidNode => {
     const { blocks, sure, takenBy } = matches[i]
-    const color = MODULE_PALETTE[i % MODULE_PALETTE.length]
+    const colorKey = node.subgraph === null ? node.groupId : `subgraph:${node.subgraph}`
+    const color = colorOf.get(colorKey) ?? MODULE_PALETTE[colorOf.size % MODULE_PALETTE.length]
+    colorOf.set(colorKey, color)
     const group = { color, groupId: node.groupId, groupName: node.label }
     const layers: ModuleLayer[] = blocks.filter(b => b.kind !== 'pin').map(b => ({
       path: b.path,
@@ -822,15 +860,16 @@ export function resolveMermaidToFloorplan(
     })
   }
 
-  const unmappedNodes = nodes.filter(n => n.confidence === 'unmapped')
+  const without = nodes.filter(n => n.confidence === 'unmapped')
   return {
     parsed,
     nodes,
     moduleLayers: nodes.flatMap(n => n.layers),
     flowEdges,
-    mappedCount: nodes.length - unmappedNodes.length,
+    mappedCount: nodes.length - without.length,
     guessedNodes: nodes.filter(n => n.confidence === 'guess'),
-    unmappedNodes,
+    unmappedNodes: without.filter(n => !n.node.virtual),
+    virtualNodes: without.filter(n => n.node.virtual),
   }
 }
 
@@ -848,12 +887,25 @@ export function confirmGuesses(source: string, guesses: readonly ResolvedMermaid
     g.layers.map(l => (l.isPin ? l.path : `${l.isMacro ? 'macro' : 'mod'}:${l.path}`)).join(', ')), source)
 }
 
+/** Subgraphs that hold nodes of their own, with the group ids of those nodes. */
+export function subgraphGroups(parsed: Pick<MermaidParseResult, 'nodes' | 'subgraphs'>): { index: number; title: string; groupIds: string[] }[] {
+  return parsed.subgraphs
+    .map(({ title }, index) => ({ index, title, groupIds: parsed.nodes.filter(n => n.subgraph === index).map(n => n.groupId) }))
+    .filter(sg => sg.groupIds.length)
+}
+
 /** Swaps in the layers of these nodes, keeping the user's colours, order and other layers. */
-export function replaceNodeLayers(layers: readonly ModuleLayer[], nodes: readonly ResolvedMermaidNode[]): ModuleLayer[] {
+export function replaceNodeLayers(
+  layers: readonly ModuleLayer[],
+  nodes: readonly ResolvedMermaidNode[],
+  parsed: Pick<MermaidParseResult, 'nodes' | 'subgraphs'>,
+): ModuleLayer[] {
+  const families = subgraphGroups(parsed)
   let out = [...layers]
   for (const { node, layers: next } of nodes) {
     const at = out.findIndex(l => l.groupId === node.groupId)
-    const color = at < 0 ? undefined : out[at].color
+    const family = families.find(f => f.index === node.subgraph)?.groupIds
+    const color = (at < 0 ? out.find(l => l.groupId && family?.includes(l.groupId)) : out[at])?.color
     out = out.filter(l => l.groupId !== node.groupId)
     out.splice(at < 0 ? out.length : at, 0, ...next.map(l => (color ? { ...l, color } : l)))
   }

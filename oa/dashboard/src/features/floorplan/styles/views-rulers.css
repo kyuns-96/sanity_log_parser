@@ -332,7 +332,7 @@
 }
 .fp-dc-mmd-stat .is-ok { color: var(--success, #16a34a); }
 .fp-dc-mmd-stat .is-warn { color: #d97706; }
-.fp-dc-mmd-warn-line { font-size: 10px; color: #b45309; }
+.fp-dc-mmd-warn-line { font-size: 10px; color: var(--warning); }
 .fp-dc-mmd-chk {
   display: inline-flex;
   align-items: center;
@@ -500,6 +500,20 @@
   overflow-y: auto;
   padding-right: 1px;
 }
+.fp-dc-subgraph {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-left: 3.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+.fp-dc-subgraph-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 1px 4px; border: 0; background: transparent; color: var(--ink); font-size: var(--text-caption); text-align: left; cursor: pointer; }
+.fp-dc-subgraph-name strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-dc-subgraph-name span { color: var(--text-muted); font-size: var(--text-micro); }
 .fp-dc-group-card {
   display: flex;
   flex-direction: column;

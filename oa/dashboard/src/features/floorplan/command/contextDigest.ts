@@ -13,6 +13,7 @@ import {
   currentFlowView,
   flowViewsOf,
   resolveMermaidToFloorplan,
+  subgraphGroups,
 } from '../mermaidDataPath'
 
 /* -------------------------------------------------------------------------- */
@@ -308,7 +309,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           : null
         const parsed = resolved?.parsed
         const placedGids = new Set((primaryPane?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
-        const unmappedIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId)).map(n => n.id) : []
+        const unmappedIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId) && !n.virtual).map(n => n.id) : []
+        const virtualIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId) && n.virtual).map(n => n.id) : []
         const stepMode = host.flowStepMode ?? DEFAULT_FLOW_STEP_MODE
         const stepUnit = host.flowStepUnit ?? 'stage'
         const curVw = currentFlowView(edges, host.flowView)
@@ -330,9 +332,12 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         return {
           active: true,
           node_count: parsed ? parsed.nodes.length : placedGids.size,
-          mapped_count: parsed ? parsed.nodes.length - unmappedIds.length : placedGids.size,
+          mapped_count: parsed ? parsed.nodes.length - unmappedIds.length - virtualIds.length : placedGids.size,
           guessed_nodes: (resolved?.guessedNodes || []).slice(0, 12).map(g => `${g.node.id}=${g.layers[0].path}`),
           unmapped_nodes: unmappedIds.slice(0, 12),
+          virtual_nodes: virtualIds.slice(0, 12),
+          undeclared_nodes: parsed ? parsed.nodes.filter(n => n.undeclared).slice(0, 12).map(n => n.id) : [],
+          subgraphs: parsed ? subgraphGroups(parsed).slice(0, 16).map(sg => `${sg.title} (${sg.groupIds.length})`) : [],
           nodes: parsed ? parsed.nodes.slice(0, 48).map(n => `${n.id}=${n.label}`) : [],
           edge_count: edges.length,
           flow_view: curVw?.view ?? null,

@@ -657,7 +657,7 @@ export async function executeEditChecklistReviewAndDatapathAction(
           const confirmed = resolveMermaidToFloorplan(state.workingMermaidSource, resolveCtx)
           host.applyMermaidDataPath?.({
             mermaidSource: state.workingMermaidSource,
-            moduleLayers: replaceNodeLayers(baseLayers, confirmed.nodes.filter(n => guesses.some(g => g.node.id === n.node.id))),
+            moduleLayers: replaceNodeLayers(baseLayers, confirmed.nodes.filter(n => guesses.some(g => g.node.id === n.node.id)), confirmed.parsed),
             flowEdges: confirmed.flowEdges,
             enableDatapathsLayer: true,
           })
@@ -698,7 +698,7 @@ export async function executeEditChecklistReviewAndDatapathAction(
           record(false, remapped?.takenBy ? `'${pat}' 블록은 이미 노드 '${remapped.takenBy}'에 연결돼 있습니다.` : `패턴 '${pat}'에 일치하는 인스턴스/SRAM/핀이 없습니다.`)
           break
         }
-        const nextLayers = replaceNodeLayers(baseLayers, [remapped])
+        const nextLayers = replaceNodeLayers(baseLayers, [remapped], nextRes.parsed)
         state.workingMermaidSource = updatedSrc
         host.applyMermaidDataPath?.({
           mermaidSource: updatedSrc,
@@ -758,6 +758,7 @@ export async function executeEditChecklistReviewAndDatapathAction(
         `노드 ${res.mappedCount}/${res.parsed.nodes.length} 매핑`,
         ...(res.guessedNodes.length ? [`확인할 추정 ${list(res.guessedNodes)}`] : []),
         ...(res.unmappedNodes.length ? [`미매핑 ${list(res.unmappedNodes)}`] : []),
+        ...(res.virtualNodes.length ? [`그림 전용 ${list(res.virtualNodes)}`] : []),
         `연결 ${res.flowEdges.length}개`,
         ...res.parsed.warnings,
       ]

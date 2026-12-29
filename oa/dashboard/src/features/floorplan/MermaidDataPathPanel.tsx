@@ -171,7 +171,7 @@ export function MermaidDataPathPanel({
     const placed = new Set(moduleLayers.map(l => l.groupId))
     const guesses = active?.guessedNodes.filter(n => placed.has(n.node.groupId)) || []
     // A block the user removed from the view, or never had, is offered again.
-    const missing = active?.nodes.filter(n => !placed.has(n.node.groupId)).map(n => ({ ...n, layers: [] })) || []
+    const missing = active?.nodes.filter(n => !placed.has(n.node.groupId) && !n.node.virtual).map(n => ({ ...n, layers: [] })) || []
     return { guesses, toReview: [...guesses, ...missing] }
   }, [active, moduleLayers])
 
@@ -201,7 +201,7 @@ export function MermaidDataPathPanel({
     if (failed) return failed.takenBy ? `블록이 이미 '${failed.takenBy}'에 연결됨` : '도면에 이 이름의 블록이 없음'
     onApplyMermaidDataPath({
       mermaidSource: source,
-      moduleLayers: replaceNodeLayers(moduleLayers, chosen),
+      moduleLayers: replaceNodeLayers(moduleLayers, chosen, res.parsed),
       flowEdges: res.flowEdges,
       enableDatapathsLayer: true,
     })
@@ -267,6 +267,7 @@ export function MermaidDataPathPanel({
                 {' · '}확정 <b className="is-ok">{preview.mappedCount - preview.guessedNodes.length}</b>
                 {preview.guessedNodes.length > 0 && <> · 추정 <b className="is-warn">{preview.guessedNodes.length}</b></>}
                 {preview.unmappedNodes.length > 0 && <> · 미매핑 <b className="is-warn">{preview.unmappedNodes.length}</b></>}
+                {preview.virtualNodes.length > 0 && <> · 그림 전용 <b title="class·점선으로 표시한, 도면에 없는 블록입니다.">{preview.virtualNodes.length}</b></>}
               </span>
               {preview.parsed.warnings.map(w => <div key={w} className="fp-dc-mmd-warn-line">{w}</div>)}
             </div>
@@ -307,6 +308,8 @@ export function MermaidDataPathPanel({
           </div>
         </div>
       )}
+
+      {hasActiveDag && !editorOpen && active?.parsed.warnings.map(w => <div key={w} className="fp-dc-mmd-warn-line">{w}</div>)}
 
       {hasActiveDag && !editorOpen && toReview.length > 0 && (
         <div className="fp-dc-mmd-review">

@@ -6,8 +6,9 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GitFork, ListOrdered } from 'lucide-react'
 import type { CellLegendItem } from './types'
-import { flowchartHighlight, nodeShapePath, type FlowchartHighlight } from './flowchartDrawing'
+import { flowchartHighlight, groupColor, isLost, nodeInk, nodeShapePath, type FlowchartHighlight } from './flowchartDrawing'
 import type { FlowchartEdgePath, FlowchartLayout } from '../flowchartLayout'
+import { inkOn } from '../mermaidStyle'
 import { flowViewsOf, type DataFlowEdge, type DataFlowStepPlan, type FlowStepMode, type FlowView } from '../mermaidDataPath'
 
 const HEAD_H = 34
@@ -169,24 +170,29 @@ export function FlowchartDock({
                 </marker>
               ))}
             </defs>
-            {layout.groups.map(g => (
-              <g key={`${g.title}:${g.x}:${g.y}`} className="fp-fc-group">
-                <rect x={g.x} y={g.y} width={g.w} height={g.h} rx={8} />
-                <text x={g.x + 11} y={g.y + 16}>{g.title}</text>
-              </g>
-            ))}
+            {layout.groups.map(g => {
+              const { fill, stroke, color, strokeWidth, dash } = g.style || {}
+              return (
+                <g key={g.id} className="fp-fc-group" style={{ color: groupColor(g, colorByKey) }}>
+                  <rect x={g.x} y={g.y} width={g.w} height={g.h} rx={8} style={{ fill, stroke, strokeWidth, strokeDasharray: dash }} />
+                  <text x={g.x + 11} y={g.y + 16} style={{ fill: color ?? (fill && inkOn(fill)) }}>{g.title}</text>
+                </g>
+              )
+            })}
             {data.map(drawEdge)}
             {layout.nodes.map(n => {
               const key = `grp:${n.groupId}`
               const color = colorByKey.get(key)
               const faint = lit ? !lit.keys.has(key) : false
+              const lost = isLost(n, color)
+              const { fill, stroke, strokeWidth, dash } = n.style || {}
               return (
                 <g
                   key={n.groupId}
                   role="button"
                   tabIndex={color ? 0 : undefined}
                   aria-pressed={key === selectedKey}
-                  className={`fp-fc-node${color ? '' : ' is-missing'}${faint ? ' is-faint' : ''}${key === selectedKey || key === focusKey ? ' is-on' : ''}`}
+                  className={`fp-fc-node${color ? '' : lost ? ' is-absent is-lost' : ' is-absent'}${faint ? ' is-faint' : ''}${key === selectedKey || key === focusKey ? ' is-on' : ''}`}
                   style={color ? { color } : undefined}
                   onMouseEnter={() => color && onHoverNode(key)}
                   onMouseLeave={() => onHoverNode('')}
@@ -197,11 +203,11 @@ export function FlowchartDock({
                     onSelectNode(key === selectedKey ? '' : key)
                   }}
                 >
-                  <title>{color ? n.label : `${n.label} · 도면에서 찾지 못함`}</title>
-                  <path d={nodeShapePath(n)} className="fp-fc-shape" />
+                  <title>{[n.label, lost ? '도면에서 찾지 못함' : !color && '도면에 없는 블록(그림 전용)', n.undeclared && '선언 없이 화살표에만 나옴'].filter(Boolean).join(' · ')}</title>
+                  <path d={nodeShapePath(n)} className="fp-fc-shape" style={{ fill, stroke, strokeWidth, strokeDasharray: dash }} />
                   <circle cx={n.x + 13} cy={n.y + n.h / 2} r={8} className="fp-fc-dot" />
-                  <text x={n.x + 13} y={n.y + n.h / 2 + 3.2} className="fp-fc-order">{orderByKey.get(key) ?? ''}</text>
-                  <text x={n.x + 24} y={n.y + n.h / 2 + 4} className="fp-fc-label">{n.label}</text>
+                  <text x={n.x + 13} y={n.y + n.h / 2 + 3.2} className="fp-fc-order">{lost ? '?' : orderByKey.get(key) ?? ''}</text>
+                  <text x={n.x + 24} y={n.y + n.h / 2 + 4} className="fp-fc-label" style={{ fill: nodeInk(n) }}>{n.label}</text>
                 </g>
               )
             })}
