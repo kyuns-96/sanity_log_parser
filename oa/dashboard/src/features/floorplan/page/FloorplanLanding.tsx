@@ -73,17 +73,16 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
   // The project already in scope leads, then starred ones; finished projects trail unless starred.
   const rank = (project: AtlasProject) => project.id === focusProjectId ? 0
     : favoriteProjects.includes(project.id) ? 1 : project.status === 'completed' ? 3 : 2
+  const byName = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' })
   const needle = query.trim().toLowerCase()
   const rows = [...projects]
-    .sort((a, b) => rank(a) - rank(b))
+    .sort((a, b) => rank(a) - rank(b) || byName(a.name, b.name))
     .map(project => {
       const blocks = sortProjectBlocks(project, project.blocks)
       const matched = !needle || project.name.toLowerCase().includes(needle)
         ? blocks
         : blocks.filter(block => `${project.name} ${block.name}`.toLowerCase().includes(needle))
-      // Starred blocks first, then blocks with something to show.
-      const order = (block: AtlasBlock) => isFavoriteBlock(project, block) ? 0 : dataOf(project, block) ? 1 : 2
-      return { project, blocks: [...matched].sort((a, b) => order(a) - order(b)) }
+      return { project, blocks: matched }
     })
     .filter(row => !needle || row.blocks.length > 0 || row.project.name.toLowerCase().includes(needle))
 
@@ -92,6 +91,9 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
     const block = project?.blocks.find(row => row.id === entry.blockId)
     return project && block ? [{ project, block }] : []
   })
+  // Every card list reads the same way: by project, its TOP first, then block names.
+  .sort((a, b) => byName(a.project.name, b.project.name)
+    || sortProjectBlocks(a.project, a.project.blocks).indexOf(a.block) - sortProjectBlocks(b.project, b.project.blocks).indexOf(b.block))
   const starred = resolve(favoriteBlocks.map(row => ({ projectId: row.project_id, blockId: row.block_id })))
   const recent = resolve(readRecent(auth.session?.user_id || '')).filter(row => !isFavoriteBlock(row.project, row.block))
 
