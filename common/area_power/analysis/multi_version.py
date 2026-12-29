@@ -62,9 +62,9 @@ class MultiVersionView:
     id_to_index: dict[str, int]
 
 
-_MULTI_VIEW_CACHE: OrderedDict[tuple[tuple[str, str, str, str], ...], MultiVersionView] = OrderedDict()
+_MULTI_VIEW_CACHE: OrderedDict[tuple[str, tuple[tuple[str, ...], ...]], MultiVersionView] = OrderedDict()
 _MULTI_VIEW_LOCK = threading.Lock()
-_MULTI_VIEW_BUILDING: dict[tuple[tuple[str, str, str, str], ...], threading.Lock] = {}
+_MULTI_VIEW_BUILDING: dict[tuple[str, tuple[tuple[str, ...], ...]], threading.Lock] = {}
 MULTI_VIEW_CACHE_SIZE = max(1, min(8, int(os.environ.get("AREA_POWER_MULTI_VIEW_CACHE_SIZE", "4"))))
 
 
@@ -226,14 +226,24 @@ def multi_version_view(
 ) -> MultiVersionView:
     """Parse and index a set of uploads once per process (order-independent key)."""
     canonical = sorted(upload_refs, key=lambda pair: str(pair[0]["id"]))
-    key = tuple(
-        (
-            str(ref["id"]),
-            _sha_hex(ref.get("original_sha256")),
-            str(base_ref["id"]) if base_ref is not None else "",
-            _sha_hex(base_ref.get("original_sha256")) if base_ref is not None else "",
-        )
-        for ref, base_ref in canonical
+    schema = str(getattr(settings, "db_schema", "") or "")
+    key = (
+        schema,
+        tuple(
+            (
+                str(ref["id"]),
+                _sha_hex(ref.get("original_sha256")),
+                _sha_hex(ref.get("condition_key")),
+                _sha_hex(ref.get("structure_digest")),
+                str(ref.get("input_contract_sha256") or ""),
+                str(base_ref["id"]) if base_ref is not None else "",
+                _sha_hex(base_ref.get("original_sha256")) if base_ref is not None else "",
+                _sha_hex(base_ref.get("condition_key")) if base_ref is not None else "",
+                _sha_hex(base_ref.get("structure_digest")) if base_ref is not None else "",
+                str(base_ref.get("input_contract_sha256") or "") if base_ref is not None else "",
+            )
+            for ref, base_ref in canonical
+        ),
     )
     with _MULTI_VIEW_LOCK:
         cached = _MULTI_VIEW_CACHE.get(key)

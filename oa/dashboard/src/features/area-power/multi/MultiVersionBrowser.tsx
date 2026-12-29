@@ -26,13 +26,6 @@ const LOW_POWER_RATIO_METRICS = new Set([
   'drv_sub1x_pct', 'drv_d1_d3_pct', 'drv_D0P5_pct', 'drv_D0P7_pct',
   'drv_D1_pct', 'drv_D2_pct', 'drv_D3_pct',
 ])
-const HIGH_POWER_RATIO_METRICS = new Set([
-  'vt_slvt_all_pct', 'vt_lvt_all_pct',
-  'vt_slvt_pct', 'vt_slvt_llp_pct', 'vt_lvt_pct', 'vt_lvt_llp_pct',
-  'drv_d4_plus_pct', 'drv_D4_pct', 'drv_D5_pct', 'drv_D6_pct', 'drv_D7_pct',
-  'drv_D8_pct', 'drv_D10_pct', 'drv_D12_pct', 'drv_D14_pct', 'drv_D16_pct',
-  'cts_area_pct',
-])
 const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct'])
 
 const ZERO = fraction(0n)
