@@ -7,6 +7,8 @@ import type { DensityMapMode } from '../densityMap'
 import {
   getStageSpec,
   groupVersionsByCatalog,
+  pickDefaultVersion,
+  type PorVersionRef,
   pickLatestStageVersion,
   resolveVersionStage,
   type CatalogVersionGroup,
@@ -87,6 +89,7 @@ export interface UseFloorplanVersionSessionParams {
   initialPreferredStep?: string
   initialScopeVersionRef?: MutableRefObject<string>
   initialUrlStepRef?: MutableRefObject<DesignStep | null>
+  porVersion?: PorVersionRef | null
   skipWorkspaceFetch?: boolean
   skipDetailFetch?: boolean
   skipDetailForFpId?: string | null
@@ -109,6 +112,7 @@ export function useFloorplanVersionSession({
   initialPreferredStep = '',
   initialScopeVersionRef,
   initialUrlStepRef,
+  porVersion = null,
   skipWorkspaceFetch = false,
   skipDetailFetch = false,
   skipDetailForFpId = null,
@@ -176,6 +180,10 @@ export function useFloorplanVersionSession({
   const callbacksRef = useRef<FloorplanVersionSessionCallbacks | undefined>(callbacks)
   callbacksRef.current = callbacks
 
+  // Read at load time: reassigning the PoR must not swap the version already on screen.
+  const porVersionRef = useRef(porVersion)
+  porVersionRef.current = porVersion
+
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId || !selectedBlockId) {
       wsReqSeqRef.current += 1
@@ -230,14 +238,16 @@ export function useFloorplanVersionSession({
             const latestMatch = pickLatestStageVersion(exactVerMatches)
             if (latestMatch) return latestMatch.id
           }
-          const targetGroup = (wantedVer
+          const fallback = pickDefaultVersion(ws.versions, porVersionRef.current)
+          const wantedGroup = wantedVer
             ? groups.find(g => g.items.some(v => v.native_version_id === wantedVer || v.area_version_id === wantedVer))
-            : null) || groups[0]
+            : undefined
+          const targetGroup = wantedGroup || groups.find(g => g.items.some(v => v.id === fallback?.id))
           if (targetGroup) {
             if (wantedStep && targetGroup.stepsByKey[wantedStep]) {
               return targetGroup.stepsByKey[wantedStep]!.id
             }
-            const preferredStep = pickLatestStageVersion(targetGroup.items)
+            const preferredStep = wantedGroup ? pickLatestStageVersion(targetGroup.items) : fallback
             if (preferredStep) return preferredStep.id
           }
           return ws.versions[0].id
