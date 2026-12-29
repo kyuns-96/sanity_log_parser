@@ -244,7 +244,7 @@ export interface FloorplanStageOverlaysProps {
   rulerManhattan: boolean
   setRulerManhattan: import("react").Dispatch<import("react").SetStateAction<boolean>>
   hasAutoChoppedRuler: boolean
-  rulerObstaclesFor: (r: import("../rulerGeometry").RulerItem) => import("../rulerGeometry").RulerObstacle[]
+  rulerObstacles: import("../rulerGeometry").RulerObstacle[]
   makeRulerId: () => string
   rulerUndoCount: number
   undoRulers: () => void
@@ -625,7 +625,7 @@ export function FloorplanStageOverlays({
   rulerManhattan,
   setRulerManhattan,
   hasAutoChoppedRuler,
-  rulerObstaclesFor,
+  rulerObstacles,
   makeRulerId,
   rulerUndoCount,
   undoRulers,
@@ -1358,7 +1358,7 @@ export function FloorplanStageOverlays({
                     type="button"
                     className={`fp-ruler-chip${rulerAutoChop ? ' is-on' : ''}`}
                     aria-pressed={rulerAutoChop}
-                    title="Hard Macro·다각형 매크로·Blockage·Die 경계와 (셀이 구분되는 배율의) 표준 셀·(물리 핀 레이어가 켜져 있을 때) 물리 핀을 지날 때 구간별로 자동 분할(Chop)해 각 간격과 폭을 표시합니다"
+                    title="Hard Macro·다각형 매크로·Blockage·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 각 채널 간격과 매크로 폭을 표시합니다"
                     onClick={() => setRulerAutoChop(v => !v)}
                   >
                     <Scissors size={12} aria-hidden="true" />경계 자동 Chop
@@ -1386,7 +1386,7 @@ export function FloorplanStageOverlays({
                     type="button"
                     className={`fp-ruler-chip${rulerSnapOn ? ' is-on' : ''}`}
                     aria-pressed={rulerSnapOn}
-                    title="Hard Macro 모서리·변·Halo·Blockage·Die 경계에 자동 스냅합니다 (Alt 키로 일시 해제)"
+                    title="Hard Macro 모서리·변·Halo·Blockage·Die 경계와, 확대했을 때 표준 셀 외곽·(물리 핀 레이어 ON 시) 물리 핀에 자동 스냅합니다 (Alt 키로 일시 해제)"
                     onClick={() => setRulerSnapOn(v => !v)}
                   >
                     <Magnet size={12} aria-hidden="true" />경계 스냅
@@ -1410,7 +1410,7 @@ export function FloorplanStageOverlays({
                       className="fp-ruler-action-btn"
                       title="자동 Chop되거나 L자로 펼쳐진 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
                       onClick={() => {
-                        commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, rulerObstaclesFor(r), makeRulerId) : [r])))
+                        commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
                       }}
                     >
                       <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
