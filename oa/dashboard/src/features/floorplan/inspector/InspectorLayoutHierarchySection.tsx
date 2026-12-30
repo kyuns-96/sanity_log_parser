@@ -544,7 +544,7 @@ export function InspectorLayoutHierarchySection({
                         )}
                       </div>
                     ) : (
-                      <small className="text-muted">
+                      <small className="text-muted-foreground">
                         {depthCaption}에 일치하는 모듈이 없습니다.
                       </small>
                     )}
@@ -1001,7 +1001,7 @@ export function InspectorLayoutHierarchySection({
               }
               return cellPackStore.treeRoots.length
                 ? renderChildren('__root__', cellPackStore.treeRoots)
-                : <small className="text-muted">일치하는 계층이 없습니다.</small>
+                : <small className="text-muted-foreground">일치하는 계층이 없습니다.</small>
             })()}
           </div>
           {selectedModules.length > 0 && onModuleLayersChange && (
@@ -1085,7 +1085,7 @@ export function InspectorLayoutHierarchySection({
                 + {Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit)}개 더 보기 ({treeSearchLimit}/{(scene?.module_regions.length || 0).toLocaleString()})
               </button>
             )}
-            {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
+            {!(scene?.module_regions.length) && <small className="text-muted-foreground">모듈 영역 요약이 없습니다.</small>}
           </div>
           {selectedModules.length > 0 && onModuleLayersChange && (
             <SelectedModulesPaintBar
@@ -1188,7 +1188,7 @@ export function InspectorLayoutHierarchySection({
               {pmkSearchMatches && (
                 <div className="fp-compact-list fp-pmk-search-list">
                   {pmkSearchMatches.items.length === 0 ? (
-                    <small className="text-muted">일치하는 PMK 셀이 없습니다.</small>
+                    <small className="text-muted-foreground">일치하는 PMK 셀이 없습니다.</small>
                   ) : (
                     pmkSearchMatches.items.map(cell => {
                       const meta = PMK_KIND_META[cell.kind]

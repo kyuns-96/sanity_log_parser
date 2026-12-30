@@ -650,8 +650,8 @@ export function CmuBoundWorkbench({
                     <span className="fp-cmu-pat-list" title={bound.member_patterns.join(', ')}>
                       {bound.member_patterns.length > 0
                         ? bound.member_patterns.slice(0, 3).map((pat, pi) => <code key={pi}>{pat}</code>)
-                        : <small className="text-muted">이름 자동 매칭: {analysis?.matchedNodePaths.slice(0, 2).join(', ')}</small>}
-                      {bound.member_patterns.length > 3 && <small className="text-muted">+{bound.member_patterns.length - 3}</small>}
+                        : <small className="text-muted-foreground">이름 자동 매칭: {analysis?.matchedNodePaths.slice(0, 2).join(', ')}</small>}
+                      {bound.member_patterns.length > 3 && <small className="text-muted-foreground">+{bound.member_patterns.length - 3}</small>}
                     </span>
                     {onHighlightBoundTargets && analysis && analysis.matchedNodePaths.length > 0 && (
                       <button

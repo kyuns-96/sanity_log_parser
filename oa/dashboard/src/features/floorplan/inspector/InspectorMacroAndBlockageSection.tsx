@@ -364,7 +364,7 @@ export function InspectorMacroAndBlockageSection({
                   + {Math.min(100, filteredMacros.length - macroListLimit)}개 더 보기 ({macroListLimit}/{filteredMacros.length.toLocaleString()})
                 </button>
               )}
-              {!filteredMacros.length && <small className="text-muted">조건에 맞는 Hard Macro가 없습니다.</small>}
+              {!filteredMacros.length && <small className="text-muted-foreground">조건에 맞는 Hard Macro가 없습니다.</small>}
             </div>
           </div>
         )}

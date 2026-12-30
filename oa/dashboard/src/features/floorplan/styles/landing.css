@@ -1,7 +1,7 @@
 /* 블록을 고르기 전 첫 화면: 프로젝트 한 줄에 블록 타일. */
 .fp-landing { display: flex; flex-direction: column; width: 100%; max-width: 1400px; margin: 0 auto; }
 .fp-landing-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 16px; }
-.fp-landing-head h1 { margin: 0; font-size: 22px; }
+.fp-landing-head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
 .fp-landing-search { display: flex; align-items: center; gap: 8px; width: 360px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--muted-foreground); }
 .fp-landing-search:focus-within { border-color: var(--primary); }
 :root .fp-landing-search input { flex: 1; min-width: 0; min-height: 0; height: 36px; padding: 0; border: 0; outline: 0; box-shadow: none; background: transparent; color: var(--foreground); font-size: var(--text-data); }

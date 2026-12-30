@@ -392,7 +392,7 @@ export function InspectorCellSearchSection({
                   )
                 })}
                 {!cellSearchBusy && !cellSearchResult.items.length && !(cellSearchResult.modules?.length) && !cellSearchError && (
-                  <small className="text-muted">
+                  <small className="text-muted-foreground">
                     전체 {cellSearchResult.scannedBlocks.toLocaleString()}개 블록 조회 완료 — 일치하는 Cell이 없습니다.
                     {cellKindFilter !== 'all' ? ' (상단 종류 필터가 적용 중인지 확인하세요.)' : ''}
                   </small>

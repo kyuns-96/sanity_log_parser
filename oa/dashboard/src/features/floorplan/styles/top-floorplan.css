@@ -378,7 +378,7 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 205px;
+  max-height: max(205px, 26vh);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -394,6 +394,10 @@
   cursor: pointer;
   width: 100%;
 }
+/* A macro has only a name and a size: one line, so more of a long list is visible. */
+.fp-top-sb-row.is-macro { flex-direction: row; align-items: center; gap: 8px; padding-block: 5px; }
+.fp-top-sb-row.is-macro .fp-top-sb-row-top { flex: 1; }
+.fp-top-sb-row.is-macro .fp-top-sb-row-meta { flex: none; }
 .fp-top-sb-row:hover { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); }
 .fp-top-sb-row.is-selected {
   border-color: var(--primary);
@@ -757,7 +761,7 @@
   line-height: 1;
 }
 .fp-top-ctx-orient-btn span {
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1;
   color: var(--muted-foreground);
 }
@@ -1476,7 +1480,7 @@
   border-radius: 3px;
   background: color-mix(in srgb, #8b5cf6 16%, var(--card));
   color: #7c3aed;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
 }
 :root[data-theme='dark'] .fp-visio-poly-tag { color: #c4b5fd; }

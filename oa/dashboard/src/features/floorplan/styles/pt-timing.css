@@ -247,7 +247,7 @@
   background: var(--surface-recessed);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   text-transform: uppercase;
 }
 .fp-pt-card-acts {
@@ -348,7 +348,7 @@
   font-style: normal;
   padding: 0 5px;
   border-radius: 4px;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 650;
   background: var(--surface-recessed);
   color: var(--text-secondary);
@@ -758,7 +758,7 @@
 
 .fp-pt-cp-txt {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
   fill: #ca8a04;
   pointer-events: none;
@@ -769,7 +769,7 @@
   margin-right: 4px;
   border-radius: 3px;
   font-style: normal;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
   font-family: var(--font-mono);
 }
