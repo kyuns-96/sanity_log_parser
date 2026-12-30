@@ -30,6 +30,13 @@ from .auto_placement_pack import (
     ui_to_openroad_orient,
 )
 from ._pack_common import dequantize_coord_u16, quantize_coord_u16
+from .cell_composition import (
+    KIND_BUCKET_ORDER,
+    aggregate_cell_pack_composition,
+    build_bucket_entry,
+    build_cell_composition_summary,
+    build_scene_composition_stats,
+)
 from .cell_name_pack import (
     BuiltCellNamePack,
     CELL_NAME_ARTIFACT_TYPE_INDEX,
@@ -74,10 +81,17 @@ from .cell_pack import (
     CellPackCoverage,
     CellPackDriveRaster,
     CellPackIndex,
+    CellPackKindDriveRaster,
+    CellPackKindRaster,
+    CellPackKindVtRaster,
     CellPackNode,
     CellPackPartRef,
     CellPackTotals,
     CellPackVtRaster,
+    KIND_RASTER_CHANNEL_ORDER,
+    KindDriveRasterChannelName,
+    KindRasterChannelName,
+    KindVtRasterChannelName,
     VT_RASTER_LONG_SIDE,
     compute_attr_raster_dims,
     pack_cell_attr,
@@ -541,7 +555,10 @@ __all__ = [
     "CELL_PACK_MAGIC", "CELL_PACK_SIZE_MASK", "CELL_PACK_SUPPORTED_VERSIONS", "CELL_PACK_VT_MASK",
     "CHUNK_GRID_SIZE", "CellCategory", "CellClassification", "CellKind", "CellNameBlockRef",
     "CellNamePackIndex", "CellNamePackTotals", "CellNamePartRef", "CellPackCoverage", "CellPackDriveRaster", "CellPackIndex", "CellPackNode", "CellPackPartRef",
-    "CellPackTotals", "CellPackVtRaster", "VT_RASTER_LONG_SIDE", "compute_attr_raster_dims", "pack_cell_attr", "ConfluenceAttachment", "ConfluenceCreateRequest",
+    "CellPackTotals", "CellPackVtRaster", "CellPackKindRaster", "CellPackKindVtRaster", "CellPackKindDriveRaster",
+    "KIND_BUCKET_ORDER", "KIND_RASTER_CHANNEL_ORDER", "KindDriveRasterChannelName", "KindRasterChannelName", "KindVtRasterChannelName",
+    "aggregate_cell_pack_composition", "build_bucket_entry", "build_cell_composition_summary", "build_scene_composition_stats",
+    "VT_RASTER_LONG_SIDE", "compute_attr_raster_dims", "pack_cell_attr", "ConfluenceAttachment", "ConfluenceCreateRequest",
     "ConfluenceNotConfigured", "ConfluencePublishError", "ConfluencePublisher", "ConfluenceReceipt",
     "CtsBoundSummary", "CtsClockOrigin", "CtsClockPolicy", "CtsClockPolicyMode", "CtsClockSet", "CtsClockSummary",
     "CtsHistogram", "CtsMacroSink", "CtsPackBlockRef", "CtsPackIndex", "CtsPackPartRef", "CtsPackTotals",

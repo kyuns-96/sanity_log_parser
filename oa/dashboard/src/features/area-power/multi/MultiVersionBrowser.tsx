@@ -27,7 +27,7 @@ const LOW_POWER_RATIO_METRICS = new Set([
   'drv_sub1x_pct', 'drv_d1_d3_pct', 'drv_D0P5_pct', 'drv_D0P7_pct',
   'drv_D1_pct', 'drv_D2_pct', 'drv_D3_pct',
 ])
-const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct'])
+const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct', 'fp_comb_util_pct', 'fp_ff_util_pct'])
 
 const ZERO = fraction(0n)
 const HUNDRED = fraction(100n)
@@ -243,7 +243,7 @@ export function MultiVersionBrowser({
   }, [roots, designRoots, flat, versions.length, gateBases])
 
   function rootForMetric(metricId: string): Fraction {
-    if (metricId === 'logic_area' || metricId === 'cts_area' || metricId === 'others_area') return rootRefs.logicArea
+    if (metricId === 'logic_area' || metricId === 'comb_area' || metricId === 'seq_area' || metricId === 'fp_comb_area' || metricId === 'fp_ff_area' || metricId === 'cts_area' || metricId === 'others_area') return rootRefs.logicArea
     if (metricId.endsWith('_area')) return rootRefs.totalArea
     if (metricId.startsWith('pwr_')) return rootRefs.powerTotal
     return rootRefs.totalCells
@@ -632,7 +632,7 @@ export function MultiVersionBrowser({
     const seen = new Set<string>()
     for (const metric of metrics) {
       if (metric.ratio) continue
-      const groupKey = metric.id === 'logic_area' || metric.id === 'cts_area' || metric.id === 'others_area'
+      const groupKey = metric.id === 'logic_area' || metric.id === 'comb_area' || metric.id === 'seq_area' || metric.id === 'fp_comb_area' || metric.id === 'fp_ff_area' || metric.id === 'cts_area' || metric.id === 'others_area'
         ? 'logicArea'
         : metric.id.endsWith('_area')
           ? 'totalArea'

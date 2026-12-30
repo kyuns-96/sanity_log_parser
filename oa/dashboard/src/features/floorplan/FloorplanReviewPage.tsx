@@ -188,7 +188,7 @@ export default function FloorplanReviewPage() {
   const {
     workspace, setWorkspace, selectedFpId, setSelectedFpId, compareFpId, setCompareFpId,
     densityDeltaOn, setDensityDeltaOn, activeDensityMap, setActiveDensityMap, compareCellPackStore,
-    selectedUploadId, setSelectedUploadId, detail, cellPackStore, cellPackLoading, cellPackStreaming,
+    selectedUploadId, setSelectedUploadId, detail, cellComposition, cellPackStore, cellPackLoading, cellPackStreaming,
     cellNamePackStore, pinPackStore, pmkPackStore, pmkPackLoading, setPmkPackRequested, pmkView, setPmkView,
     cellKindFilter, setCellKindFilter, highlightedCell, setHighlightedCell, ctsPackStore, ctsPackLoading,
     ctsView, setCtsView, ctsPanelTab, setCtsPanelTab, ctsHoveredNodeId, setCtsHoveredNodeId,
@@ -798,6 +798,7 @@ export default function FloorplanReviewPage() {
     selectedFpId,
     primaryContextText,
     detail,
+    cellComposition,
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
@@ -1516,6 +1517,7 @@ export default function FloorplanReviewPage() {
           openPublishDialog={openPublishDialog}
           detailLoadSeq={detailLoadSeq}
           onTopBusResolvedColors={schematicState.handleTopBusResolvedColors}
+          cellComposition={cellComposition}
           ppaContext={ppaCtrl.ppaContext}
           onHighlightPpaFindings={ppaCtrl.handleHighlightPpaFindings}
           onOpenPpaSplitCompare={ppaCtrl.handleOpenPpaSplitCompare}

@@ -21,23 +21,40 @@ from common.area_power.jsonutil import digest
 from common.area_power.models import UploadMetadata
 
 CELL_GROUPS = ("total", "logic", "cts", "sram", "io", "others")
+SPLIT_CELL_GROUPS = ("comb", "seq")
 VTH_NAMES = tuple(f"vt_{v}{suffix}" for v in ("slvt", "lvt", "rvt", "hvt") for suffix in ("", "_llp"))
 SUB1X_DRIVE_NAMES = ("drv_D0P5", "drv_D0P7")
 LEGACY_DRIVE_NAMES = tuple(f"drv_{v}" for v in ("D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D10", "D12", "D14", "D16", "other"))
 DRIVE_NAMES = SUB1X_DRIVE_NAMES + LEGACY_DRIVE_NAMES
 POWER_GROUPS = ("all", "logic", "sram", "io", "others")
+SPLIT_POWER_GROUPS = ("comb", "seq", "cts")
 POWER_COMPONENTS = ("internal", "switching", "leakage", "total")
 COUNT_FIELDS = tuple(f"{g}_cells" for g in CELL_GROUPS) + tuple(f"{g}_cnt" for g in VTH_NAMES + DRIVE_NAMES)
 LEGACY_COUNT_FIELDS = tuple(f"{g}_cells" for g in CELL_GROUPS) + tuple(f"{g}_cnt" for g in VTH_NAMES + LEGACY_DRIVE_NAMES)
+SPLIT_COUNT_FIELDS = tuple(f"{g}_cells" for g in SPLIT_CELL_GROUPS)
 AREA_FIELDS = tuple(f"{g}_area" for g in CELL_GROUPS)
+SPLIT_AREA_FIELDS = tuple(f"{g}_area" for g in SPLIT_CELL_GROUPS)
+SPLIT_STRUCT_BASE_FIELDS = tuple(field for g in SPLIT_CELL_GROUPS for field in (f"{g}_cells", f"{g}_area"))
+SPLIT_VTH_PCT_FIELDS = tuple(f"{k}_{v}_pct" for k in SPLIT_CELL_GROUPS for v in VTH_NAMES)
+SPLIT_DRIVE_GROUP_NAMES = ("sub1x", "d1_d3", "d4_plus")
+SPLIT_DRIVE_PCT_FIELDS = tuple(f"{k}_drv_{d}_pct" for k in SPLIT_CELL_GROUPS for d in SPLIT_DRIVE_GROUP_NAMES)
 PCT_FIELDS = ("cts_area_pct",) + tuple(f"{g}_pct" for g in VTH_NAMES + DRIVE_NAMES)
 LEGACY_PCT_FIELDS = ("cts_area_pct",) + tuple(f"{g}_pct" for g in VTH_NAMES + LEGACY_DRIVE_NAMES)
 POWER_FIELDS = tuple(f"pwr_{g}_{c}_mw" for g in POWER_GROUPS for c in POWER_COMPONENTS)
+SPLIT_POWER_FIELDS = tuple(f"pwr_{g}_{c}_mw" for g in SPLIT_POWER_GROUPS for c in POWER_COMPONENTS)
+ALL_POWER_FIELDS = POWER_FIELDS + SPLIT_POWER_FIELDS
 POWER_IDENTITIES = tuple(
     (f"pwr_{group}_total_mw", tuple(f"pwr_{group}_{component}_mw" for component in POWER_COMPONENTS[:-1]))
     for group in POWER_GROUPS
 ) + tuple(
     (f"pwr_all_{component}_mw", tuple(f"pwr_{group}_{component}_mw" for group in POWER_GROUPS[1:]))
+    for component in POWER_COMPONENTS
+)
+SPLIT_POWER_IDENTITIES = tuple(
+    (f"pwr_{group}_total_mw", tuple(f"pwr_{group}_{component}_mw" for component in POWER_COMPONENTS[:-1]))
+    for group in SPLIT_POWER_GROUPS
+) + tuple(
+    (f"pwr_logic_{component}_mw", tuple(f"pwr_{group}_{component}_mw" for group in SPLIT_POWER_GROUPS))
     for component in POWER_COMPONENTS
 )
 STRUCTURE_FIELDS = ("hier_name", "level") + COUNT_FIELDS + AREA_FIELDS + PCT_FIELDS[1:]
@@ -48,6 +65,10 @@ AREA_ONLY_HEADERS = ("hier_name", "level") + _AREA_COLUMNS + PCT_FIELDS + tuple(
 LEGACY_AREA_ONLY_HEADERS = ("hier_name", "level") + _AREA_COLUMNS + LEGACY_PCT_FIELDS + tuple(f"{g}_cnt" for g in VTH_NAMES + LEGACY_DRIVE_NAMES)
 HEADERS = ("hier_name", "level") + CORNER_FIELDS + _AREA_COLUMNS + PCT_FIELDS + tuple(f"{g}_cnt" for g in VTH_NAMES + DRIVE_NAMES) + POWER_FIELDS
 LEGACY_HEADERS = ("hier_name", "level") + CORNER_FIELDS + _AREA_COLUMNS + LEGACY_PCT_FIELDS + tuple(f"{g}_cnt" for g in VTH_NAMES + LEGACY_DRIVE_NAMES) + POWER_FIELDS
+OPTIONAL_SPLIT_FIELDS = SPLIT_STRUCT_BASE_FIELDS + SPLIT_VTH_PCT_FIELDS + SPLIT_DRIVE_PCT_FIELDS + SPLIT_POWER_FIELDS
+_OPTIONAL_SPLIT_SET = frozenset(OPTIONAL_SPLIT_FIELDS)
+_SPLIT_VTH_SET = frozenset(SPLIT_VTH_PCT_FIELDS)
+_SPLIT_DRV_SET = frozenset(SPLIT_DRIVE_PCT_FIELDS)
 _NUMERIC = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 
 
@@ -82,6 +103,7 @@ OBSERVED_EXTRA = (
     )
     + PCT_FIELDS[1:]
     + tuple(field for field in POWER_FIELDS if field != "pwr_all_total_mw")
+    + OPTIONAL_SPLIT_FIELDS
 )
 _EXTRA_SEPARATOR = "\x1f"
 
@@ -105,15 +127,21 @@ class ObservedRow(dict):
         values = dict(zip(OBSERVED_EXTRA, extra.split(_EXTRA_SEPARATOR)))
         loaded: dict[str, Any] = {}
         for key, raw in values.items():
-            if key in PCT_FIELDS:
+            if key in PCT_FIELDS or key in _SPLIT_VTH_SET or key in _SPLIT_DRV_SET:
                 continue
-            if not raw and key in POWER_FIELDS:
+            if not raw and (key in ALL_POWER_FIELDS or key in _OPTIONAL_SPLIT_SET):
                 loaded[key] = None
                 continue
             loaded[key] = int(Decimal(raw)) if key.endswith("_cells") else Decimal(raw)
         logic_area = self["logic_area"]
         for key in PCT_FIELDS[1:]:
             loaded[key] = Decimal(values[key]) if values[key] and logic_area else None
+        comb_area = loaded.get("comb_area")
+        seq_area = loaded.get("seq_area")
+        for key in SPLIT_VTH_PCT_FIELDS + SPLIT_DRIVE_PCT_FIELDS:
+            den = comb_area if key.startswith("comb_") else seq_area
+            raw_v = values.get(key, "")
+            loaded[key] = Decimal(raw_v) if raw_v and den else None
         # Populate before clearing `_extra` so concurrent readers on cached ObservationView
         # never observe `_extra is None` with missing lazy keys.
         self.update(loaded)
@@ -263,9 +291,64 @@ def _schema_fields(header: list[str]):
     is_full_drive = "drv_D0P5_cnt" in header_set
     has_corner_cols = "process_label" in header_set
     has_power_cols = "pwr_all_total_mw" in header_set
-    if is_full_drive:
-        return DRIVE_NAMES, COUNT_FIELDS, PCT_FIELDS, STRUCTURE_FIELDS, has_corner_cols, has_power_cols
-    return LEGACY_DRIVE_NAMES, LEGACY_COUNT_FIELDS, LEGACY_PCT_FIELDS, LEGACY_STRUCTURE_FIELDS, has_corner_cols, has_power_cols
+    has_split_area = "comb_area" in header_set
+    has_split_vth = "comb_vt_lvt_pct" in header_set
+    has_split_drive = "comb_drv_d4_plus_pct" in header_set
+    has_split_power = "pwr_comb_total_mw" in header_set
+
+    drive_names = DRIVE_NAMES if is_full_drive else LEGACY_DRIVE_NAMES
+    count_fields = (COUNT_FIELDS if is_full_drive else LEGACY_COUNT_FIELDS) + (SPLIT_COUNT_FIELDS if has_split_area else ())
+    area_fields = AREA_FIELDS + (SPLIT_AREA_FIELDS if has_split_area else ())
+    pct_fields = (PCT_FIELDS if is_full_drive else LEGACY_PCT_FIELDS) + (
+        (SPLIT_VTH_PCT_FIELDS if has_split_vth else ()) + (SPLIT_DRIVE_PCT_FIELDS if has_split_drive else ())
+    )
+    struct_fields = (STRUCTURE_FIELDS if is_full_drive else LEGACY_STRUCTURE_FIELDS) + (
+        (SPLIT_STRUCT_BASE_FIELDS if has_split_area else ())
+        + (SPLIT_VTH_PCT_FIELDS if has_split_vth else ())
+        + (SPLIT_DRIVE_PCT_FIELDS if has_split_drive else ())
+    )
+    power_fields = POWER_FIELDS + (SPLIT_POWER_FIELDS if has_split_power else ())
+    return (
+        drive_names,
+        count_fields,
+        area_fields,
+        pct_fields,
+        struct_fields,
+        power_fields,
+        has_corner_cols,
+        has_power_cols,
+        has_split_power,
+    )
+
+
+def _valid_header_with_optional_splits(header_set: set[str], header_len: int) -> bool:
+    if header_len != len(header_set):
+        return False
+    base_candidates = (HEADERS, LEGACY_HEADERS, AREA_ONLY_HEADERS, LEGACY_AREA_ONLY_HEADERS)
+    for base in base_candidates:
+        base_set = set(base)
+        if not base_set.issubset(header_set):
+            continue
+        extra = header_set - base_set
+        if not extra:
+            return True
+        has_power = "pwr_all_total_mw" in base_set
+        allowed_groups = (
+            set(SPLIT_STRUCT_BASE_FIELDS),
+            set(SPLIT_VTH_PCT_FIELDS),
+            set(SPLIT_DRIVE_PCT_FIELDS),
+            *( (set(SPLIT_POWER_FIELDS),) if has_power else () ),
+        )
+        rem = set(extra)
+        # Split Vth/Drive percentages require split comb_area/seq_area denominators.
+        if (set(SPLIT_VTH_PCT_FIELDS).issubset(rem) or set(SPLIT_DRIVE_PCT_FIELDS).issubset(rem)) and not set(SPLIT_STRUCT_BASE_FIELDS).issubset(rem):
+            continue
+        for grp in allowed_groups:
+            if grp.issubset(rem):
+                rem -= grp
+        if not rem:
+            return True
+    return False
 
 
 def _csv_reader(original: bytes):
@@ -281,12 +364,12 @@ def _csv_reader(original: bytes):
     if len(header) != len(set(header)):
         _invalid("CSV contains duplicate column names.")
     header_set = set(header)
-    valid_schemas = (HEADERS, LEGACY_HEADERS, AREA_ONLY_HEADERS, LEGACY_AREA_ONLY_HEADERS)
-    if not any(len(header) == len(schema) and header_set == set(schema) for schema in valid_schemas):
+    if not _valid_header_with_optional_splits(header_set, len(header)):
         _invalid(
             f"CSV must contain the {len(HEADERS)} documented Area/Power columns, "
             f"the {len(AREA_ONLY_HEADERS)}-column Area-only format (without corner/power columns), "
-            f"or the corresponding legacy format without drv_D0P5/drv_D0P7."
+            f"the corresponding legacy format without drv_D0P5/drv_D0P7, "
+            f"or those schemas with documented optional Combi/Seq/CTS split column groups."
         )
     return reader, header
 
@@ -374,7 +457,7 @@ def read_observations(
     if len(original) != upload['original_byte_length'] or sha256(original).digest() != bytes(upload['original_sha256']):
         raise DomainError('Stored upload no longer matches validated snapshot', code='stored_upload_mismatch')
     reader, header = _csv_reader(original)
-    _, active_count_fields, active_pct_fields, _, has_corner_cols, has_power_cols = _schema_fields(header)
+    _, active_count_fields, active_area_fields, active_pct_fields, _, active_power_fields, has_corner_cols, has_power_cols, _ = _schema_fields(header)
     rows, roots = {}, []
     numeric_highest, numeric_lowest = 0, 0
     # Integers have exponent 0 and adjusted() = digits - 1, so only the largest
@@ -389,8 +472,8 @@ def read_observations(
                 _invalid(f'Row {reader.line_num}: column count does not match the header.')
             raw = dict(zip(header, fields))
             path = raw['hier_name']
-            values: dict[str, Any] = {key: Decimal(raw[key].strip()) for key in active_count_fields + AREA_FIELDS + ('level',)}
-            for key in POWER_FIELDS:
+            values: dict[str, Any] = {key: Decimal(raw[key].strip()) for key in active_count_fields + active_area_fields + ('level',)}
+            for key in active_power_fields:
                 cell = raw.get(key, '').strip() if has_power_cols else ''
                 if cell:
                     values[key] = Decimal(cell)
@@ -417,7 +500,12 @@ def read_observations(
             if corner is None:
                 corner = this_corner
             row = {'hier_name': path, **values, **this_corner}
-            row.update(reported if values['logic_area'] else {key: None for key in active_pct_fields})
+            for key in active_pct_fields:
+                if key in _SPLIT_VTH_SET or key in _SPLIT_DRV_SET:
+                    den = values.get('comb_area') if key.startswith('comb_') else values.get('seq_area')
+                    row[key] = reported[key] if den else None
+                else:
+                    row[key] = reported[key] if values['logic_area'] else None
             if values['logic_area']:
                 highest, lowest, precision = _row_precision(values, reported, metadata, active_count_fields)
                 with localcontext() as context:
@@ -458,7 +546,17 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
     """Validate a complete export. Compression is detected by magic, not filename."""
     original, compressed = _unpack(data, max_uncompressed_bytes)
     reader, header = _csv_reader(original)
-    active_drive_names, active_count_fields, active_pct_fields, active_structure_fields, has_corner_cols, has_power_cols = _schema_fields(header)
+    (
+        active_drive_names,
+        active_count_fields,
+        active_area_fields,
+        active_pct_fields,
+        active_structure_fields,
+        active_power_fields,
+        has_corner_cols,
+        has_power_cols,
+        has_split_power,
+    ) = _schema_fields(header)
     rows: dict[str, dict[str, Any]] = {}
     root_paths: list[str] = []
     corner: dict[str, Any] | None = None
@@ -476,17 +574,17 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
                 _invalid(f"Row {line}: hierarchy path is empty or has an empty segment.")
             if path in rows:
                 _invalid(f"Row {line}: duplicate hierarchy path.")
-            values: dict[str, Any] = {key: _number(raw[key], key, line) for key in active_count_fields + AREA_FIELDS + ("level",)}
+            values: dict[str, Any] = {key: _number(raw[key], key, line) for key in active_count_fields + active_area_fields + ("level",)}
             if has_power_cols:
-                power_vals = {key: _number(raw[key], key, line, optional=True) for key in POWER_FIELDS}
+                power_vals = {key: _number(raw[key], key, line, optional=True) for key in active_power_fields}
                 present_count = sum(v is not None for v in power_vals.values())
-                if 0 < present_count < len(POWER_FIELDS):
+                if 0 < present_count < len(active_power_fields):
                     _invalid(f"Row {line}: power columns must be either all populated or all blank for an Area-only upload.")
-                row_has_power = present_count == len(POWER_FIELDS)
+                row_has_power = present_count == len(active_power_fields)
                 values.update(power_vals)
             else:
                 row_has_power = False
-                for key in POWER_FIELDS:
+                for key in active_power_fields:
                     values[key] = None
             if has_power is None:
                 has_power = row_has_power
@@ -498,7 +596,7 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
                 if value < 0 or value != value.to_integral_value():
                     _invalid(f"Row {line}: {key} must be a nonnegative integer.")
                 values[key] = int(value)
-            for key in AREA_FIELDS:
+            for key in active_area_fields:
                 if values[key] < 0:
                     _invalid(f"Row {line}: {key} must be nonnegative.")
             if has_corner_cols:
@@ -533,7 +631,10 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
                     _invalid(f"Row {line}: Vth or drive count sum exceeds logic_cells.")
                 unavailable = []
                 for key in active_pct_fields:
-                    denominator = values["logic_area"]
+                    if key in _SPLIT_VTH_SET or key in _SPLIT_DRV_SET:
+                        denominator = values["comb_area"] if key.startswith("comb_") else values["seq_area"]
+                    else:
+                        denominator = values["logic_area"]
                     pct = reported[key]
                     if pct is not None and not Decimal(0) <= pct <= Decimal(100):
                         _invalid(f"Row {line}: {key} must use the 0..100 scale.")
@@ -557,11 +658,24 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
                     tolerance = sum((metadata.pct_tolerance if metadata.pct_tolerance is not None else _half_unit(pct) for pct in percentages if pct is not None), Decimal(0))
                     if sum((pct for pct in percentages if pct is not None), Decimal(0)) > Decimal(100) + tolerance:
                         _invalid(f"Row {line}: classified area percentages exceed 100 beyond report precision.")
+                if "comb_vt_lvt_pct" in reported:
+                    for pref in SPLIT_CELL_GROUPS:
+                        percentages = [reported[f"{pref}_{name}_pct"] for name in VTH_NAMES]
+                        tolerance = sum((metadata.pct_tolerance if metadata.pct_tolerance is not None else _half_unit(pct) for pct in percentages if pct is not None), Decimal(0))
+                        if sum((pct for pct in percentages if pct is not None), Decimal(0)) > Decimal(100) + tolerance:
+                            _invalid(f"Row {line}: {pref} classified Vth percentages exceed 100 beyond report precision.")
+                if "comb_drv_d4_plus_pct" in reported:
+                    for pref in SPLIT_CELL_GROUPS:
+                        percentages = [reported[f"{pref}_drv_{d}_pct"] for d in SPLIT_DRIVE_GROUP_NAMES]
+                        tolerance = sum((metadata.pct_tolerance if metadata.pct_tolerance is not None else _half_unit(pct) for pct in percentages if pct is not None), Decimal(0))
+                        if sum((pct for pct in percentages if pct is not None), Decimal(0)) > Decimal(100) + tolerance:
+                            _invalid(f"Row {line}: {pref} classified drive percentages exceed 100 beyond report precision.")
                 if row_has_power:
+                    active_identities = POWER_IDENTITIES + (SPLIT_POWER_IDENTITIES if has_split_power else ())
                     power_half_units = {
-                        key: _half_unit(values[key]) for key in POWER_FIELDS
+                        key: _half_unit(values[key]) for key in active_power_fields
                     } if metadata.power_tolerance_mw is None else None
-                    for lhs, rhs in POWER_IDENTITIES:
+                    for lhs, rhs in active_identities:
                         tolerance = metadata.power_tolerance_mw
                         if tolerance is None:
                             tolerance = sum((power_half_units[key] for key in (lhs, *rhs)), Decimal(0))
@@ -584,7 +698,7 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
     has_power = bool(has_power)
     conditions, missing = _conditions(corner, metadata)
     root = rows[root_path]
-    root_summary = {"hier_name": root_path, "level": 0, "metrics": {key: root[key] for key in active_count_fields + AREA_FIELDS + active_pct_fields + POWER_FIELDS}, "quality": root["quality"]}
+    root_summary = {"hier_name": root_path, "level": 0, "metrics": {key: root[key] for key in active_count_fields + active_area_fields + active_pct_fields + active_power_fields}, "quality": root["quality"]}
     structure = {path: {key: row[key] for key in active_structure_fields} for path, row in rows.items()}
     contract = {
         "version": 1, "metadata": metadata.model_dump(mode="python"),

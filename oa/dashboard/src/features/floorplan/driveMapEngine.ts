@@ -6,7 +6,7 @@
  *  - `./heatmap/driveHotspotsAndRankings`: Top-5 spatial hotspot clustering & per-module rankings
  */
 
-import type { CellPackDriveChannelName, CellPackStore } from './cellPack'
+import type { CellPackDriveChannelName, CellPackKindDriveChannelName, CellPackStore } from './cellPack'
 import type { ComputedDensityMap } from './densityMap'
 import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
 import {
@@ -89,6 +89,10 @@ export function computeDriveStrengthMap(
   const minPct = Math.max(0, Math.min(100, Math.round(opts.driveMinPct || 0)))
   const relativeScale = opts.relativeScale ?? true
   const excludeClock = Boolean(opts.excludeClock)
+  const cellScope = opts.cellScope ?? 'all'
+  const wantKindDrvPrefix: 'comb' | 'ff' | null =
+    cellScope === 'comb' ? 'comb' : (cellScope === 'ff' || cellScope === 'seq') ? 'ff' : null
+  const useKindDriveRaster = Boolean(wantKindDrvPrefix && cellPackStore?.isKindDriveRasterReady && cellPackStore.index.kind_drive_raster)
   const compareScene = opts.compareScene ?? null
   const compareCellPackStore = opts.compareCellPackStore ?? null
 
@@ -113,12 +117,15 @@ export function computeDriveStrengthMap(
     ? dGrids!.logic_d8_plus!
     : null
 
-  const driveRasterIndex = cellPackStore?.isDriveRasterReady ? (cellPackStore.index.drive_raster ?? null) : null
+  const driveRasterIndex = useKindDriveRaster
+    ? (cellPackStore?.index.kind_drive_raster ?? null)
+    : (cellPackStore?.isDriveRasterReady ? (cellPackStore.index.drive_raster ?? null) : null)
   const hasDriveRasterClock = Boolean(
-    driveRasterIndex && (
-      driveRasterIndex.channels.includes('clk_d4_d7')
-      || driveRasterIndex.channels.includes('clk_d8_plus')
-      || driveRasterIndex.channels.includes('clk_other')
+    !useKindDriveRaster
+    && driveRasterIndex && (
+      (driveRasterIndex.channels as string[]).includes('clk_d4_d7')
+      || (driveRasterIndex.channels as string[]).includes('clk_d8_plus')
+      || (driveRasterIndex.channels as string[]).includes('clk_other')
     ),
   )
   let hasClockSplit = Boolean(hasDriveRasterClock || rawLogicD4)
@@ -207,9 +214,9 @@ export function computeDriveStrengthMap(
     halfW: number; halfH: number
   } | null = null
 
-  // Path 0 (v3 priority): Native square-physical-pixel Drive-Strength raster from `DAFPCELL` v3 (`index.drive_raster`).
-  if (cellPackStore?.isDriveRasterReady && driveRasterIndex) {
-    const idx = cellPackStore.index
+  // Path 0 (v3 priority): Native square-physical-pixel Drive-Strength raster from `DAFPCELL` v3 (`index.drive_raster` or scoped `index.kind_drive_raster`).
+  if ((useKindDriveRaster || cellPackStore?.isDriveRasterReady) && driveRasterIndex) {
+    const idx = cellPackStore!.index
     const [drw, drh] = driveRasterIndex.raster
     const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
     const invDbu = 1 / idx.dbu
@@ -229,7 +236,30 @@ export function computeDriveStrengthMap(
     const chOther = new Float32Array(nPix)
 
     const splatDrv = (chName: CellPackDriveChannelName, dst: Float32Array): boolean => {
-      const blk = cellPackStore.getDriveRasterChannel(chName)
+      if (useKindDriveRaster && wantKindDrvPrefix) {
+        if (chName === 'clk_d4_d7' || chName === 'clk_d8_plus' || chName === 'clk_other') return false
+        const kName = `${wantKindDrvPrefix}_${chName}` as CellPackKindDriveChannelName
+        const blk = cellPackStore!.getKindDriveRasterChannel(kName)
+        if (!blk) return false
+        let anyNz = false
+        for (let py = 0; py < blk.bh; py++) {
+          const gy = blk.by + py
+          if (gy < 0 || gy >= drh) continue
+          const srcRow = py * blk.bw
+          const dstRow = gy * drw
+          for (let px = 0; px < blk.bw; px++) {
+            const gx = blk.bx + px
+            if (gx < 0 || gx >= drw) continue
+            const v = blk.data[srcRow + px]
+            if (v > 0) {
+              anyNz = true
+              dst[dstRow + gx] += v / 255
+            }
+          }
+        }
+        return anyNz
+      }
+      const blk = cellPackStore!.getDriveRasterChannel(chName)
       if (!blk) return false
       let anyNz = false
       for (let py = 0; py < blk.bh; py++) {
@@ -376,8 +406,8 @@ export function computeDriveStrengthMap(
 
       let lvtNum: Float32Array | null = null
       let lvtDen: Float32Array | null = null
-      const vtIdx = cellPackStore.isVtRasterReady ? cellPackStore.index.vt_raster : null
-      if (vtIdx && vtIdx.raster[0] === drw && vtIdx.raster[1] === drh) {
+      const vtIdx = cellPackStore?.isVtRasterReady ? cellPackStore.index.vt_raster : null
+      if (cellPackStore && vtIdx && vtIdx.raster[0] === drw && vtIdx.raster[1] === drh) {
         const ln = new Float32Array(nPix)
         const ld = new Float32Array(nPix)
         let anyVt = false

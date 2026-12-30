@@ -627,6 +627,9 @@
     "query.metrics": {
       "hint": "지표 조회"
     },
+    "query.cell_composition": {
+      "hint": "Combi·F/F 면적·구성 조회"
+    },
     "query.ppa_deltas": {
       "hint": "PPA 증감 델타 조회"
     },

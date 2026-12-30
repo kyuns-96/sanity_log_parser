@@ -647,14 +647,15 @@ export function FloorplanCanvas({
 
   // 7. Live GPU Heatmaps, Routing Canvas & Zero-React GPU-Direct Camera
   const {
-    densityMap, setDensityMap, selectDensityMap, vtFilterMode, setVtFilterMode, vtSplitLlp, setVtSplitLlp,
+    densityMap, setDensityMap, selectDensityMap, heatmapCellScope, setHeatmapCellScope,
+    vtFilterMode, setVtFilterMode, vtSplitLlp, setVtSplitLlp,
     vtFocusClass, setVtFocusClass, vtCellsActive, gpuHeatmapKind, routingRenderInfo,
     vtTargetDraftPct, setVtTargetDraftPct, effectiveTargetLvtPct, vtTargetSaving,
     vtTargetSavedFlash, setVtTargetSavedFlash, canPersistTargetLvt, vtTargetDirty, commitVtTarget,
     driveFocusBucket, setDriveFocusBucket, driveMinPct, setDriveMinPct,
     driveRelativeScale, setDriveRelativeScale, driveExcludeClock, setDriveExcludeClock,
     driveShowHotspots, setDriveShowHotspots, routingLayerId, setRoutingLayerId, routingMinPct, setRoutingMinPct,
-    hasVtData, hasDriveData, hasPowerData, hasPpaAreaDelta, hasPpaPowerDelta,
+    hasKindRatioData, hasVtData, hasDriveData, hasPowerData, hasPpaAreaDelta, hasPpaPowerDelta,
     allCellNodeIds, densityDeltaResult, densityMapResult, vtLegendSpec, routingHeatmapResult,
     cellHoverZoomReady, cellHoverLayers, vtColorOverlay, heatmapGpuOverlay,
     getEffectiveCamera, commitLiveCameraNow, driveLiveCamera, clientToUm, snap, zoomAt,
@@ -749,6 +750,7 @@ export function FloorplanCanvas({
 
   // 12. Imperative Canvas Handle
   const canvasAuxSnapshot = {
+    heatmapCellScope, hasKindRatioData,
     vtFilterMode, vtSplitLlp, vtFocusClass, effectiveTargetLvtPct, targetLvtPct: targetLvtPct ?? null,
     driveFocusBucket, driveMinPct, driveRelativeScale, driveExcludeClock, driveShowHotspots,
     hasVtData, hasDriveData, routingLayerId, routingMinPct, modLegendOpen, ctsLegendOpen,
@@ -809,7 +811,7 @@ export function FloorplanCanvas({
     canvasOpsRef, setDensityMap, setView, setCellLabelMode, setGroupPillOffsets, setGroupFlowArcOffsets,
     setHoveredName, setHoveredPinId, setHoveredModule, releaseViewSyncSuppression,
     suppressCameraBroadcastRef, centerX, centerY, canvasAuxRef,
-    setVtFocusClass, setVtFilterMode, setDriveFocusBucket, setDriveMinPct, setDriveRelativeScale,
+    setHeatmapCellScope, setVtFocusClass, setVtFilterMode, setDriveFocusBucket, setDriveMinPct, setDriveRelativeScale,
     setDriveExcludeClock, setDriveShowHotspots, setRoutingLayerId, setRoutingMinPct,
     setModLegendOpen, setCtsLegendOpen, setPtPanelOpen, setShowPhysicalPins, setPinColorMode,
     setNetRouteEnabled, setNetRouteMode, setNetRouteDiffTick, setNetRouteShowVias,
@@ -1023,6 +1025,7 @@ export function FloorplanCanvas({
         setDisplayMenuTab={setDisplayMenuTab} layersOn={layersOn} layerItems={layerItems}
         renderViewerPresetPanel={renderViewerPresetPanel} displayMenuTab={displayMenuTab}
         viewerPresetCount={viewerPresetCount} scene={scene} colorBy={colorBy} onColorByChange={onColorByChange}
+        hasKindRatioData={hasKindRatioData} heatmapCellScope={heatmapCellScope}
         hasVtData={hasVtData} hasDriveData={hasDriveData} hasPowerData={hasPowerData}
         hasPpaAreaDelta={hasPpaAreaDelta} hasPpaPowerDelta={hasPpaPowerDelta}
         hasRoutingPack={hasRoutingPack} routingGridCols={routingGridCols} routingGridRows={routingGridRows}
@@ -1245,6 +1248,8 @@ export function FloorplanCanvas({
           densityMapResult={densityMapResult} densityMap={densityMap}
           vtCellsActive={vtCellsActive && densityMap === 'vt_ratio'} gpuHeatmapKind={gpuHeatmapKind}
           routingRenderInfo={routingRenderInfo} selectDensityMap={selectDensityMap}
+          hasKindRatioData={hasKindRatioData} heatmapCellScope={heatmapCellScope}
+          setHeatmapCellScope={setHeatmapCellScope}
           hasVtData={hasVtData} hasDriveData={hasDriveData} canPersistTargetLvt={canPersistTargetLvt}
           vtTargetDraftPct={vtTargetDraftPct} setVtTargetDraftPct={setVtTargetDraftPct}
           effectiveTargetLvtPct={effectiveTargetLvtPct} vtTargetSaving={vtTargetSaving}

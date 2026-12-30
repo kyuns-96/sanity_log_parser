@@ -53,16 +53,17 @@ ALLOWED_LAYERS = frozenset({
     "pins", "pinLabels", "datapaths", "reviewPins", "diffOverlay",
 })
 ALLOWED_DENSITY_MODES = frozenset({
-    "off", "cell_fc", "vt_ratio", "drive_strength", "routing_density",
+    "off", "cell_fc", "cell_kind_ratio", "vt_ratio", "drive_strength", "routing_density",
     "power_density", "ppa_area_delta", "ppa_power_delta",
 })
+ALLOWED_HEATMAP_CELL_SCOPES = frozenset({"all", "comb", "ff", "seq", "lat", "clk"})
 ALLOWED_CTS_COLORS = frozenset({"depth", "subtree", "icg", "latency", "skew", "slew", "clock", "bound"})
 ALLOWED_VT_FILTER_MODES = frozenset({"all", "over", "near"})
 ALLOWED_VT_FOCUS_CLASSES = frozenset({"all", "ulvt", "lvt", "lvtllp", "svt", "rvt", "hvt"})
 ALLOWED_DRIVE_FOCUS_BUCKETS = frozenset({
     "all", "mean", "sub1x", "d1_d3", "d4_plus", "d8_plus", "lvt_x_drive", "delta",
 })
-ALLOWED_CELL_KIND_FILTERS = frozenset({"all", "ff", "lat", "seq", "std"})
+ALLOWED_CELL_KIND_FILTERS = frozenset({"all", "comb", "ff", "lat", "seq", "clk", "std"})
 ALLOWED_PMK_KINDS = frozenset({"ls", "els", "iso", "aon", "ret", "psw", "other"})
 ALLOWED_BLOCKAGE_KINDS = frozenset({"soft_blockage", "blockage", "partial_blockage"})
 ALLOWED_PT_ACTIONS = frozenset({

@@ -18,6 +18,7 @@ from typing import Any
 
 from ._pack_common import compute_lef_seed_pmk_sizes_um, compute_lef_seed_sizes_dbu
 from ._rust_accel import require_rust_accel
+from .cell_composition import build_scene_composition_stats
 from .cell_name_pack import BuiltCellNamePack, assemble_cell_name_pack_from_rust
 from .cell_pack import (
     BuiltCellPack,
@@ -138,6 +139,12 @@ def _assemble_floorplan_scene_and_packs(
     ignored_cell_count: int,
     ff_cell_count: int,
     lat_cell_count: int,
+    clk_cell_count: int = 0,
+    ff_cell_area: float = 0.0,
+    lat_cell_area: float = 0.0,
+    clk_cell_area: float = 0.0,
+    kind_vt_areas: list[list[float]] | None = None,
+    kind_drv_areas: list[list[float]] | None = None,
     pmk_stats: dict[str, Any],
     built_cell_pack: BuiltCellPack | None,
     built_cell_name_pack: BuiltCellNamePack | None,
@@ -365,6 +372,24 @@ def _assemble_floorplan_scene_and_packs(
             "std_cell_area_um2": round(std_cell_area, 2),
             "ignored_cell_count": ignored_cell_count,
             "macro_area_um2": round(macro_area, 2),
+            **(
+                build_scene_composition_stats(
+                    std_cell_count=std_cell_count,
+                    std_cell_area=std_cell_area,
+                    ff_cell_count=ff_cell_count,
+                    lat_cell_count=lat_cell_count,
+                    clk_cell_count=clk_cell_count,
+                    ff_cell_area=ff_cell_area,
+                    lat_cell_area=lat_cell_area,
+                    clk_cell_area=clk_cell_area,
+                    macro_area=macro_area,
+                    die_area=die_area,
+                    kind_vt_areas=kind_vt_areas,
+                    kind_drv_areas=kind_drv_areas,
+                )
+                if std_cell_count > 0 and std_cell_area > 0.0
+                else {}
+            ),
             **pmk_stats,
             **(
                 {
@@ -781,6 +806,12 @@ def parse_def_with_all_packs(
     ignored_cell_count = int(rs_comp["ignored_count"])
     ff_cell_count = int(rs_comp["ff_count"])
     lat_cell_count = int(rs_comp["lat_count"])
+    clk_cell_count = int(rs_comp.get("clk_count") or 0)
+    ff_cell_area = float(rs_comp.get("ff_area") or 0.0)
+    lat_cell_area = float(rs_comp.get("lat_area") or 0.0)
+    clk_cell_area = float(rs_comp.get("clk_area") or 0.0)
+    kind_vt_areas_rs = rs_comp.get("kind_vt_areas")
+    kind_drv_areas_rs = rs_comp.get("kind_drv_areas")
     density = list(rs_comp["density"])
     vt_arrs = rs_comp["vt"]
     vt_lvt = list(vt_arrs[0])
@@ -959,6 +990,12 @@ def parse_def_with_all_packs(
         ignored_cell_count=ignored_cell_count,
         ff_cell_count=ff_cell_count,
         lat_cell_count=lat_cell_count,
+        clk_cell_count=clk_cell_count,
+        ff_cell_area=ff_cell_area,
+        lat_cell_area=lat_cell_area,
+        clk_cell_area=clk_cell_area,
+        kind_vt_areas=kind_vt_areas_rs,
+        kind_drv_areas=kind_drv_areas_rs,
         pmk_stats=pmk_stats_rs,
         built_cell_pack=built_cell_pack_rs,
         built_cell_name_pack=built_cell_name_pack_rs,

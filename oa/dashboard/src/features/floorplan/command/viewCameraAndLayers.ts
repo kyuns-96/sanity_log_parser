@@ -370,6 +370,7 @@ export async function executeViewCameraAndLayersAction(
             ? resolveRoutingLayerId(p.routingPackStore, action.routingLayer)
             : null
           p.canvasHandle.setHeatmapOptions({
+            ...(action.cellScope !== undefined ? { cellScope: action.cellScope } : {}),
             ...(action.vtMinLvtPct !== undefined ? { vtMinLvtPct: action.vtMinLvtPct } : {}),
             ...(action.vtSplitLlp !== undefined ? { vtSplitLlp: action.vtSplitLlp } : {}),
             ...(action.vtFocusClass !== undefined ? { vtFocusClass: action.vtFocusClass } : {}),

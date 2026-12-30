@@ -27,17 +27,36 @@ export const CELL_NAME_PACK_MAGIC = 'DAFPNAME'
 export const CELL_NAME_PACK_HEADER_SIZE = 16
 
 export type CellNameKind = 'std' | 'ff' | 'lat'
-export type CellKindFilter = 'all' | CellNameKind | 'seq'
+export type CellKindFilter = 'all' | CellNameKind | 'seq' | 'comb' | 'clk'
 export const CELL_KIND_CODE_STD = 0
 export const CELL_KIND_CODE_FF = 1
 export const CELL_KIND_CODE_LAT = 2
 export const CELL_KIND_BY_CODE: readonly CellNameKind[] = ['std', 'ff', 'lat'] as const
 
+/**
+ * 4-bit physical cell scope mask used by `CellPackStore`, `CellPlacementRenderer`, and `PinOverlayRenderer`:
+ *   bit 0 (1) = pure combinational (`kind === 0 && !isClock`)
+ *   bit 1 (2) = flip-flop (`kind === 1`)
+ *   bit 2 (4) = latch (`kind === 2`)
+ *   bit 3 (8) = clock cell (`kind === 0 && isClock`)
+ */
+export function cellKindFilterToScopeMask(kindFilter?: CellKindFilter): number {
+  if (kindFilter === 'comb') return 1
+  if (kindFilter === 'ff') return 2
+  if (kindFilter === 'lat') return 4
+  if (kindFilter === 'seq') return 6
+  if (kindFilter === 'clk') return 8
+  if (kindFilter === 'std') return 9 // comb | clk
+  return 15
+}
+
 function kindFilterToMask(kindFilter?: CellKindFilter): number {
   if (kindFilter === 'ff') return 1 << CELL_KIND_CODE_FF
   if (kindFilter === 'lat') return 1 << CELL_KIND_CODE_LAT
   if (kindFilter === 'seq') return (1 << CELL_KIND_CODE_FF) | (1 << CELL_KIND_CODE_LAT)
-  if (kindFilter === 'std') return 1 << CELL_KIND_CODE_STD
+  // DAFPNAME stores only 3 functional kinds (`std`, `ff`, `lat`) without clock bit,
+  // so `comb` and `clk` both narrow name searches to `std` cells.
+  if (kindFilter === 'std' || kindFilter === 'comb' || kindFilter === 'clk') return 1 << CELL_KIND_CODE_STD
   return 7
 }
 

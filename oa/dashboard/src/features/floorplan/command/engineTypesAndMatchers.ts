@@ -10,8 +10,8 @@ import type { PinColorMode } from '../pinGl'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import type { RoutingPackStore } from '../routingPack'
-import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
-import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type HeatmapCellScope, type VtFilterMode, type VtFocusClass } from '../densityMap'
+import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanCellCompositionData, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
 import { type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
@@ -44,6 +44,7 @@ export interface PaneCommandAccessor {
   contextText: string
   scene: FloorplanScene | null
   metrics: FloorplanMetricsData | null
+  cellComposition?: FloorplanCellCompositionData | null
   cellPackStore: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
   pinPackStore?: PinPackStore | null
@@ -406,6 +407,7 @@ export interface PaneUndoSnapshot {
     vtFocusClass: VtFocusClass
     vtFilterMode: VtFilterMode
     targetLvtPct?: number | null
+    heatmapCellScope?: HeatmapCellScope
     driveFocusBucket: DriveFocusBucket
     driveMinPct: number
     driveRelativeScale: boolean

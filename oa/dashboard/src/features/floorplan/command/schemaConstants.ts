@@ -2,7 +2,7 @@
 import aiCommandCatalog from './aiCommandCatalog.json'
 import type { CanvasLayerKey, CanvasTool } from '../FloorplanCanvas'
 import type { BlockageKind, ColorBy, Orient } from '../floorplanApi'
-import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
+import type { DensityMapMode, DriveFocusBucket, HeatmapCellScope, VtFilterMode, VtFocusClass } from '../densityMap'
 import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
 import type { CellKindFilter } from '../cellNamePack'
 import { PMK_KIND_ORDER, type PmkKind } from '../pmkPack'
@@ -75,11 +75,12 @@ export const VALID_LAYERS = new Set<CanvasLayerKey>([
   'diffOverlay',
 ])
 export const VALID_COLOR_BY = new Set<ColorBy>(['kind', 'bist'])
-export const VALID_DENSITY_MODES = new Set<DensityMapMode>(['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density', 'power_density', 'ppa_area_delta', 'ppa_power_delta'])
+export const VALID_DENSITY_MODES = new Set<DensityMapMode>(['off', 'cell_fc', 'cell_kind_ratio', 'vt_ratio', 'drive_strength', 'routing_density', 'power_density', 'ppa_area_delta', 'ppa_power_delta'])
+export const VALID_HEATMAP_CELL_SCOPES = new Set<HeatmapCellScope>(['all', 'comb', 'ff', 'seq', 'lat', 'clk'])
 export const VALID_VT_FOCUS_CLASSES = new Set<VtFocusClass>(['all', 'lvt', 'lvt_llp', 'rvt', 'rvt_llp', 'hvt', 'hvt_llp'])
 export const VALID_VT_FILTER_MODES = new Set<VtFilterMode>(['all', 'near', 'over'])
 export const VALID_DRIVE_BUCKETS = new Set<DriveFocusBucket>(['all', 'mean', 'sub1x', 'd1_d3', 'd4_plus', 'd8_plus', 'lvt_x_drive', 'delta'])
-export const VALID_CELL_KIND_FILTERS = new Set<CellKindFilter>(['all', 'ff', 'lat', 'seq', 'std'])
+export const VALID_CELL_KIND_FILTERS = new Set<CellKindFilter>(['all', 'comb', 'ff', 'lat', 'seq', 'clk', 'std'])
 export const VALID_PMK_KINDS = new Set<PmkKind>(PMK_KIND_ORDER)
 export const VALID_BLOCKAGE_KINDS = new Set<BlockageKind>(['soft_blockage', 'blockage', 'partial_blockage'])
 export const VALID_LABEL_MODES = new Set(['auto', 'number', 'focus', 'off'])

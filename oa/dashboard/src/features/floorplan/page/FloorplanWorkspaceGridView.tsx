@@ -28,7 +28,7 @@ import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
-import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanCellCompositionData, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import type {
   InstanceStdUtilResult,
@@ -358,6 +358,7 @@ export interface FloorplanWorkspaceGridViewProps {
   openPublishDialog: () => void
   detailLoadSeq: number
   onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
+  cellComposition?: FloorplanCellCompositionData | null
   ppaContext?: FloorplanPpaContext | null
   onHighlightPpaFindings?: (verdicts?: string[]) => void
   onOpenPpaSplitCompare?: () => void
@@ -673,6 +674,7 @@ export function FloorplanWorkspaceGridView({
   openPublishDialog,
   detailLoadSeq,
   onTopBusResolvedColors,
+  cellComposition = null,
   ppaContext = null,
   onHighlightPpaFindings,
   onOpenPpaSplitCompare,
@@ -1397,6 +1399,7 @@ export function FloorplanWorkspaceGridView({
               onBlockageDrawKindChange={isSecondaryFocused ? undefined : setBlockageDrawKind}
               onEnsureHaloLayerOn={isSecondaryFocused ? undefined : handleEnsureHaloLayerOn}
               metrics={isSecondaryFocused ? focusedSecondaryBinding!.metrics : (detail?.metrics || null)}
+              cellComposition={isSecondaryFocused ? (focusedSecondaryBinding!.cellComposition ?? null) : cellComposition}
               ppaContext={isSecondaryFocused ? null : ppaContext}
               onHighlightPpaFindings={isSecondaryFocused ? undefined : onHighlightPpaFindings}
               onOpenPpaSplitCompare={isSecondaryFocused ? undefined : onOpenPpaSplitCompare}

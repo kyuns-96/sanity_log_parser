@@ -8,6 +8,7 @@ import {
 } from './mermaidDataPath'
 import type {
   ChecklistViewConfig,
+  FloorplanCellCompositionData,
   FloorplanScene,
   FloorplanVersionDetail,
 } from './api/types'
@@ -310,4 +311,59 @@ export async function floorplanRequest<T>(
     }
   }
   return res
+}
+
+export function extractSceneCellComposition(
+  scene: FloorplanScene | null | undefined,
+  fpVersionId = '',
+): FloorplanCellCompositionData | null {
+  if (!scene?.stats) return null
+  const raw = (scene.stats as unknown as Record<string, unknown>).cell_composition
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, unknown>
+  const den = obj.denominators as FloorplanCellCompositionData['denominators'] | undefined
+  if (!den || !obj.ff || !obj.comb || !obj.all) return null
+  return {
+    fp_version_id: fpVersionId,
+    source: 'scene_stats',
+    has_area_breakdown: true,
+    has_clock_split: Boolean(obj.has_clock_split),
+    has_attr_breakdown: Boolean(obj.has_attr_breakdown),
+    denominators: den,
+    totals: {
+      comb: obj.comb as FloorplanCellCompositionData['totals']['comb'],
+      ff: obj.ff as FloorplanCellCompositionData['totals']['ff'],
+      lat: obj.lat as FloorplanCellCompositionData['totals']['lat'],
+      clk: obj.clk as FloorplanCellCompositionData['totals']['clk'],
+      seq: obj.seq as FloorplanCellCompositionData['totals']['seq'],
+      all: obj.all as FloorplanCellCompositionData['totals']['all'],
+    },
+    modules: [],
+    hier_depth: 0,
+  }
+}
+
+export async function fetchVersionCellComposition(
+  authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>,
+  fpVersionId: string,
+  opts?: {
+    pattern?: string
+    sortBy?: 'ff_area' | 'ff_area_pct' | 'comb_area' | 'total_area' | 'ff_count'
+    limit?: number
+    maxDepth?: number
+  },
+  signal?: AbortSignal,
+): Promise<FloorplanCellCompositionData> {
+  const qs = new URLSearchParams()
+  if (opts?.pattern) qs.set('pattern', opts.pattern)
+  if (opts?.sortBy) qs.set('sort_by', opts.sortBy)
+  if (opts?.limit !== undefined) qs.set('limit', String(opts.limit))
+  if (opts?.maxDepth !== undefined) qs.set('max_depth', String(opts.maxDepth))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return floorplanRequest<FloorplanCellCompositionData>(
+    authRequest,
+    `/versions/${encodeURIComponent(fpVersionId)}/cell-composition${suffix}`,
+    undefined,
+    signal,
+  )
 }

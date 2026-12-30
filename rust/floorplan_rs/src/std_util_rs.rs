@@ -35,6 +35,7 @@ struct ModRegion {
 }
 
 type UtilTuple = (f64, f64, f64, f64, f64);
+type UtilKindTuple = (f64, f64, f64, f64, f64, f64, f64, f64, f64);
 
 /// Detect whether `pts` forms an axis-aligned rectangle `[x0, y0, x1, y1]`.
 fn is_axis_aligned_rect(pts: &[(f64, f64)]) -> Option<(f64, f64, f64, f64)> {
@@ -334,14 +335,16 @@ pub struct RsStdUtilContext {
     in_die: Vec<u8>,
     blocked: Vec<u8>,
     total_std_cov: Vec<f32>,
+    kind_cov: Option<[Vec<f32>; 4]>,
     cov_by_node: FxHashMap<u32, DecodedCovBlock>,
     scene_die_bbox: (f64, f64, f64, f64),
     module_regions: Vec<ModRegion>,
     root_result: Option<UtilTuple>,
+    root_kind_result: Option<UtilKindTuple>,
 }
 
 impl RsStdUtilContext {
-    fn eval_one(
+    fn eval_one_full(
         &self,
         is_root: bool,
         ids: &[u32],
@@ -349,9 +352,14 @@ impl RsStdUtilContext {
         merge_radius_um: f64,
         outlier_max_share_pct: f64,
         outlier_max_cells: u64,
-    ) -> Option<UtilTuple> {
+    ) -> Option<UtilKindTuple> {
         if is_root {
-            return self.root_result;
+            if let Some(rk) = self.root_kind_result {
+                return Some(rk);
+            }
+            return self
+                .root_result
+                .map(|(a, b, c, d, e)| (a, b, c, d, e, -1.0, -1.0, -1.0, -1.0));
         }
         if ids.is_empty() || self.rw == 0 || self.rh == 0 {
             return None;
@@ -574,8 +582,10 @@ impl RsStdUtilContext {
             px_count: usize,
             self_cov_sum: f64,
             total_std_cov_sum: f64,
+            kind_cov_sums: [f64; 4],
         }
         let mut islands: Vec<RawIsland> = Vec::new();
+        let kind_cov_ref = self.kind_cov.as_ref();
 
         for ly in 0..sub_h {
             let row = ly * sub_w;
@@ -594,6 +604,7 @@ impl RsStdUtilContext {
                 let mut px_count = 0usize;
                 let mut self_sum = 0.0f64;
                 let mut total_sum = 0.0f64;
+                let mut kind_sums = [0.0f64; 4];
 
                 while head < queue.len() {
                     let cur = queue[head];
@@ -607,6 +618,12 @@ impl RsStdUtilContext {
                     let tc = self.total_std_cov[gi] as f64;
                     self_sum += sc;
                     total_sum += sc.max(tc);
+                    if let Some(kc) = kind_cov_ref {
+                        kind_sums[0] += kc[0][gi] as f64;
+                        kind_sums[1] += kc[1][gi] as f64;
+                        kind_sums[2] += kc[2][gi] as f64;
+                        kind_sums[3] += kc[3][gi] as f64;
+                    }
 
                     let y_lo = cy.saturating_sub(1);
                     let y_hi = (cy + 1).min(sub_h - 1);
@@ -633,6 +650,7 @@ impl RsStdUtilContext {
                         px_count,
                         self_cov_sum: self_sum,
                         total_std_cov_sum: total_sum,
+                        kind_cov_sums: kind_sums,
                     });
                 }
             }
@@ -652,6 +670,7 @@ impl RsStdUtilContext {
         let mut sum_plc_px = 0usize;
         let mut sum_total_std_cov = 0.0f64;
         let mut sum_self_std_cov = 0.0f64;
+        let mut sum_kind_cov = [0.0f64; 4];
 
         for (idx, isl) in islands.iter().enumerate() {
             let share_frac = if island_self_total > 0.0 {
@@ -677,6 +696,9 @@ impl RsStdUtilContext {
                 sum_plc_px += isl.px_count;
                 sum_total_std_cov += isl.total_std_cov_sum;
                 sum_self_std_cov += isl.self_cov_sum;
+                for k in 0..4 {
+                    sum_kind_cov[k] += isl.kind_cov_sums[k];
+                }
             }
         }
 
@@ -689,13 +711,54 @@ impl RsStdUtilContext {
         let effective_total_util_pct = ((total_std_area_um2 / placeable_area_um2) * 100.0).min(100.0);
         let effective_self_util_pct = ((self_std_area_um2 / placeable_area_um2) * 100.0).min(100.0);
 
+        let (comb_u, ff_u, lat_u, clk_u) = if kind_cov_ref.is_some() {
+            let k_tot: f64 = sum_kind_cov.iter().sum();
+            if k_tot > 1e-9 {
+                let scale = effective_total_util_pct / k_tot;
+                (
+                    (sum_kind_cov[0] * scale).min(100.0),
+                    (sum_kind_cov[1] * scale).min(100.0),
+                    (sum_kind_cov[2] * scale).min(100.0),
+                    (sum_kind_cov[3] * scale).min(100.0),
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            }
+        } else {
+            (-1.0, -1.0, -1.0, -1.0)
+        };
+
         Some((
             effective_total_util_pct,
             effective_self_util_pct,
             total_std_area_um2,
             self_std_area_um2,
             placeable_area_um2,
+            comb_u,
+            ff_u,
+            lat_u,
+            clk_u,
         ))
+    }
+
+    fn eval_one(
+        &self,
+        is_root: bool,
+        ids: &[u32],
+        total_cells: u64,
+        merge_radius_um: f64,
+        outlier_max_share_pct: f64,
+        outlier_max_cells: u64,
+    ) -> Option<UtilTuple> {
+        self.eval_one_full(
+            is_root,
+            ids,
+            total_cells,
+            merge_radius_um,
+            outlier_max_share_pct,
+            outlier_max_cells,
+        )
+        .map(|(a, b, c, d, e, _, _, _, _)| (a, b, c, d, e))
     }
 }
 
@@ -703,6 +766,26 @@ impl RsStdUtilContext {
 impl RsStdUtilContext {
     #[new]
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        rw,
+        rh,
+        die_x0,
+        die_y0,
+        die_w,
+        die_h,
+        die_polygon,
+        macro_polys,
+        halo_polys,
+        hard_blk_polys,
+        soft_blk_polys,
+        source_is_cell_pack,
+        cov_blocks,
+        scene_die_bbox,
+        density_grid_size,
+        density_grid,
+        module_regions,
+        kind_blocks=None
+    ))]
     fn new(
         py: Python<'_>,
         rw: usize,
@@ -722,6 +805,7 @@ impl RsStdUtilContext {
         density_grid_size: usize,
         density_grid: Vec<u16>,
         module_regions: Vec<(f64, usize, bool, Vec<(usize, usize, u32)>)>,
+        kind_blocks: Option<Vec<(u8, usize, usize, usize, usize, Vec<u8>)>>,
     ) -> PyResult<Self> {
         if rw == 0 || rh == 0 || rw > 2048 || rh > 2048 {
             return Err(PyValueError::new_err("Raster dimensions must be within 1..2048."));
@@ -895,14 +979,58 @@ impl RsStdUtilContext {
                 }
             }
 
+            // 3b. Optional 4-channel kind_raster (`0=comb, 1=ff, 2=lat, 3=clk`) aligned with `(rw, rh)`
+            let mut kind_cov: Option<[Vec<f32>; 4]> = None;
+            if effective_cell_pack {
+                if let Some(ref kblks) = kind_blocks {
+                    if !kblks.is_empty() {
+                        let mut karr: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0f32; total_px]);
+                        let mut any_k = false;
+                        for (kidx, bx, by, bw, bh, zbytes) in kblks {
+                            let ki = *kidx as usize;
+                            if ki >= 4 || *bw == 0 || *bh == 0 {
+                                continue;
+                            }
+                            let Some(expected) = bw.checked_mul(*bh) else { continue };
+                            let Ok(raw) = inflate_cov_block(zbytes, expected) else { continue };
+                            any_k = true;
+                            for py_i in 0..*bh {
+                                let gy = *by + py_i;
+                                if gy >= rh { continue; }
+                                let srow = py_i * (*bw);
+                                let drow = gy * rw;
+                                for px_i in 0..*bw {
+                                    let gx = *bx + px_i;
+                                    if gx >= rw { continue; }
+                                    let v = raw[srow + px_i];
+                                    if v > 0 {
+                                        karr[ki][drow + gx] = (karr[ki][drow + gx] + (v as f32) / 255.0).min(1.0);
+                                    }
+                                }
+                            }
+                        }
+                        if any_k {
+                            kind_cov = Some(karr);
+                        }
+                    }
+                }
+            }
+
             // 4. Whole-die root STD utilization summary
             let mut plc_px = 0usize;
             let mut std_sum = 0.0f64;
+            let mut root_k_sums = [0.0f64; 4];
             for i in 0..total_px {
                 if in_die[i] == 0 {
                     continue;
                 }
                 std_sum += total_std_cov[i] as f64;
+                if let Some(ref kc) = kind_cov {
+                    root_k_sums[0] += kc[0][i] as f64;
+                    root_k_sums[1] += kc[1][i] as f64;
+                    root_k_sums[2] += kc[2][i] as f64;
+                    root_k_sums[3] += kc[3][i] as f64;
+                }
                 if (blocked[i] & PLACEABLE_EXCLUSION_MASK) == 0 {
                     plc_px += 1;
                 }
@@ -915,6 +1043,19 @@ impl RsStdUtilContext {
             } else {
                 None
             };
+            let root_kind_result = root_result.map(|(u, su, sa, ssa, pa)| {
+                if kind_cov.is_some() {
+                    let kt: f64 = root_k_sums.iter().sum();
+                    if kt > 1e-9 {
+                        let sc = u / kt;
+                        (u, su, sa, ssa, pa, (root_k_sums[0] * sc).min(100.0), (root_k_sums[1] * sc).min(100.0), (root_k_sums[2] * sc).min(100.0), (root_k_sums[3] * sc).min(100.0))
+                    } else {
+                        (u, su, sa, ssa, pa, 0.0, 0.0, 0.0, 0.0)
+                    }
+                } else {
+                    (u, su, sa, ssa, pa, -1.0, -1.0, -1.0, -1.0)
+                }
+            });
 
             let parsed_regions: Vec<ModRegion> = module_regions
                 .into_iter()
@@ -939,10 +1080,12 @@ impl RsStdUtilContext {
                 in_die,
                 blocked,
                 total_std_cov,
+                kind_cov,
                 cov_by_node,
                 scene_die_bbox,
                 module_regions: parsed_regions,
                 root_result,
+                root_kind_result,
             })
         });
 
@@ -952,6 +1095,11 @@ impl RsStdUtilContext {
     #[getter]
     fn source_is_cell_pack(&self) -> bool {
         self.source_is_cell_pack
+    }
+
+    #[getter]
+    fn has_kind_cov(&self) -> bool {
+        self.kind_cov.is_some()
     }
 
     #[pyo3(signature = (queries, merge_radius_um=12.0, outlier_max_share_pct=2.0, outlier_max_cells=30))]
@@ -970,6 +1118,26 @@ impl RsStdUtilContext {
             queries
                 .par_iter()
                 .map(|(is_root, ids, total_cells)| self.eval_one(*is_root, ids, *total_cells, mr, os, oc))
+                .collect()
+        })
+    }
+
+    #[pyo3(signature = (queries, merge_radius_um=12.0, outlier_max_share_pct=2.0, outlier_max_cells=30))]
+    fn evaluate_batch_with_kinds(
+        &self,
+        py: Python<'_>,
+        queries: Vec<(bool, Vec<u32>, u64)>,
+        merge_radius_um: f64,
+        outlier_max_share_pct: f64,
+        outlier_max_cells: u64,
+    ) -> Vec<Option<UtilKindTuple>> {
+        let mr = merge_radius_um.clamp(2.0, 60.0);
+        let os = outlier_max_share_pct.clamp(0.0, 25.0);
+        let oc = outlier_max_cells.min(5000);
+        py.allow_threads(|| {
+            queries
+                .par_iter()
+                .map(|(is_root, ids, total_cells)| self.eval_one_full(*is_root, ids, *total_cells, mr, os, oc))
                 .collect()
         })
     }

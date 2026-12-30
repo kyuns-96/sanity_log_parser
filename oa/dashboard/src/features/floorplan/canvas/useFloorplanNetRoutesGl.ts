@@ -10,7 +10,7 @@ import {
 } from '../netRoutePack'
 import { PinOverlayRenderer } from '../pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore } from '../pinPack'
-import type { CellKindFilter, CellNamePackStore } from '../cellNamePack'
+import { cellKindFilterToScopeMask, type CellKindFilter, type CellNamePackStore } from '../cellNamePack'
 
 export interface NetRouteClientCacheEntry {
   box: [number, number, number, number]
@@ -777,12 +777,7 @@ export function useFloorplanNetRoutesGl({
     if (!netRouteEnabled) setFocusedMatchedPinId(null)
   }, [netRouteEnabled, pinPackStore?.index.pack_id])
 
-  const cellKindMask =
-    cellKindFilter === 'ff' ? 2
-    : cellKindFilter === 'lat' ? 4
-    : cellKindFilter === 'seq' ? 6
-    : cellKindFilter === 'std' ? 1
-    : 7
+  const cellKindMask = cellKindFilterToScopeMask(cellKindFilter)
   return {
     cellKindMask,
     matchedNetPinsSummary,

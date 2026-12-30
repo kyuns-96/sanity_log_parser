@@ -228,6 +228,28 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       }
     }
 
+    case 'query.cell_composition': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const validSort = new Set(['ff_area', 'ff_area_pct', 'comb_area', 'total_area', 'ff_count'])
+      const rawSort = typeof raw.sortBy === 'string' ? raw.sortBy.trim().toLowerCase() : undefined
+      const sortBy = rawSort && validSort.has(rawSort)
+        ? (rawSort as 'ff_area' | 'ff_area_pct' | 'comb_area' | 'total_area' | 'ff_count')
+        : undefined
+      const maxDepth = asFiniteNumber(raw.maxDepth)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(maxDepth !== undefined ? { maxDepth: Math.max(0, Math.min(64, Math.trunc(maxDepth))) } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.macros': {
       const pattern = asNonEmptyString(raw.pattern, 160)
       const master = asNonEmptyString(raw.master, 160)
@@ -829,17 +851,19 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'view.set_cell_style': return '셀 라벨 모드 변경'
     case 'view.set_ahb_highlight': return action.enabled ? 'AHB SRAM 강조' : 'AHB 강조 해제'
     case 'heatmap.set': {
+      const scopeTag = action.cellScope && action.cellScope !== 'all' ? ` [${action.cellScope.toUpperCase()}]` : ''
       if (action.mode === 'off') return '히트맵 끄기'
-      if (action.mode === 'vt_ratio') return `Vth 히트맵${action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : ''}`
+      if (action.mode === 'cell_kind_ratio') return 'Combi / F/F 면적 비율 히트맵'
+      if (action.mode === 'vt_ratio') return `Vth 히트맵${scopeTag}${action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : ''}`
       if (action.mode === 'drive_strength') {
         const parts: string[] = []
         if (action.driveFocusBucket && action.driveFocusBucket !== 'all') parts.push(action.driveFocusBucket)
         if (action.driveExcludeClock) parts.push('Clock제외')
         if (action.driveRelativeScale === false) parts.push('절대기준')
-        return `고구동 전력밀도 맵${parts.length ? ` (${parts.join(' · ')})` : ''}`
+        return `고구동 전력밀도 맵${scopeTag}${parts.length ? ` (${parts.join(' · ')})` : ''}`
       }
       if (action.mode === 'routing_density') return `Routing${action.routingLayer ? ` ${action.routingLayer}` : ''}${action.routingMinPct ? ` ≥${action.routingMinPct}%` : ''}`
-      return 'Cell Density'
+      return `Cell Density${scopeTag}`
     }
     case 'heatmap.set_delta': return action.enabled ? `밀도 Δ 비교${action.compareStep ? ` (${action.compareStep})` : ''}` : '밀도 Δ 끄기'
     case 'heatmap.save_target_lvt': return `목표 LVT ${action.targetLvtPct}% DB 저장 (확인 필요)`

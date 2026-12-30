@@ -10,7 +10,7 @@ import type {
   ModuleRegionSummary,
   PinMarker,
 } from '../floorplanApi'
-import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
+import type { DensityMapMode, DriveFocusBucket, HeatmapCellScope, VtFilterMode, VtFocusClass } from '../densityMap'
 import type { NetRouteOverlayMode } from '../netRoutePack'
 import type { MatchedNetPin } from '../pinPack'
 import type { PinColorMode } from '../pinGl'
@@ -54,6 +54,7 @@ export interface CanvasAuxStateSnapshot {
   vtFocusClass: VtFocusClass
   vtFilterMode: VtFilterMode
   targetLvtPct: number | null
+  heatmapCellScope: HeatmapCellScope
   driveFocusBucket: DriveFocusBucket
   driveMinPct: number
   driveRelativeScale: boolean
@@ -61,6 +62,7 @@ export interface CanvasAuxStateSnapshot {
   driveShowHotspots: boolean
   hasVtData: boolean
   hasDriveData: boolean
+  hasKindRatioData: boolean
   routingLayerId: number
   routingMinPct: number
   modLegendOpen: boolean
@@ -154,6 +156,7 @@ export interface CanvasHandle {
   focusBbox: (bbox: [number, number, number, number], paddingRatio?: number) => void
   fitToDie: () => void
   setHeatmapOptions: (opts: {
+    cellScope?: HeatmapCellScope
     vtMinLvtPct?: number
     vtSplitLlp?: boolean
     vtFocusClass?: VtFocusClass
@@ -314,9 +317,10 @@ export const DEFAULT_CANVAS_LAYERS: Record<LayerKey, boolean> = {
 export const KIND_ORDER: MacroKind[] = ['sram', 'macro', 'subblock']
 export const KIND_LABEL: Record<MacroKind, string> = { sram: 'SRAM', macro: 'Macro', subblock: 'Sub-block' }
 
-export const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio', 'drive_strength', 'routing_density', 'power_density', 'ppa_area_delta', 'ppa_power_delta']
+export const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'cell_kind_ratio', 'vt_ratio', 'drive_strength', 'routing_density', 'power_density', 'ppa_area_delta', 'ppa_power_delta']
 export const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [
   { mode: 'cell_fc', label: 'Cell Density' },
+  { mode: 'cell_kind_ratio', label: 'Combi/FF' },
   { mode: 'vt_ratio', label: 'Vth (LVT)' },
   { mode: 'drive_strength', label: 'Drive' },
   { mode: 'power_density', label: 'Power' },
