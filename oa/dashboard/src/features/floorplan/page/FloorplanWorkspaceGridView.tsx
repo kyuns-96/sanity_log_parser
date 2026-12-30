@@ -147,6 +147,7 @@ export interface FloorplanWorkspaceGridViewProps {
   dbLoadingLabel: string
   handlePaneCameraChange: (sourcePaneId: string, cam: CanvasCameraSnapshot) => void
   handleCanvasViewStateChange: (st: CanvasViewState) => void
+  initialLayers: Partial<Record<import('../canvas/types').CanvasLayerKey, boolean>>
   viewerTabItems: ViewerTabItem[]
   activeViewerTabId: string
   pendingViewerTabId: string | null
@@ -472,6 +473,7 @@ export function FloorplanWorkspaceGridView({
   dbLoadingLabel,
   handlePaneCameraChange,
   handleCanvasViewStateChange,
+  initialLayers,
   viewerTabItems,
   activeViewerTabId,
   pendingViewerTabId,
@@ -1044,6 +1046,7 @@ export function FloorplanWorkspaceGridView({
                       </DropdownMenu.Root>
                     ) : undefined}
                     onViewStateChange={handleCanvasViewStateChange}
+                    initialLayers={initialLayers}
                     viewerTabs={viewerTabItems}
                     activeViewerTabId={activeViewerTabId}
                     pendingViewerTabId={pendingViewerTabId}
@@ -1089,6 +1092,8 @@ export function FloorplanWorkspaceGridView({
                     onColorByChange={setColorBy}
                     ahbHighlightInsts={ahbHighlightInsts}
                     userBounds={userBounds}
+                    onUserBoundsChange={setUserBounds}
+                    versionKey={detail.fp_version.id}
                     boundAnalyses={boundAnalyses}
                     boundStdUtils={boundStdUtils}
                     stdUtilContext={stdUtilContext}

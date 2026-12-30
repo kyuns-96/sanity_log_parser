@@ -14,6 +14,8 @@ import type { PaneDbSource, PaneInitialViewConfig, SecondaryPaneController, Spli
 import { PRIMARY_PANE_ID, computeSplitLayout, createSinglePaneTree, type SplitNode } from './splitLayout'
 import type { ReuseDialogTab } from './ChecklistReuseDialog'
 import { StepProgressionPanel } from './StepProgressionPanel'
+import { rememberInspectorTab, rememberLayers, rememberedInspectorTab, rememberedLayers } from './page/viewMemory'
+import type { CanvasViewState } from './canvas/types'
 import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
 import { AutoPlacementDock } from './AutoPlacementDock'
 import { normalizeDesignStep, type DesignStep } from './designSteps'
@@ -119,7 +121,7 @@ export default function FloorplanReviewPage() {
   const [publishOpen, setPublishOpen] = useState(false)
   const [reuseOpen, setReuseOpen] = useState(false)
   const [reuseInitialTab, setReuseInitialTab] = useState<ReuseDialogTab>('project')
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('layout')
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => rememberedInspectorTab(auth.session?.user_id || ''))
   const [overrides, setOverrides] = useState<Map<string, MacroOverride>>(new Map())
   const [overallVerdict, setOverallVerdict] = useState<'PENDING' | 'PASS' | 'WARN' | 'ACTION'>('PENDING')
   const [summaryNote, setSummaryNote] = useState('')
@@ -476,6 +478,15 @@ export default function FloorplanReviewPage() {
   }, [canWrite, handleSaveBlockTargetLvt, primaryProjectKey, selectedBlockId])
 
   const userId = auth.session?.user_id || ''
+  const [initialLayers] = useState(() => rememberedLayers(userId))
+  useEffect(() => rememberInspectorTab(userId, inspectorTab), [userId, inspectorTab])
+  const { isCurrentTabWindow } = tabsCtrl
+  const syncCanvasViewState = checklistCtrl.handleCanvasViewStateChange
+  const handleCanvasViewStateChange = useCallback((view: CanvasViewState) => {
+    syncCanvasViewState(view)
+    // A checklist or custom tab keeps its own layers; only the free viewer's become the user's.
+    if (isCurrentTabWindow()) rememberLayers(userId, view)
+  }, [syncCanvasViewState, isCurrentTabWindow, userId])
   // The URL owns the open block, so every switch goes through it. Only openHome leaves the viewer.
   const openScopeNow = useCallback((nextProjectId: string, blockId?: string) => {
     const nextProject = projects.find(p => p.id === nextProjectId)
@@ -1314,7 +1325,8 @@ export default function FloorplanReviewPage() {
           isStageBackgroundLoading={isStageBackgroundLoading}
           dbLoadingLabel={dbLoadingLabel}
           handlePaneCameraChange={splitCtrl.handlePaneCameraChange}
-          handleCanvasViewStateChange={checklistCtrl.handleCanvasViewStateChange}
+          handleCanvasViewStateChange={handleCanvasViewStateChange}
+          initialLayers={initialLayers}
           viewerTabItems={tabsCtrl.viewerTabItems}
           activeViewerTabId={tabsCtrl.activeViewerTabId}
           pendingViewerTabId={tabsCtrl.pendingViewerTabId}

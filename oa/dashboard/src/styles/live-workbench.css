@@ -544,7 +544,7 @@
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress { flex: none; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; border: 0; white-space: nowrap; }
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress > details { display: none; }
   .ws-studio-workbench .ws-review-progress progress { width: 64px; }
-  .ws-studio-workbench .ws-shortcut-hint, .ws-studio-workbench .ws-review-progress > .ws-bulk-confirm-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ws-studio-workbench .ws-review-progress > .ws-bulk-confirm-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .ws-studio-workbench .ws-view-mode-toggle button { padding: 3px 8px; font-size: 12px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-toolbar { flex: 0 1 auto; flex-wrap: wrap; gap: 6px 10px; }
   .ws-studio-workbench .ws-pipeline-steps > button { min-height: 28px; padding: 2px 9px; font-size: 12.5px; }

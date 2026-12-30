@@ -341,7 +341,7 @@ export const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 export const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · 줌인 시 Shift+드래그·Shift/Ctrl+클릭 셀 다중선택 · 휠 확대/축소 · K 자 측정 · U 영역 측정 · S 영역 캡처 · F 화면 맞춤 · Esc 해제',
+  inspect: '드래그 이동 · 휠 확대/축소 · 우클릭 드래그 영역 확대 · F 화면 맞춤 · ? 단축키',
   ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 선택으로',
   util: '드래그: 사각형 영역 측정 · 변 우클릭: 꼭짓점 추가/L자 깎기 · 꼭짓점 우클릭: 제거 · 변/코너 드래그: 90° 직교 편집 · Shift+U 전체 삭제 · Esc 선택으로',
   capture: '드래그: 사각형 영역을 이미지로 클립보드 복사 · Shift+S: 현재 화면 전체 복사 · 우클릭 드래그 영역 확대 · Esc 선택으로',

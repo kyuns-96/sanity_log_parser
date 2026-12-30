@@ -1049,7 +1049,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
     case 'sandbox.set_halo': return action.reset ? '매크로 Halo 원복' : '매크로 Halo 설정'
     case 'sandbox.set_snap': return 'Sandbox 스냅/그리드 설정'
-    case 'sandbox.history': return action.direction === 'undo' ? 'Sandbox 실행 취소' : 'Sandbox 다시 실행'
+    case 'sandbox.history': return action.direction === 'undo' ? '도면 편집 실행 취소' : '도면 편집 다시 실행'
     case 'sandbox.export_tcl': return `배치 ${action.format.toUpperCase()}${action.cleanSlate ? ' (Clean-Slate)' : ''} 내보내기`
     case 'sandbox.reset': return 'Sandbox 배치 초기화'
     case 'auto_place.run': return `자동 배치 실행 (${action.mode || 'clean_slate_re_floorplan'}${action.vlmModelId ? ` · ${action.vlmModelId}` : ''}${action.enableGwtw ? ' · GWTW' : ''})`

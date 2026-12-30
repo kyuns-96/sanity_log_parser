@@ -848,6 +848,7 @@ export function TopFloorplanWorkspace({
   return (
     <div
       ref={setWorkspaceRefs}
+      data-shortcut-screen={drawing.open ? 'floorplan-drawing' : 'floorplan-top'}
       className={`fp-top-workspace${isFullscreen ? ' is-fullscreen' : ''}${inspectorResizing ? ' is-inspector-resizing' : ''}`}
       style={{ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties}
     >

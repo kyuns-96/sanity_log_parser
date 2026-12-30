@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
+import { shortcutLabel } from '@/lib/shortcuts'
+import { Toast } from '@/components/ui/toast'
+import { createEditHistory } from './canvas/editHistory'
 import { evaluateSandboxState, macroWorldPolygon, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, type ModuleLayer } from './moduleContours'
 import { FlowchartDock, flowchartFit } from './canvas/FlowchartDock'
@@ -129,6 +132,8 @@ interface FloorplanCanvasProps {
   captureViewState?: CanvasViewState | null
   initialRulers?: RulerItem[]
   onViewStateChange?: (state: CanvasViewState) => void
+  /** Layers to start with instead of the defaults. */
+  initialLayers?: Partial<Record<LayerKey, boolean>>
   activeChecklistBanner?: ActiveChecklistBanner | null
   onAddActiveChecklistView?: () => void
   onClearChecklistView?: () => void
@@ -198,6 +203,9 @@ interface FloorplanCanvasProps {
   floatingPanelZIndex?: { mod: number; cts: number; pt: number }
   onFocusFloatingPanel?: (panel: 'mod' | 'cts' | 'pt') => void
   userBounds?: UserFloorplanBound[]
+  onUserBoundsChange?: (next: UserFloorplanBound[]) => void
+  /** The version on screen: undo steps never carry over to another one. */
+  versionKey?: string
   boundAnalyses?: Map<string, BoundContainmentSummary>
   boundStdUtils?: Map<string, RegionStdUtilResult>
   stdUtilContext?: StdUtilRasterContext | null
@@ -246,7 +254,7 @@ export function FloorplanCanvas({
   ctsHoveredNodeId = null, ctsHoveredSinkIdx = null, onCtsHoverSink,
   bottomDock = null, renderViewerPresetPanel, viewerPresetCount = 0,
   stageLoading = false, stageLoadingMode = 'background', stageLoadingLabel = '',
-  canvasHandleRef, captureStageSize = null, captureViewState = null, initialRulers, onViewStateChange,
+  canvasHandleRef, captureStageSize = null, captureViewState = null, initialRulers, onViewStateChange, initialLayers,
   activeChecklistBanner = null, onAddActiveChecklistView, onClearChecklistView, onAddCustomView, customViewCount = 0,
   viewerTabs, activeViewerTabId = '', pendingViewerTabId = null,
   onSelectViewerTab, onCloseViewerTab, onAddWindowTab, onRenameViewerTab, onReorderViewerTabs,
@@ -262,7 +270,7 @@ export function FloorplanCanvas({
   onSaveProposal, isFullscreen = false, onToggleFullscreen, fullscreenContextLabel,
   fillContainer = false, isPaneActive = true, onCameraChange, onStageContextMenu, onViewerTabContextMenu,
   tabbarExtraActions, floatingNavRightSpan = 0, floatingPanelZIndex, onFocusFloatingPanel,
-  userBounds, boundAnalyses, boundStdUtils, stdUtilContext: controlledStdUtilContext,
+  userBounds, onUserBoundsChange, versionKey = '', boundAnalyses, boundStdUtils, stdUtilContext: controlledStdUtilContext,
   utilProbes: controlledUtilProbes, utilProbeResults: controlledUtilProbeResults, onUtilProbesChange,
   selectedUtilProbeId: controlledSelectedUtilProbeId, onSelectUtilProbe: onSelectUtilProbeProp,
   onInspectInstanceFromProbe, instanceUtilResult = null, instanceUtilColor,
@@ -404,10 +412,11 @@ export function FloorplanCanvas({
   const haloResizeDraftRef = useRef(haloResizeDraft); haloResizeDraftRef.current = haloResizeDraft
   const [sandboxHaloInput, setSandboxHaloInput] = useState('10')
 
-  const [layersState, setLayers] = useState<Record<LayerKey, boolean>>({
+  const [layersState, setLayers] = useState<Record<LayerKey, boolean>>(() => ({
     cellOutline: true, density: false, halo: true, bounds: true, notches: true,
     labels: false, pins: true, pinLabels: false, datapaths: false, reviewPins: false, diffOverlay: true,
-  })
+    ...initialLayers,
+  }))
   const layers = useMemo(
     () => (captureViewState ? { ...DEFAULT_CANVAS_LAYERS, ...captureViewState.layers } : layersState),
     [captureViewState, layersState],
@@ -487,7 +496,8 @@ export function FloorplanCanvas({
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [guides, setGuides] = useState<Guide[]>([])
   const [, setHistTick] = useState(0)
-  const histRef = useRef({ undo: [] as Map<string, MacroOverride>[], redo: [] as Map<string, MacroOverride>[], prev: overrides, applying: false, inDrag: false, dragPushed: false })
+  const histRef = useRef(createEditHistory({ overrides, blockages: userBlockages, bounds: userBounds }, versionKey))
+  const [historyNotice, setHistoryNotice] = useState('')
   const dragRef = useRef<DragState | null>(null)
 
   const [hoveredName, setHoveredName] = useState('')
@@ -687,7 +697,8 @@ export function FloorplanCanvas({
     stageSize, setStageSize, view, setView, layers, densityMap, setDensityMap,
     cellOpacity, cellBlurStrength, cellLabelMode, groupPillOffsets, setGroupPillOffsets,
     groupFlowArcOffsets, setGroupFlowArcOffsets, hoveredModule, setHoveredModule, moduleLayers,
-    setHoveredName, setHoveredPinId, setSelectedSet, overrides, histRef, setHistTick,
+    setHoveredName, setHoveredPinId, setSelectedSet, overrides, userBlockages, userBounds, versionKey, histRef, setHistTick,
+    onEditsDeleted: what => setHistoryNotice(canWrite ? `${what} 삭제 · ${shortcutLabel('mod+Z')}로 되돌리기` : ''),
     setRulerState, resetRulerToolTransient, resetFlowInteractionState, utilDraftStore,
     stageRef, subbarRef, dragRef, currentViewStateRef, emitViewStateFnRef, stopArrowPanFnRef,
     cameraMovingUntilRef, clearHoveredCellFnRef, onViewStateChange, onCameraChange,
@@ -792,8 +803,8 @@ export function FloorplanCanvas({
     clearAllPaintedCells: () => void
     clearFlylines: () => void
     rulerObstacles: ReturnType<typeof buildRulerObstacles>
-    undo: () => void
-    redo: () => void
+    undo: () => string
+    redo: () => string
     canWrite: boolean
     downloadClientExport: (format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void
     onSelectCell?: (entry: ResolvedCellNameEntry | null) => void
@@ -941,6 +952,7 @@ export function FloorplanCanvas({
     setBlockageTransformDraft, setHaloResizeDraft, allSelectedLocked, channelGapUm,
     scene, pinPackStore, routingPackStore, baseW, baseH, centerX, centerY, sandbox,
     setSelectedSet, onSelectInst, onSandboxNotice: setSandboxNotice,
+    onHistoryNotice: setHistoryNotice, onUserBoundsChange,
   })
 
   canvasOpsRef.current = {
@@ -1300,6 +1312,8 @@ export function FloorplanCanvas({
           captureFlashRect={captureFlashRect}
         />
       </div>
+
+      <Toast message={historyNotice} onDismiss={() => setHistoryNotice('')} />
 
       {flowDock && (
         <FlowchartDock
