@@ -539,6 +539,8 @@
   .ws-studio-workbench input:not([type='checkbox']):not([type='radio']), .ws-studio-workbench select { height: 28px; font-size: 12.5px; border-radius: 5px; }
   .ws-studio-workbench .ws-workbench-topline { flex-wrap: wrap; gap: 6px 14px; padding-block: 6px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-header { flex: 1 1 0; min-width: 300px; }
+  /* English labels are longer: keep the report name readable and let the steps wrap to a second row. */
+  :root[lang='en'] .ws-studio-workbench .ws-workbench-topline > .ws-workbench-header { min-width: 560px; }
   .ws-studio-workbench .ws-workbench-title h1 { font-size: 16px; }
   .ws-studio-workbench .ws-workbench-heading-line [data-slot='badge'] { font-size: 11px; padding-block: 0; }
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress { flex: none; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; border: 0; white-space: nowrap; }
@@ -619,7 +621,7 @@
   .ws-studio-workbench .ws-record-docked .ws-record-filter-row { gap: 4px; min-width: 0; flex-wrap: nowrap; overflow: hidden; }
   .ws-studio-workbench .ws-record-docked .ws-record-search { width: 170px; flex: 0 1 170px; }
   .ws-studio-workbench .ws-record-docked .ws-record-mini-filter { width: 68px; flex: 0 1 68px; }
-  .ws-studio-workbench .ws-record-docked .ws-record-mini-select { width: 96px; flex: 0 1 96px; }
+  .ws-studio-workbench .ws-record-docked .ws-record-mini-select { width: 136px; flex: 0 1 136px; }
   .ws-studio-workbench .ws-record-docked .ws-record-page-select { display: none; }
   .ws-studio-workbench .ws-workbench-filter { display: grid; padding: 6px 8px; gap: 4px; border-bottom: 1px solid var(--line-soft); grid-template-columns: minmax(0, 1fr) 112px; }
   .ws-studio-workbench .ws-workbench-filter > label:first-child { grid-column: auto; }
@@ -736,6 +738,8 @@
   .ws-gca-layout .ws-tree-columns > button { width: 60px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: right; cursor: pointer; }
   .ws-gca-layout .ws-tree-columns > button[aria-pressed='true'] { color: var(--ink); }
   .ws-gca-layout .ws-tree-columns > span:last-child { width: 34px; text-align: center; }
+  :root[lang='en'] .ws-gca-layout .ws-tree-columns > button { width: 44px; }
+  :root[lang='en'] .ws-gca-layout .ws-tree-columns > span:last-child { width: 54px; text-align: right; }
   .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section, .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket { display: block; padding: 0; margin: 0; border: 0; border-radius: 0; }
   .ws-gca-layout .ws-workbench-group-list > div.ws-sev-section:hover, .ws-gca-layout .ws-sev-section > div.ws-rule-tree-bucket:hover { background: transparent; }
   .ws-gca-layout .ws-sev-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 5px; width: 100%; min-height: 24px; padding: 0 6px; border: 0; border-bottom: 1px solid var(--line); background: var(--gca-section); color: var(--ink); text-align: left; cursor: pointer; }

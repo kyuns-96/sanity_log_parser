@@ -58,7 +58,6 @@
  "Timing 워크스페이스를 불러오지 못했습니다.": "Could not load the Timing workspace.",
  "DATIM 해제 실패": "Could not decompress DATIM",
  "{0} 압축 바이너리 팩 · 브라우저 로컬 해제": "{0} compressed binary pack · decompressed locally in the browser",
- "MCMM QoR · 위반 엔드포인트 · Stage Delay Breakdown · ECO Diff · SDC 연계를 OA 부하 없이 브라우저에서 분석합니다.": "Analyzes MCMM QoR · violating endpoints · stage delay breakdown · ECO diff · SDC in the browser without loading OA.",
  "버전 · Stage 선택": "Select version · stage",
  "Spec 설정": "Set spec",
  "업로드 / CLI": "Upload / CLI",
@@ -114,5 +113,6 @@
  "유효한 DATIM1 바이너리 헤더가 아닙니다.": "This is not a valid DATIM1 binary header.",
  "지원하지 않는 DATIM1 코덱입니다: {0}": "Unsupported DATIM1 codec: {0}",
  "DATIM1 압축 해제 크기 불일치 ({0} != {1})": "DATIM1 decompressed size mismatch ({0} != {1})",
- "지원하지 않는 DATIM1 스키마: {0}": "Unsupported DATIM1 schema: {0}"
+ "지원하지 않는 DATIM1 스키마: {0}": "Unsupported DATIM1 schema: {0}",
+ "버전 · Stage{0}": "Version · Stage{0}"
 }

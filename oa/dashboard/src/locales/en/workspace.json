@@ -320,7 +320,6 @@
  "전체 현황 (.csv)": "Full status (.csv)",
  "Excel 호환 UTF-8 그룹별 판정 대장": "Excel-compatible UTF-8 verdict list by group",
  "내보내기 초안을 생성하지 못했습니다.": "Could not create the export draft.",
- "검토 결과 산출물 내보내기": "Export review results",
  "검토 산출물 내보내기": "Export review results",
  "확정된 그룹 판정·Diff·근거를 보고서, Waiver 초안, Excel CSV로 바로 출력합니다.": "Outputs confirmed group verdicts, diffs, and rationales as a report, waiver draft, or Excel CSV.",
  "내보내기 형식 선택": "Choose export format",
@@ -399,8 +398,6 @@
  "검토 보기 전환": "Switch review view",
  "상세 검토": "Detailed review",
  "일괄 매트릭스": "Bulk matrix",
- "J/K 이동 · E 증명서 · M 매트릭스": "J/K move · E composition · M matrix",
- "키보드 단축키: J/K 그룹 이동 · E 하단 구성 증명서 열기/접기 · M 상세/매트릭스 전환": "Keyboard shortcuts: J/K move between groups · E open/close the composition below · M switch detail/matrix",
  "분류 확정 시 전체 {0}개 그룹의 유효한 근거 초안을 일괄 채택합니다.": "Confirming the classification accepts the valid draft rationales of all {0} groups at once.",
  "상세 현황": "Detailed status",
  "원문 {0}": "Original {0}",
@@ -412,7 +409,7 @@
  "분류 근거 검토 현황": "Classification rationale review status",
  "순차 검토 단계": "Review steps",
  "검토 중": "In review",
- "확정": "Confirm",
+ "확정": "Confirmed",
  "그룹별 판정": "Verdict by group",
  "분류 AI 모델": "Classification AI Model",
  "그룹 판정 계속": "Continue group verdicts",
@@ -1177,5 +1174,7 @@
  "AI 제안을 저장했습니다. 내용을 검토한 뒤 사람이 확정해 주세요.": "Saved the AI suggestion. A person should review and confirm it.",
  "AI 작업을 완료하지 못했습니다. 기존 검토 내용은 유지됩니다.": "The AI job could not be completed. The existing review is kept.",
  "판정 미실행": "Verdict not run",
- "{0} · {1} 제출": "{0} · submitted {1}"
+ "{0} · {1} 제출": "{0} · submitted {1}",
+ "상세 검토 (M)": "Detailed review (M)",
+ "일괄 매트릭스 (M)": "Bulk matrix (M)"
 }

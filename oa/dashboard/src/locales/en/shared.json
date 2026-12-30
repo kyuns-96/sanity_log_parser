@@ -209,5 +209,6 @@
  "로그인 상태를 확인해 주세요.": "Check your sign-in status.",
  "요청을 처리하지 못했습니다.": "The request could not be processed.",
  "요청을 완료하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.": "The request could not be completed. Check the connection and try again.",
- "로그 워크스페이스 | Design Atlas": "Log workspace | Design Atlas"
+ "로그 워크스페이스 | Design Atlas": "Log workspace | Design Atlas",
+ "저장하지 않은 변경이 있어 확인 창을 열었습니다. 답한 뒤 전환됩니다.": "A dialog is open because there are unsaved changes. The switch happens after you answer."
 }

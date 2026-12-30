@@ -315,7 +315,7 @@
  "코너별 Area · Power 요약": "Area · Power summary by corner",
  "제외 ({0} 유지)": "Excluded (keeps {0})",
  "이번 회차 제외": "Excluded this round",
- "대상": "Included",
+ "대상": "Target",
  "{0} 현황": "{0} status",
  "블록별 현황": "Status by block",
  "NET_VER 회차": "NET_VER round",
