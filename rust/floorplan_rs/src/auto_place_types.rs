@@ -163,6 +163,12 @@ pub struct FloorplanCanvasSpec {
     /// When true, `blockages` replaces `pack.canvas.blockages` instead of concatenating.
     #[serde(default)]
     pub override_canvas_blockages: bool,
+    /// Default true (D7): forbid 90-degree (W/E/FW/FE) SRAM macro rotations to preserve poly/M1 track direction.
+    #[serde(default = "default_true")]
+    pub forbid_sram_rot90: bool,
+    /// Default true (D13): preserve original orientation on movable Analog/Hard IPs.
+    #[serde(default = "default_true")]
+    pub forbid_analog_orient_change: bool,
 }
 
 impl FloorplanCanvasSpec {
@@ -460,6 +466,12 @@ pub struct PlacementRequest {
     /// When true, `blockages` replaces `pack.canvas.blockages` instead of concatenating.
     #[serde(default)]
     pub override_canvas_blockages: bool,
+    /// Default true (D7): forbid 90-degree (W/E/FW/FE) SRAM macro rotations to preserve poly/M1 track direction.
+    #[serde(default = "default_true")]
+    pub forbid_sram_rot90: bool,
+    /// Default true (D13): preserve original orientation on movable Analog/Hard IPs.
+    #[serde(default = "default_true")]
+    pub forbid_analog_orient_change: bool,
     #[serde(default = "default_util")]
     pub target_util: f64,
     #[serde(default = "default_dead_space")]
@@ -579,6 +591,8 @@ impl Default for PlacementRequest {
             blockages: Vec::new(),
             respect_blockages: false,
             override_canvas_blockages: false,
+            forbid_sram_rot90: true,
+            forbid_analog_orient_change: true,
             target_util: default_util(),
             target_dead_space: default_dead_space(),
             halo_um: default_halo(),

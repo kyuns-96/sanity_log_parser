@@ -243,6 +243,7 @@ interface Box { id: string; children: string[]; c0: number; c1: number; h: numbe
 interface Run { id: string; y: number; ch: number }
 
 const PAGE = 'page'
+const BEND = 30
 
 function roundedPath(points: readonly (readonly [number, number])[]): string {
   const pts = points.filter((p, i) => {
@@ -260,9 +261,11 @@ function roundedPath(points: readonly (readonly [number, number])[]): string {
     const prev = pts[i - 1]
     const inLen = Math.hypot(x - prev[0], y - prev[1])
     const outLen = Math.hypot(next[0] - x, next[1] - y)
-    const r = Math.min(6, inLen / 2, outLen / 2)
-    d += `L${(x - ((x - prev[0]) / inLen) * r).toFixed(1)} ${(y - ((y - prev[1]) / inLen) * r).toFixed(1)}`
-    d += `Q${x.toFixed(1)} ${y.toFixed(1)} ${(x + ((next[0] - x) / outLen) * r).toFixed(1)} ${(y + ((next[1] - y) / outLen) * r).toFixed(1)}`
+    // Bends as wide as the room allows, for flowing lines like Mermaid's; the last bit stays straight for the arrowhead.
+    const rIn = Math.min(BEND, i === 1 ? inLen - 4 : inLen / 2)
+    const rOut = Math.min(BEND, i === pts.length - 2 ? outLen - 10 : outLen / 2)
+    d += `L${(x - ((x - prev[0]) / inLen) * Math.max(0, rIn)).toFixed(1)} ${(y - ((y - prev[1]) / inLen) * Math.max(0, rIn)).toFixed(1)}`
+    d += `Q${x.toFixed(1)} ${y.toFixed(1)} ${(x + ((next[0] - x) / outLen) * Math.max(0, rOut)).toFixed(1)} ${(y + ((next[1] - y) / outLen) * Math.max(0, rOut)).toFixed(1)}`
   }
   return d
 }

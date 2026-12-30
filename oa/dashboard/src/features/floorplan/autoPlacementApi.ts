@@ -61,6 +61,15 @@ export interface SubBlockPolygonOut {
   boundary_pins: SubBlockBoundaryPinOut[]
 }
 
+export interface AutoPlacementDiagnosticItem {
+  bank_id: string
+  bay_id: string
+  severity: string
+  reason: string
+  detail: string
+  suggestion: string
+}
+
 export interface AutoPlacementCandidate {
   candidate_id: string
   profile: string
@@ -100,8 +109,21 @@ export interface AutoPlacementCandidate {
   }
   rationale_summary: string
   flyline_image_ref?: string | null
+  diagnostic_png_data_uri?: string | null
+  b2b_regularity_score?: number
+  pin_facing_open_pct?: number
+  bank_bay_summary?: Array<{
+    bank_id: string
+    bay_id: string
+    wall_edge: string
+    stack_tiers: number
+    count: number
+  }>
+  diagnostics?: AutoPlacementDiagnosticItem[]
   llm_review?: {
     mode?: string
+    vlm_applied?: boolean
+    effective_image_mode?: string
     verdict?: string
     recommended?: boolean
     critique_summary?: string
@@ -112,21 +134,116 @@ export interface AutoPlacementCandidate {
 
 export interface AutoPlacementJobResult {
   job_id?: string
+  engine?: string
   mode: AutoPlacementMode
   ignore_existing_cells: boolean
   elapsed_sec: number
   candidates: AutoPlacementCandidate[]
+  analysis_summary?: {
+    anchored_ip_count?: number
+    bay_count?: number
+    bank_count?: number
+    has_netlist_links?: boolean
+    has_pin_templates?: boolean
+  }
+  golden_references_used?: Array<{
+    golden_id: string
+    design_name?: string
+    project_id?: string
+    similarity_score: number
+    matched_tokens?: string[]
+  }>
   llm_review_summary?: {
     enabled?: boolean
+    vlm_applied?: boolean
+    effective_image_mode?: string
     mode?: string
     gwtw_enabled?: boolean
     rounds_completed?: number
+    llm_calls_completed?: number
     corpus_examples_used?: number
+    playbook_used?: boolean
     recommended_candidate_id?: string | null
     critique_summary?: string
     illegal_filtered_count?: number
+    round_logs?: Array<{
+      round: number
+      mode: string
+      plans_proposed?: number
+      repaired_plans?: number
+      critique_preview?: string
+    }>
   }
   completed_at?: string
+}
+
+export interface GoldenFpPoolItem {
+  golden_id: string
+  fp_version_id: string
+  project_id: string
+  block_id: string
+  design_name: string
+  note?: string
+  registered_by?: string
+  registered_at?: string | null
+  analog_ip_count: number
+  sram_count: number
+  bank_count: number
+  quality_score: number
+  congestion_peak_pct: number
+  median_abut_gap_um?: number
+  median_pin_channel_um?: number
+  diagnostic_png_data_uri?: string | null
+}
+
+export interface GoldenTeamPlaybook {
+  schema_version?: number
+  generated_at?: string
+  golden_count: number
+  golden_ids?: string[]
+  vlm_induced: boolean
+  effective_image_mode?: string
+  median_abut_gap_um?: number
+  median_pin_channel_um?: number
+  forbid_sram_rot90_observed?: boolean
+  summary_ko: string
+  rules: string[]
+  analog_pocket_rule?: string
+  b2b_convention?: string
+}
+
+export interface GoldenLooCaseResult {
+  golden_id: string
+  design_name: string
+  legality_passed: boolean
+  b2b_regularity_score: number
+  pin_facing_open_pct: number
+  zone_match_pct: number
+  composite_score: number
+  core_open_pct: number
+  vlm_applied: boolean
+  original_png_data_uri?: string | null
+  reproduced_png_data_uri?: string | null
+}
+
+export interface GoldenLooReport {
+  run_id?: string
+  generated_at?: string
+  elapsed_sec: number
+  total_cases: number
+  legal_pass_count: number
+  legal_pass_rate_pct: number
+  avg_b2b_regularity: number
+  avg_pin_open_pct: number
+  avg_zone_match_pct: number
+  avg_composite_score: number
+  cases: GoldenLooCaseResult[]
+}
+
+export interface GoldenPoolSummaryResponse {
+  golden_fps: GoldenFpPoolItem[]
+  playbook: GoldenTeamPlaybook | null
+  loo_report: GoldenLooReport | null
 }
 
 export interface AutoPlacementJobRecord {
@@ -250,5 +367,50 @@ export function runTopAutoPartition(
     authRequest,
     `/projects/${projectId}/top-auto-partition`,
     payload,
+  )
+}
+
+export function fetchGoldenPoolSummary(
+  authRequest: AuthReq,
+  opts?: { projectFilter?: string | null; preferProjectId?: string | null },
+) {
+  const qs = new URLSearchParams()
+  if (opts?.projectFilter) qs.set('project_filter', opts.projectFilter)
+  if (opts?.preferProjectId) qs.set('prefer_project_id', opts.preferProjectId)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return floorplanRequest<GoldenPoolSummaryResponse>(authRequest, `/auto-placement/golden-pool${suffix}`)
+}
+
+export function registerGoldenFpVersion(
+  authRequest: AuthReq,
+  fpVersionId: string,
+  payload: { enabled: boolean; note?: string },
+) {
+  return floorplanRequest<Record<string, unknown>>(
+    authRequest,
+    `/versions/${fpVersionId}/auto-placement/golden`,
+    payload as unknown as Record<string, unknown>,
+  )
+}
+
+export function buildGoldenPlaybookAndLoo(
+  authRequest: AuthReq,
+  payload: {
+    project_filter?: string | null
+    vlm_connection_id?: string | null
+    vlm_model_id?: string | null
+    image_packing_mode?: 'auto' | 'multi' | 'composite'
+    enable_vlm?: boolean
+  },
+) {
+  return floorplanRequest<{
+    playbook: GoldenTeamPlaybook
+    playbook_artifact_id: string
+    loo_report: GoldenLooReport
+    loo_artifact_id: string
+  }>(
+    authRequest,
+    `/auto-placement/golden/playbook-loo`,
+    payload as unknown as Record<string, unknown>,
   )
 }

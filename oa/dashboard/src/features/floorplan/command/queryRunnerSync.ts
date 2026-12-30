@@ -1981,6 +1981,33 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.auto_place_golden_pool': {
+      const gp = host.goldenPoolSummary
+      if (!gp) {
+        return {
+          queryType: query.type,
+          title: 'Golden FP 풀 현황',
+          summary: 'Golden FP 풀 정보가 아직 로드되지 않았습니다 (자동 배치 패널의 Golden·LOO 탭을 열거나 다시 조회하세요).',
+          rows: [],
+        }
+      }
+      const items = gp.golden_fps || []
+      return {
+        queryType: query.type,
+        title: `Golden FP 풀 (${items.length}개)`,
+        summary: `Golden ${items.length}개 · Playbook=${gp.playbook ? `규칙 ${gp.playbook.rules.length}개` : '미생성'} · LOO=${gp.loo_report ? `${gp.loo_report.total_cases}건 (Legality ${gp.loo_report.legal_pass_rate_pct.toFixed(0)}%)` : '미실행'}`,
+        rows: items.slice(0, 30).map(item => ({
+          golden_id: item.golden_id,
+          fp_version_id: item.fp_version_id,
+          design_name: item.design_name,
+          analog_ip_count: item.analog_ip_count,
+          sram_count: item.sram_count,
+          bank_count: item.bank_count,
+          quality_score: item.quality_score,
+        })),
+      }
+    }
+
     case 'query.mini_drc_report': {
       const rep = host.miniDrcReport
       if (!rep) {

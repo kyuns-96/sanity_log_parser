@@ -1,4 +1,4 @@
-import { flowStroke } from './flowStroke'
+import { flowNode, flowStroke } from './flowStroke'
 import { drawFlowchart, type FlowchartDrawing } from './flowchartDrawing'
 import { downloadBlob } from '@/lib/download'
 import { clamp } from '@/lib/math'
@@ -757,10 +757,10 @@ export async function captureFloorplanCanvasSnapshot(
             ctx.textAlign = 'center'
             ctx.textBaseline = 'alphabetic'
             ctx.strokeStyle = isDarkTheme ? '#0e1622' : '#ffffff'
-            ctx.lineWidth = 3
-            ctx.strokeText(seg.label, seg.mx, seg.my - 8)
+            ctx.lineWidth = 5
+            ctx.strokeText(seg.label, seg.mx, seg.my + 3.5)
             ctx.fillStyle = seg.isDetour ? (isDarkTheme ? '#fbbf24' : '#b45309') : (isDarkTheme ? '#e7effb' : '#334155')
-            ctx.fillText(seg.label, seg.mx, seg.my - 8)
+            ctx.fillText(seg.label, seg.mx, seg.my + 3.5)
           }
           ctx.restore()
         }
@@ -858,38 +858,28 @@ export async function captureFloorplanCanvasSnapshot(
             ctx.restore()
             continue
           }
-          if (it.isUnit) {
-            ctx.fillStyle = isDarkTheme ? '#172437' : '#ffffff'
-            ctx.strokeStyle = it.layer.color
-            ctx.lineWidth = 1.5
-            ctx.beginPath()
-            ctx.roundRect(it.px + 0.75, it.py + 0.75, it.pillW - 1.5, it.pillH - 1.5, 5.5)
-            ctx.fill()
-            ctx.stroke()
-            ctx.fillStyle = isDarkTheme ? '#e7effb' : '#0f172a'
-            ctx.textAlign = 'center'
-            ctx.font = '700 13px Pretendard, ui-sans-serif, system-ui, sans-serif'
-            ctx.fillText(it.label, it.px + it.pillW / 2, it.py + it.pillH / 2 + 0.5, it.pillW - 8)
-            ctx.restore()
-            continue
-          }
           if (it.isTag) {
-            ctx.fillStyle = isDarkTheme ? 'rgba(23,36,55,0.9)' : 'rgba(255,255,255,0.9)'
-            ctx.beginPath()
-            ctx.roundRect(it.px, it.py, it.pillW, it.pillH, 4)
-            ctx.fill()
-            ctx.fillStyle = it.layer.color
-            ctx.beginPath()
-            ctx.arc(it.px + 10, it.py + it.pillH / 2, 7, 0, Math.PI * 2)
-            ctx.fill()
-            ctx.fillStyle = '#ffffff'
+            const n = flowNode(it)
+            const shape = new Path2D(n.path)
+            ctx.translate(it.px, it.py)
+            ctx.strokeStyle = n.stroke
+            ctx.lineWidth = n.strokeWidth
+            ctx.lineJoin = 'round'
+            if (n.behind) ctx.stroke(new Path2D(n.behind))
+            ctx.fillStyle = isDarkTheme ? '#172437' : '#ffffff'
+            ctx.fill(shape)
+            const alpha = ctx.globalAlpha
+            ctx.globalAlpha = alpha * n.fillOpacity
+            ctx.fillStyle = n.fill
+            ctx.fill(shape)
+            ctx.globalAlpha = alpha
+            if (n.dash) ctx.setLineDash(n.dash.split(' ').map(Number))
+            ctx.stroke(shape)
+            ctx.setLineDash([])
+            ctx.fillStyle = n.ink ?? (isDarkTheme ? '#e7effb' : '#0f172a')
             ctx.textAlign = 'center'
-            ctx.font = '700 8.5px ui-sans-serif, system-ui, sans-serif'
-            ctx.fillText(String(groupOrderByKey.get(it.key) ?? ''), it.px + 10, it.py + it.pillH / 2 + 0.5)
-            ctx.textAlign = 'left'
-            ctx.fillStyle = isDarkTheme ? '#e7effb' : '#0f172a'
-            ctx.font = '600 11px Pretendard, ui-sans-serif, system-ui, sans-serif'
-            ctx.fillText(it.label, it.px + 20, it.py + it.pillH / 2 + 0.5, it.pillW - 23)
+            ctx.font = `${it.isUnit ? '700 13px' : '600 11.5px'} Pretendard, ui-sans-serif, system-ui, sans-serif`
+            ctx.fillText(it.label, n.textX, n.textY + 0.5, it.pillW - 8)
             ctx.restore()
             continue
           }

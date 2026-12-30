@@ -3,7 +3,7 @@ import type { CanvasTool, CanvasViewState, CellLegendItem, HoveredCellInfo } fro
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import type { BoundTransformDraft } from './UserBoundsOverlay'
 import type { HoveredCellStore } from './useFloorplanCellHover'
-import { flowStroke } from './flowStroke'
+import { flowNode, flowStroke } from './flowStroke'
 import { formatArea } from './helpers'
 
 const NOOP_SUBSCRIBE = () => () => {}
@@ -100,6 +100,19 @@ export interface CellPillOverlayProps {
   hoveredFlowSegId: string
   /** Opens or narrows a subgraph of the flow; true when the selection stays as it is. */
   openFlowUnit: (key: string) => boolean
+}
+
+function FlowNodeShape({ item }: { item: CellLabelLayoutResult['items'][number] }) {
+  const n = flowNode(item)
+  const line = { stroke: n.stroke, strokeWidth: n.strokeWidth }
+  return (
+    <svg width={item.pillW} height={item.pillH} aria-hidden="true">
+      {n.behind && <path d={n.behind} className="fp-fn-line" style={line} />}
+      <path d={n.path} className="fp-fn-base" />
+      <path d={n.path} style={{ ...line, fill: n.fill, fillOpacity: n.fillOpacity, strokeDasharray: n.dash || undefined, strokeLinejoin: 'round' }} />
+      <text x={n.textX} y={n.textY} dy="0.36em" className="fp-fn-text" style={{ fill: n.ink }}>{item.label}</text>
+    </svg>
+  )
 }
 
 export function CellPillOverlay({
@@ -199,10 +212,9 @@ export function CellPillOverlay({
                     className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : isTag ? ` is-tag${isUnit ? ' is-unit' : ''}` : ''}${isNumOnly && groupFlowOverlay.isDag ? ' is-small' : ''}${roleCls}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
-                      : isUnit
-                      ? { left: lx, top: ly, width: item.pillW, borderColor: layer.color }
+                      : isTag
+                      ? { left: lx, top: ly, width: item.pillW, height: item.pillH }
                       : {
-                          ...(isTag ? { width: item.pillW } : {}),
                           left: lx,
                           top: ly,
                           borderLeftColor: layer.color,
@@ -242,8 +254,8 @@ export function CellPillOverlay({
                       }
                     }}
                   >
-                    {isUnit ? (
-                      <span>{label}</span>
+                    {isTag ? (
+                      <FlowNodeShape item={item} />
                     ) : isNumOnly && grpOrder ? (
                       <span>{grpOrder}</span>
                     ) : (
@@ -350,7 +362,7 @@ export function CellPillOverlay({
                     <title>{segTitle}</title>
                     <circle r={7} className="fp-gf-grip" />
                     <circle r={3.5} className="fp-gf-ring" />
-                    {badgeText && <text y={-8} textAnchor="middle" className={`fp-gf-text${seg.isDetour ? ' is-detour' : ''}`}>{badgeText}</text>}
+                    {badgeText && <text y={3.5} textAnchor="middle" className={`fp-gf-text${seg.isDetour ? ' is-detour' : ''}`}>{badgeText}</text>}
                   </g>
                 </g>
               )

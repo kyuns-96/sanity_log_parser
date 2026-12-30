@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GitFork, ListOrdered } from 'lucide-react'
 import type { CellLegendItem } from './types'
-import { flowchartHighlight, groupColor, isLost, nodeInk, nodeShapePath, type FlowchartHighlight } from './flowchartDrawing'
+import { flowchartHighlight, groupColor, isLost, nodeInk, labelY, nodeShapePath, type FlowchartHighlight } from './flowchartDrawing'
 import type { FlowchartEdgePath, FlowchartLayout } from '../flowchartLayout'
 import { inkOn } from '../mermaidStyle'
 import { flowViewsOf, type DataFlowEdge, type DataFlowStepPlan, type FlowStepMode, type FlowView } from '../mermaidDataPath'
@@ -28,11 +28,12 @@ export interface FlowchartDockProps {
   layout: FlowchartLayout
   flowEdges: readonly DataFlowEdge[]
   legendItems: readonly CellLegendItem[]
-  orderByKey: ReadonlyMap<string, number>
   stepPlan: DataFlowStepPlan
   activeStepIndex: number
   stepMode: FlowStepMode
   flowView: FlowView | null
+  /** The arrows shown around the block pointed at. */
+  scope: readonly DataFlowEdge[] | null
   /** Arrows between subgraphs that the floorplan leaves out. */
   omitted: number
   focusKey: string
@@ -53,7 +54,7 @@ export interface FlowchartDockProps {
 const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 
 export function FlowchartDock({
-  layout, flowEdges, legendItems, orderByKey, stepPlan, activeStepIndex, stepMode, flowView, omitted,
+  layout, flowEdges, legendItems, stepPlan, activeStepIndex, stepMode, flowView, omitted, scope,
   focusKey, selectedKey, hoveredEdgeId, stageW, open, isPaneActive,
   onOpenChange, onHoverNode, onHoverEdge, onSelectNode, onStepChange, onStepModeChange, onFlowViewChange,
 }: FlowchartDockProps) {
@@ -64,8 +65,8 @@ export function FlowchartDock({
   const step = stepping ? stepPlan.steps[activeStepIndex - 1] : null
   const colorByKey = useMemo(() => new Map(legendItems.map(it => [it.key, it.layer.color])), [legendItems])
   const lit: FlowchartHighlight | null = useMemo(
-    () => flowchartHighlight(flowEdges, { hoveredEdgeId, focusKey, step }),
-    [flowEdges, hoveredEdgeId, focusKey, step],
+    () => flowchartHighlight(flowEdges, { hoveredEdgeId, focusKey, step, scope }),
+    [flowEdges, hoveredEdgeId, focusKey, step, scope],
   )
   const inView = useMemo(() => {
     const view = flowViewsOf(flowEdges).find(v => v.view === flowView)
@@ -207,9 +208,8 @@ export function FlowchartDock({
                 >
                   <title>{[n.label, lost ? '도면에서 찾지 못함' : !color && '도면에 없는 블록(그림 전용)', n.undeclared && '선언 없이 화살표에만 나옴'].filter(Boolean).join(' · ')}</title>
                   <path d={nodeShapePath(n)} className="fp-fc-shape" style={{ fill, stroke, strokeWidth, strokeDasharray: dash }} />
-                  <circle cx={n.x + 13} cy={n.y + n.h / 2} r={8} className="fp-fc-dot" />
-                  <text x={n.x + 13} y={n.y + n.h / 2 + 3.2} className="fp-fc-order">{lost ? '?' : orderByKey.get(key) ?? ''}</text>
-                  <text x={n.x + 24} y={n.y + n.h / 2 + 4} className="fp-fc-label" style={{ fill: nodeInk(n) }}>{n.label}</text>
+                  {lost && <text x={n.x + n.w - 9} y={n.y + 14} className="fp-fc-lost">?</text>}
+                  <text x={n.x + n.w / 2} y={labelY(n) + 4} className="fp-fc-label" style={{ fill: nodeInk(n) }}>{n.label}</text>
                 </g>
               )
             })}

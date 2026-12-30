@@ -232,7 +232,7 @@ export interface FloorplanStageOverlaysProps {
   onOnlyChangedTclChange: (val: boolean) => void
   cleanSlateTcl?: boolean
   onCleanSlateTclChange?: (val: boolean) => void
-  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'drc' | 'corpus') => void
+  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'golden' | 'drc' | 'corpus') => void
   miniDrcBadge?: { errors: number; warnings: number } | null
   rulerSubMode: "measure" | "chop"
   setRulerSubMode: import("react").Dispatch<import("react").SetStateAction<"measure" | "chop">>

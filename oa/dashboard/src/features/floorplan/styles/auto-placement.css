@@ -3,7 +3,7 @@
   right: 16px;
   top: 76px;
   bottom: 16px;
-  width: 420px;
+  width: 470px;
   max-width: calc(100vw - 32px);
   z-index: 48;
   display: flex;
@@ -62,7 +62,7 @@
 
 .fp-ap-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid var(--border, #d0d7de);
 }
 
@@ -488,4 +488,142 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 10px;
+}
+
+.fp-ap-vlm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #d0d7de);
+  background: rgba(37, 99, 235, 0.04);
+}
+
+.fp-ap-vlm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.fp-ap-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  border: 1px solid var(--border, #d0d7de);
+}
+
+.fp-ap-status-banner.is-vlm-on {
+  background: rgba(22, 163, 74, 0.09);
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.fp-ap-status-banner.is-vlm-off {
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.fp-ap-diag-preview {
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--border, #d0d7de);
+  background: #0e131e;
+  display: block;
+}
+
+.fp-ap-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.fp-ap-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--muted, #f3f4f6);
+  border: 1px solid var(--border, #d0d7de);
+}
+
+.fp-ap-round-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--muted, #f6f8fa);
+  font-size: 10px;
+}
+
+.fp-ap-golden-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.fp-ap-golden-card {
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 8px;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.fp-ap-golden-card.is-current {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.3);
+}
+
+.fp-ap-playbook-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(37, 99, 235, 0.3);
+  background: rgba(37, 99, 235, 0.05);
+}
+
+.fp-ap-playbook-rules {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.fp-ap-loo-card {
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fp-ap-loo-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.fp-ap-loo-fig {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  text-align: center;
+  color: var(--muted-foreground, #4b5563);
 }

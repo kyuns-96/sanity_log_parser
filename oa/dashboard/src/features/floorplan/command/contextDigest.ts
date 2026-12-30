@@ -483,6 +483,13 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         candidate_count: host.autoPlacementJob?.result?.candidates?.length || 0,
         selected_candidate_id: host.selectedAutoPlacementCandidateId || null,
         clean_slate_tcl: Boolean(host.cleanSlateTcl),
+        vlm_applied: Boolean(host.autoPlacementJob?.result?.llm_review_summary?.vlm_applied),
+        vlm_mode: host.autoPlacementJob?.result?.llm_review_summary?.effective_image_mode || null,
+        golden_pool_count: host.goldenPoolSummary?.golden_fps?.length ?? null,
+        golden_playbook_ready: Boolean(host.goldenPoolSummary?.playbook),
+        current_is_golden: Boolean(
+          host.goldenPoolSummary?.golden_fps?.some(it => it.fp_version_id === host.selectedFpId),
+        ),
       },
       mini_drc: host.miniDrcReport
         ? {

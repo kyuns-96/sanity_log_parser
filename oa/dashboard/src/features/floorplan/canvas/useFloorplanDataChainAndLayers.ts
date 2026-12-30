@@ -210,6 +210,7 @@ export function useFloorplanDataChainAndLayers({
     }
   }, [flowEdges, moduleLayers])
   const chartSource = diagram.nodes.length ? diagram : joinedGroups
+  const flowLooks = useMemo(() => new Map(chartSource.nodes.map(n => [`grp:${n.groupId}`, n])), [chartSource])
   const flowchartLayout = useMemo(
     () => (hasMermaidFlow && flowEdges ? layoutFlowchart(chartSource, flowEdges) : null),
     [hasMermaidFlow, chartSource, flowEdges],
@@ -635,6 +636,7 @@ export function useFloorplanDataChainAndLayers({
       selectedBistGroup,
       hasMermaidFlow,
       flowOverview,
+      flowLooks,
       flowStepMode,
       stepActiveKeys,
       stepTrailKeys,
@@ -665,6 +667,7 @@ export function useFloorplanDataChainAndLayers({
       selectedBistGroup,
       hasMermaidFlow,
       flowOverview,
+      flowLooks,
       flowStepMode,
       stepActiveKeys,
       stepTrailKeys,
@@ -950,6 +953,7 @@ export function useFloorplanDataChainAndLayers({
     activeFocusModule,
     linkedKeys,
     flowOverview,
+    flowScope,
     openFlowUnit,
     macroModuleMap,
     cellHighlightLayers,

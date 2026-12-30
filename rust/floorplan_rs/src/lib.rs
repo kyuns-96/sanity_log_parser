@@ -1,12 +1,14 @@
 mod area_power_rs;
 mod auto_place_metrics;
 mod auto_place_types;
+mod b2b_bay_place_rs;
 mod cas_delta;
 mod cell_pack_rs;
 mod cone_rs;
 mod cts;
 mod dasan_rs;
 mod def_components;
+mod fp_png_render_rs;
 mod lef_parse;
 mod mbist_scan;
 mod net_encode;
@@ -163,5 +165,14 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(macro_place_rs::run_macro_placement_rs, m)?)?;
     m.add_function(wrap_pyfunction!(macro_place_rs::legalize_macro_placement_rs, m)?)?;
     m.add_function(wrap_pyfunction!(top_partition_rs::run_top_partition_shaping_rs, m)?)?;
+    // Golden-10 VLM + B2B Bay/Bank kernels & Pure-Rust Diagnostic PNG Renderer + PINT v1 Decoder
+    m.add_function(wrap_pyfunction!(fp_png_render_rs::decode_pin_templates_summary_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(fp_png_render_rs::render_floorplan_diagnostic_png_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(fp_png_render_rs::render_floorplan_composite_png_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(b2b_bay_place_rs::extract_golden_fp_profile_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(b2b_bay_place_rs::analyze_block_bays_and_banks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(b2b_bay_place_rs::run_b2b_bay_placement_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(b2b_bay_place_rs::rank_golden_profiles_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(b2b_bay_place_rs::build_deterministic_b2b_plans_rs, m)?)?;
     Ok(())
 }

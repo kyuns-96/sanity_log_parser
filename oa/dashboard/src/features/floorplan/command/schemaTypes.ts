@@ -534,6 +534,14 @@ export type FloorplanAction =
       respectBlockages?: boolean
       enableGwtw?: boolean
       applyBest?: boolean
+      vlmConnectionId?: string
+      vlmModelId?: string
+      imagePackingMode?: 'auto' | 'multi' | 'composite'
+      llmRounds?: number
+      forbidSramRot90?: boolean
+      forbidAnalogOrientChange?: boolean
+      useGoldenPool?: boolean
+      goldenProjectFilter?: string
     }
   | { type: 'auto_place.select_candidate'; candidateId?: string; index?: number; apply?: boolean }
   | { type: 'auto_place.toggle_drc_overlay'; enabled?: boolean; openDock?: boolean }
@@ -543,6 +551,20 @@ export type FloorplanAction =
       approvalReason?: string
       applicabilityConditions?: string
       isCorpusEnabled?: boolean
+    }
+  | {
+      type: 'auto_place.register_golden'
+      registered?: boolean
+      note?: string
+    }
+  | {
+      type: 'auto_place.build_playbook_loo'
+      projectFilter?: string
+      vlmConnectionId?: string
+      vlmModelId?: string
+      imagePackingMode?: 'auto' | 'multi' | 'composite'
+      llmRounds?: number
+      forbidSramRot90?: boolean
     }
 
   // ── B3. Review, Checklist, AHB SRAM & Datapaths (Tier 0 / Tier 1 Draft / Tier 2 Persist) ──
@@ -865,6 +887,7 @@ export type FloorplanQuery =
   | { type: 'query.sandbox_drc' }
   | { type: 'query.placement_brief' }
   | { type: 'query.auto_place_status' }
+  | { type: 'query.auto_place_golden_pool'; projectFilter?: string }
   | { type: 'query.mini_drc_report' }
 
 export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'

@@ -249,7 +249,7 @@ export interface FloorplanWorkspaceGridViewProps {
   miniDrcViolations?: readonly import("../drc/miniDrcEngine").MiniDrcViolation[] | null
   showMiniDrcOverlay?: boolean
   miniDrcBadge?: { errors: number; warnings: number } | null
-  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'drc' | 'corpus') => void
+  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'golden' | 'drc' | 'corpus') => void
   handleSaveProposal: (title: string, note: string) => Promise<void>
   fullscreenContextLabel: string
   floatingNavRightSpan: number

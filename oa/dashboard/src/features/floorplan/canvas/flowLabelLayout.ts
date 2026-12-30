@@ -1,5 +1,6 @@
 import { textWidth } from '../flowchartLayout'
 import type { FlowOverview } from '../flowOverview'
+import type { MermaidStyle } from '../mermaidStyle'
 import type { ModuleLayer } from '../moduleContours'
 import type { ColorBy } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
@@ -9,6 +10,7 @@ import {
   type DataFlowEdgeStyle,
   type DataFlowStepPlan,
   type FlowStepMode,
+  type MermaidNodeKind,
   type FlowView,
   currentFlowView,
   flowViewsOf,
@@ -19,18 +21,20 @@ import type {
   CellLegendItem,
 } from './types'
 import {
-  clipRayToNodeBoundary,
   computeShortLabels,
   distPointToBox,
 } from './helpers'
 
-const TAG_H = 17
-const TAG_FONT = 11
+const TAG_H = 24
+const TAG_FONT = 11.5
+const PLAIN: FlowLook = { kind: 'module' }
 /** The block that carries a title keeps this size while pointed at, so the pointer never slips off it. */
-const UNIT_H = 22
+const UNIT_H = 30
 const UNIT_FONT = 13
 /** A block about this wide on screen has room for its own name beside the titles. */
 const ROOMY_PX = 150
+
+export interface FlowLook { kind: MermaidNodeKind; style?: MermaidStyle }
 
 export interface ComputeCellLabelLayoutParams {
   cellLegendItems: CellLegendItem[]
@@ -55,6 +59,8 @@ export interface ComputeCellLabelLayoutParams {
   selectedBistGroup: string
   hasMermaidFlow?: boolean
   flowOverview?: FlowOverview | null
+  /** Shape and style of each block in the diagram. */
+  flowLooks?: ReadonlyMap<string, FlowLook>
   flowStepMode?: FlowStepMode
   stepActiveKeys?: ReadonlySet<string>
   stepTrailKeys?: ReadonlySet<string>
@@ -91,6 +97,7 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
     selectedBistGroup,
     hasMermaidFlow = false,
     flowOverview = null,
+    flowLooks,
     flowStepMode = 'all',
     stepActiveKeys,
     stepTrailKeys,
@@ -134,6 +141,9 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
       isTag: boolean
       /** The title of a subgraph. */
       isUnit: boolean
+      /** A title with several blocks behind it. */
+      isStack: boolean
+      look: FlowLook
       stepRole: 'from' | 'to' | 'both' | null
       isStepTrail: boolean
       hasManualOffset: boolean
@@ -192,11 +202,16 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         ? groupName
         : (useFullPath ? layer.path : (shortLabels.get(layer.path) || layer.path))
       const isNumOnly = Boolean((numMode || opts?.forceNumOnly) && grpOrder)
+      const own = flowLooks?.get(key) ?? PLAIN
+      const isStack = isUnit && unit!.keys.length > 1
+      const look: FlowLook = isStack ? { kind: 'module', style: unit!.style } : own
+      // Pointed ends and round caps leave less room for text.
+      const ends = own.kind === 'mux' || own.kind === 'pin' ? 28 : 20
       const isTag = hasMermaidFlow && isGroup && !isNumOnly
       const pillH = isNumOnly ? (hasMermaidFlow || opts?.isStepTrail ? 16 : 22) : isTag ? (title === null ? TAG_H : UNIT_H) : 20
       const maxW = useFullPath ? 260 : 176
       const extraLeft = isGroup && showGroupOrder ? 30 : 22
-      const pillW = isNumOnly ? pillH : isTag ? Math.min(maxW, Math.ceil(Math.max(textWidth(groupName || label, TAG_FONT) + 30, title === null ? 0 : textWidth(title, UNIT_FONT) + 22))) : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
+      const pillW = isNumOnly ? pillH : isTag ? Math.min(maxW, Math.ceil(Math.max(textWidth(groupName || label, TAG_FONT) + ends, title === null ? 0 : textWidth(title, UNIT_FONT) + ends + 4))) : Math.min(maxW, Math.max(46, label.length * 6.8 + extraLeft))
       const isFrom = Boolean(stepIsolated && stepFromKeys?.has(key))
       const isTo = Boolean(stepIsolated && stepToKeys?.has(key))
       const stepRole: 'from' | 'to' | 'both' | null = isFrom && isTo ? 'both' : isFrom ? 'from' : isTo ? 'to' : null
@@ -215,6 +230,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         isNumOnly,
         isTag,
         isUnit,
+        isStack,
+        look,
         stepRole,
         isStepTrail: Boolean(opts?.isStepTrail),
         hasManualOffset: Boolean(manualOff),
@@ -278,6 +295,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         isNumOnly: false,
         isTag: false,
         isUnit: false,
+        isStack: false,
+        look: PLAIN,
         stepRole: null,
         isStepTrail: false,
         hasManualOffset: Boolean(manualOff),
@@ -373,6 +392,9 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
       isTag: boolean
       /** The title of a subgraph. */
       isUnit: boolean
+      /** A title with several blocks behind it. */
+      isStack: boolean
+      look: FlowLook
       stepRole: 'from' | 'to' | 'both' | null
       isStepTrail: boolean
       hasManualOffset: boolean
@@ -491,6 +513,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         isNumOnly: item.isNumOnly,
         isTag: item.isTag,
         isUnit: item.isUnit,
+        isStack: item.isStack,
+        look: item.look,
         stepRole: item.stepRole,
         isStepTrail: item.isStepTrail,
         hasManualOffset,
@@ -533,6 +557,8 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
           isNumOnly: hovCand.isNumOnly,
           isTag: hovCand.isTag,
           isUnit: hovCand.isUnit,
+          isStack: hovCand.isStack,
+          look: hovCand.look,
           stepRole: hovCand.stepRole,
           isStepTrail: hovCand.isStepTrail,
           hasManualOffset: hovCand.hasManualOffset,
@@ -686,15 +712,16 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       toName: string
       x1: number
       y1: number
-      qx: number
-      qy: number
+      c1x: number
+      c1y: number
+      c2x: number
+      c2y: number
       x2: number
       y2: number
       baseMx: number
       baseMy: number
       mx: number
       my: number
-      angleDeg: number
       color: string
       dimmed: boolean
       highlighted: boolean
@@ -878,6 +905,32 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
 
     // While only some of the flow is drawn, the other blocks stay unmarked.
     const shownKeys = flowOverview && new Set(edgeSpecs.flatMap(sp => [sp.a.key, sp.b.key]))
+    // Arrows meeting on one side of a node spread along it, in the order of their other ends.
+    type Port = { node: FlowNode; other: FlowNode; nx: number; ny: number; x: number; y: number }
+    const ports = new Map<EdgeSpec, { from: Port; to: Port }>()
+    const sides = new Map<string, Port[]>()
+    for (const sp of edgeSpecs) {
+      const gapX = Math.abs(sp.b.sx - sp.a.sx) - sp.a.hw - sp.b.hw
+      const gapY = Math.abs(sp.b.sy - sp.a.sy) - sp.a.hh - sp.b.hh
+      const level = gapX > gapY
+      const port = (node: FlowNode, other: FlowNode): Port => {
+        const nx = level ? (other.sx >= node.sx ? 1 : -1) : 0
+        const ny = level ? 0 : other.sy >= node.sy ? 1 : -1
+        const out = { node, other, nx, ny, x: node.sx + nx * node.hw, y: node.sy + ny * node.hh }
+        const id = `${node.key}|${nx}|${ny}`
+        sides.set(id, [...(sides.get(id) || []), out])
+        return out
+      }
+      ports.set(sp, { from: port(sp.a, sp.b), to: port(sp.b, sp.a) })
+    }
+    for (const list of sides.values()) {
+      const along = list[0].nx ? 'y' : 'x'
+      const half = along === 'y' ? list[0].node.hh - 5 : list[0].node.hw - 12
+      const at = (p: Port) => (along === 'y' ? p.other.sy : p.other.sx)
+      const step = Math.min(16, (2 * Math.max(0, half)) / Math.max(1, list.length - 1))
+      list.sort((p, q) => at(p) - at(q)).forEach((p, i) => { p[along] += (i - (list.length - 1) / 2) * step })
+    }
+
     const segments: FlowSeg[] = []
     for (const spec of edgeSpecs) {
       const { id: segId, a, b, style, bidirectional, label, bitWidth, isDetour, stepIndex, isTrail, main, trunk } = spec
@@ -908,8 +961,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         const sy2 = a.sy - 5
         const qx = a.sx + 40
         const qy = a.sy - 40
-        const mx = 0.25 * sx1 + 0.5 * qx + 0.25 * sx2
-        const my = 0.25 * sy1 + 0.5 * qy + 0.25 * sy2
+        const mx = 0.125 * sx1 + 0.75 * qx + 0.125 * sx2
+        const my = 0.125 * sy1 + 0.75 * qy + 0.125 * sy2
         segments.push({
           id: segId,
           fromKey: a.key,
@@ -918,15 +971,16 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           toName: b.name,
           x1: sx1,
           y1: sy1,
-          qx,
-          qy,
+          c1x: qx,
+          c1y: qy,
+          c2x: qx,
+          c2y: qy,
           x2: sx2,
           y2: sy2,
           baseMx,
           baseMy,
           mx,
           my,
-          angleDeg: 135,
           color: a.color,
           dimmed: segDimmed,
           highlighted,
@@ -952,6 +1006,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       const uy = dist >= 1 ? dy / dist : 0
       const nx = -uy
       const ny = ux
+      const { from, to } = ports.get(spec)!
 
       const pairKey = a.key < b.key ? `${a.key}|${b.key}` : `${b.key}|${a.key}`
       const pairCount = pairTotals.get(pairKey) || 1
@@ -964,11 +1019,6 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         targetMx = baseMx + arcOff[0] * invK
         targetMy = baseMy - arcOff[1] * invK
       } else {
-        const [s0x, s0y] = clipRayToNodeBoundary(a.sx, a.sy, b.sx, b.sy, a.shape, a.hw, a.hh)
-        const [e0x, e0y] = clipRayToNodeBoundary(b.sx, b.sy, a.sx, a.sy, b.shape, b.hw, b.hh)
-        const edgeGap = Math.hypot(e0x - s0x, e0y - s0y)
-        const straightClear = minClearanceToBoxes(baseMx, baseMy)
-
         // Check if straight segment passes through a third pill
         let blockedByOther = false
         for (const box of allPillBoxes) {
@@ -984,13 +1034,6 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           if (blockedByOther) break
         }
 
-        // Check if an earlier segment runs near/antiparallel to this segment
-        const overlapsPrev = segments.find(prev => {
-          const midDist = Math.hypot(prev.baseMx - baseMx, prev.baseMy - baseMy)
-          const align = Math.abs(prev.ux * ux + prev.uy * uy)
-          return midDist < 48 && align > 0.8
-        })
-
         if (pairCount > 1) {
           const slotOffset = pairSlot - (pairCount - 1) * 0.5
           const sign = slotOffset >= 0 ? 1 : -1
@@ -1000,7 +1043,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           const canonSign = a.key < b.key ? 1 : -1
           targetMx = baseMx + sign * canonSign * nx * bow
           targetMy = baseMy + sign * canonSign * ny * bow
-        } else if (straightClear < 18 || edgeGap < 44 || blockedByOther || overlapsPrev) {
+        } else if (blockedByOther) {
           const projA = Math.abs(nx) * a.hw + Math.abs(ny) * a.hh
           const projB = Math.abs(nx) * b.hw + Math.abs(ny) * b.hh
           const neededBow = Math.max(
@@ -1015,10 +1058,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
             const cy = baseMy + sign * ny * bow
             let sc = Math.min(60, minClearanceToBoxes(cx, cy))
             if (cx < 24 || cx > W - 24 || cy < 24 || cy > H - 24) sc -= 80
-            if (overlapsPrev) {
-              const prevSide = (overlapsPrev.mx - overlapsPrev.baseMx) * nx + (overlapsPrev.my - overlapsPrev.baseMy) * ny
-              if (prevSide * sign > 0) sc -= 60
-            }
+            // Arrows leaving side by side bend away from each other.
+            if (((from.x - a.sx) * (from.nx ? 0 : nx) + (from.y - a.sy) * (from.nx ? ny : 0)) * sign > 0.5) sc += 40
             // Gentle visual preference for arching upward (smaller screen Y)
             if (sign * ny < -0.1) sc += 3
             return sc
@@ -1029,16 +1070,16 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         }
       }
 
-      // Quadratic Bezier control point Q such that curve midpoint passes cleanly through (targetMx, targetMy)
-      const qx = 2 * targetMx - 0.5 * (a.sx + b.sx)
-      const qy = 2 * targetMy - 0.5 * (a.sy + b.sy)
-      const [sx1, sy1] = clipRayToNodeBoundary(a.sx, a.sy, qx, qy, a.shape, a.hw, a.hh)
-      const [sx2, sy2] = clipRayToNodeBoundary(b.sx, b.sy, qx, qy, b.shape, b.hw, b.hh)
-      const mx = 0.25 * sx1 + 0.5 * qx + 0.25 * sx2
-      const my = 0.25 * sy1 + 0.5 * qy + 0.25 * sy2
-      const tx = sx2 - sx1
-      const ty = sy2 - sy1
-      const angleDeg = (Math.atan2(Math.hypot(tx, ty) > 1 ? ty : dy, Math.hypot(tx, ty) > 1 ? tx : dx) * 180) / Math.PI
+      // Leaves and enters by the sides of the nodes, like Mermaid; a detour shifts both controls so the middle follows it.
+      const reach = Math.max(18, Math.min(150, (from.nx ? Math.abs(to.x - from.x) : Math.abs(to.y - from.y)) * 0.5))
+      const [offX, offY] = [((targetMx - baseMx) * 4) / 3, ((targetMy - baseMy) * 4) / 3]
+      const [sx1, sy1, sx2, sy2] = [from.x, from.y, to.x, to.y]
+      const c1x = sx1 + from.nx * reach + offX
+      const c1y = sy1 + from.ny * reach + offY
+      const c2x = sx2 + to.nx * reach + offX
+      const c2y = sy2 + to.ny * reach + offY
+      const mx = (sx1 + 3 * c1x + 3 * c2x + sx2) / 8
+      const my = (sy1 + 3 * c1y + 3 * c2y + sy2) / 8
 
       segments.push({
         id: segId,
@@ -1048,15 +1089,16 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         toName: b.name,
         x1: sx1,
         y1: sy1,
-        qx,
-        qy,
+        c1x,
+        c1y,
+        c2x,
+        c2y,
         x2: sx2,
         y2: sy2,
-        baseMx,
-        baseMy,
+        baseMx: mx - (targetMx - baseMx),
+        baseMy: my - (targetMy - baseMy),
         mx,
         my,
-        angleDeg,
         color: a.color,
         dimmed: segDimmed,
         highlighted,
