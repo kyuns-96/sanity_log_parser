@@ -1,6 +1,6 @@
 # Floorplan 리뷰 · TOP Planning 사용 가이드 — Confluence 가이드 v4
 
-- 개정: 2026-12-14 / 기준 코드: `origin/main` (`70ada41`). 『 』 안의 버튼·메뉴·탭 이름은 실제 화면 UI 문구입니다.
+- 개정: 2026-12-30 / 기준 코드: `origin/main` (`f2a8865`). 기존 60종 GIF/PNG 자산은 2026-12-14 기준선에서 캡처되었으며, 이후 추가된 주요 UI 기능은 각 장에 반영했습니다. 『 』 안의 버튼·메뉴·탭 이름은 실제 화면 UI 문구입니다.
 - **Confluence HTML 매크로용 단일 통합 파일 (GitHub Raw GIF/PNG 링크 · 상단 탭 전환 포함)**:
   - 전체 통합 HTML (`5. Floorplan 리뷰` · `6. TOP Planning` 탭 포함): [design_atlas_all_in_one.html](../../tutorial/confluence/design_atlas_all_in_one.html)
   - 게시 방법: [Design Atlas Confluence 게시 방법](../../tutorial/CONFLUENCE_GUIDE.md)
@@ -64,6 +64,13 @@ Floorplan 리뷰(`/?page=floorplan`)는 P&R 결과 블록의 배치도를 웹에
 - **단계**: P&R 진행 단계(`PnR 단계`)와 `ECO`가 나뉘어 표시됩니다. 이름 앞 점 색은 리뷰 종합 판정(초록 `PASS` · 주황 `WARN` · 빨강 `ACTION` · 회색 판정 전)이며, `CTS` 태그가 붙은 단계에서는 클럭 트리까지 볼 수 있습니다.
 - 바로 옆 『비교』에서 비교할 버전이나 단계를 고릅니다(5장).
 
+### 0-3. Floorplan 홈(블록 선택 첫 화면)과 기본 버전
+
+설명: URL이나 이전 작업 범위로 특정 블록이 지정되지 않은 상태에서 Floorplan 리뷰를 열면 임의의 블록을 바로 열지 않고 **Floorplan 홈**(`FloorplanLanding`)이 먼저 표시됩니다.
+- 프로젝트별 블록 카드(TOP 블록 우선 → 이름순 정렬), 최신 `NET_VER · 단계`, 데이터 유무, 최근 본 블록, 프로젝트/블록 즐겨찾기(별표) 및 검색을 한눈에 확인할 수 있습니다.
+- 블록을 열 때 기본 버전은 **PoR 버전에 도면이 있으면 PoR**, 없으면 업로드 순이 아니라 가장 높은 `NET_VER · REV · LAYOUT`의 마지막 단계가 자동 선택됩니다.
+- 도면을 열어 둔 상태에서도 프로젝트·블록을 전환하면 도면 화면에 머물며, 다시 블록 목록으로 돌아가려면 상단 바 왼쪽의 『홈』 버튼을 누릅니다.
+
 ---
 
 ## 1. P&R 기초 용어
@@ -102,7 +109,7 @@ Floorplan 리뷰(`/?page=floorplan`)는 P&R 결과 블록의 배치도를 웹에
 
 클릭: 마우스 휠로 확대(또는 우클릭 드래그로 영역 확대)
 
-설명: 멀리서 `L0 개요` 덩어리로 보이던 영역을 확대하면 개별 Std-cell 사각형이 실제 배치된 크기·테두리 그대로 나타납니다. 셀 위에 마우스를 올리면 셀 이름·Master·좌표·크기·방향·핀 정보가 표시되고, `Shift+드래그`나 `Shift/Ctrl+클릭`으로 여러 셀을 함께 선택할 수 있습니다.
+설명: 멀리서 `L0 개요` 덩어리로 보이던 영역을 확대하면 개별 Std-cell 사각형이 실제 배치된 크기·테두리 그대로 나타납니다. 셀 위에 마우스를 올리면 인스턴스 이름, 기능 구분(`STD` / `FF` / `LAT`), 익명 Vth·Drive 배지, 소속 계층, 좌표·크기, 방향(핀 팩 연동 시) 및 물리 핀 정보가 표시됩니다(보안 정책상 Std-cell의 파운드리 Master 이름은 저장·표시하지 않으며, `Master`는 Hard Macro / Sub-block에서만 표시됩니다). `Shift+드래그`나 `Shift/Ctrl+클릭`으로 여러 셀을 함께 선택할 수 있습니다.
 
 ---
 
@@ -112,8 +119,8 @@ Floorplan 리뷰(`/?page=floorplan`)는 P&R 결과 블록의 배치도를 웹에
 [PNG: `fp-02-01-overview.png`]
 
 설명:
-1. **상단 바**: 대상 선택(프로젝트 › 대상 › 버전 › 단계), 『비교』, 『단계 추이 (N)』, 『⋯』(더보기: 『프리셋 · 재활용』, 『TOP 전용 검토』), 『Confluence 게시』
-2. **캔버스 탭·툴바**: 위쪽 줄에서 Window 탭(`+`로 새 탭 추가, 활성 탭 이름 클릭 시 이름 변경), 『분할』, 『전체화면』을 조작합니다. 아래 도구 줄에는 『선택』, 『자』, 아이콘 버튼 『Macro 배치』·『Blockage 추가』, 『보기』(『레이어 · 분석』 / 『뷰 프리셋』 탭)가 놓이며 체크리스트 탭을 열면 『리뷰 핀』과 『+ 뷰 추가』가 더해집니다(8장)
+1. **상단 바**: 『홈』 버튼, 대상 선택(프로젝트 › 대상 › 버전 › 단계), 『비교』, 『단계 추이 (N)』, 『⋯』(더보기: 『프리셋 · 재활용』, 『TOP 전용 검토』), 『Confluence 게시』
+2. **캔버스 탭·툴바**: 위쪽 줄에서 Window 탭(`+`로 새 탭 추가, 활성 탭 이름 클릭 시 이름 변경), 『분할』, 『전체화면』을 조작합니다. 아래 도구 줄에는 『선택』, 『자』, 『영역』(STD Util 프로브, 단축키 `U` — 사각형 드래그 후 변·꼭짓점 우클릭으로 90° 직교 다각형 편집), 『캡처』(영역 드래그 스냅샷·클립보드 복사, 단축키 `S` / 현재 화면 전체 복사 `Shift+S`), 아이콘 버튼 『Macro 배치』·『Blockage 추가』, 『보기』(『레이어 · 분석』 / 『뷰 프리셋』 탭)가 놓이며 체크리스트 탭을 열면 『리뷰 핀』과 『+ 뷰 추가』가 더해집니다(8장)
 3. **캔버스**: 벡터 SVG · WebGL2 배치도. 마우스 휠로 확대·축소, 드래그·방향키로 이동, 우클릭 드래그로 선택 영역 확대를 수행합니다
 4. **오른쪽 패널**: 매크로·인스턴스·클럭·면적/Vth·체크리스트 정보와 리뷰 입력(경계를 드래그해 폭 조절 가능)
 5. **AI 커맨드**: 한국어 자연어·JSON·Bound Tcl로 화면을 조작하고 도면 수치를 조회·계산합니다(오른쪽 아래 막대 클릭 또는 `Ctrl+K`)
@@ -122,11 +129,12 @@ Floorplan 리뷰(`/?page=floorplan`)는 P&R 결과 블록의 배치도를 웹에
 ### 2-2. 오른쪽 패널 탭
 [GIF: `fp-02-02-inspector-tabs.gif`]
 
-클릭: 오른쪽 패널 『Hard Macro』 · 『CTS · Clock』 · 『Area · LVT』 · 『체크리스트』
+클릭: 오른쪽 패널 『Hard Macro』 · 『CTS · Clock』 · 『Scan』 · 『Area · LVT』 · 『체크리스트』
 
 설명:
-- **Hard Macro**: 매크로 목록·필터와 선택한 매크로 상세 정보, 계층 Instance(모듈 윤곽선·색칠) 목록, 개별 Std-cell 이름 검색
+- **Hard Macro**: 계층 Instance 무제한 깊이 트리(`HTR1` 기반, 선택→색칠 통합 Select-to-Paint 및 인스턴스 우클릭 `Full Hierarchy 복사` / `마지막 Instance Name 복사` 지원), Instance 영역 Effective STD Util 카드, 개별 Std-cell·깊은 계층 고속 검색, 전체 Hard Macro 목록·필터 및 상세 정보
 - **CTS · Clock**: 클럭 트리 분석(Clock Tree Analyzer). 탭 이름 옆 숫자는 수집된 클럭 개수입니다
+- **Scan**: Scan / DFT 리뷰(`DAFPSCAN`). OCC 군집 분석(임계 거리 슬라이더·경고 링), Scan Chain Detour·Macro 횡단·장거리 이상 홉, DFT 요소(EDT/WBR/Lockup 등) 배치를 점검합니다
 - **Area · LVT**: 연결된 Area/Power CSV 및 DEF 기준 면적·Gate Count, Vth(LVT · RVT · HVT · LLP) 비율, Drive 분포 지표
 - **체크리스트**: 팀 리뷰 항목 판정 및 Confluence 내보내기 준비. 탭 이름 옆 숫자(예: `0/5`)는 판정을 마친 항목 수입니다
 
@@ -167,20 +175,20 @@ Floorplan 리뷰(`/?page=floorplan`)는 P&R 결과 블록의 배치도를 웹에
 
 클릭: 툴바 『자』 (단축키 `K`)
 
-설명: 드래그로 매크로 사이 채널이나 블록 경계까지 거리를 잽니다(『Shift+드래그』는 가로·세로 수직 측정). 매크로 경계를 지날 때마다 구간이 자동으로 나뉘어 각 간격이 따로 표시되며(단축키 `C`로 Chop 전환), 빈 채널을 더블클릭하면 양쪽 경계까지 자동으로 측정합니다. 모두 지우려면 `Shift+K` 또는 툴바의 지우기 버튼을 누릅니다.
+설명: 드래그로 매크로 사이 채널이나 블록 경계까지 거리를 잽니다(『Shift+드래그』는 가로·세로 수직 측정). 매크로 경계를 지날 때마다 구간이 자동으로 나뉘어 각 간격이 따로 표시되며(단축키 `C`로 Chop 전환), 빈 채널을 더블클릭하면 양쪽 경계까지 자동으로 측정합니다. 셀이 구분되는 배율에서는 표준 셀 외곽 모서리·변과 물리 핀(물리 핀 레이어가 켜진 경우)에도 자동 스냅됩니다(`Alt`로 일시 해제). 또한 『선택』 모드에서 `Ctrl+클릭`으로 셀·Hard Macro를 합쳐 **정확히 2개**만 선택하면 두 외곽(다각형 매크로 포함) 사이 최단 거리와 `Δx · Δy`가 점선 자로 임시 표시됩니다. 모두 지우려면 `Shift+K` 또는 툴바의 지우기 버튼을 누릅니다.
 
 ### 3-6. 화면 나눠 보기
 [GIF: `fp-03-06-split.gif`]
 
 클릭: 캔버스 우클릭(또는 상단 『분할』) → 『좌우 분할』 / 『상하 분할』
 
-설명: 화면을 둘 이상으로 나누어 서로 다른 확대 위치, 다른 단계/버전, 또는 다른 분석 오버레이를 동시에 대조합니다. 각 분할 창 위쪽의 『도면』 · 『CTS Tree』 · 『TOP Bus』 버튼으로 창마다 표시할 뷰를 독립적으로 바꿀 수 있으며, 마치면 『분할 해제 (단일 창으로)』를 누릅니다.
+설명: 화면을 둘 이상으로 나누어 서로 다른 확대 위치, 다른 단계/버전, 또는 다른 분석 오버레이를 동시에 대조합니다. 각 분할 창 위쪽의 『도면』 · 『CTS Tree』 · 『Schematic』 · 『TOP Bus』 버튼으로 창마다 표시할 뷰를 독립적으로 바꿀 수 있습니다(통합 Netlist 팩 `DAFPNETL` 연동 시 『Schematic』 분할 창에서 Verdi 스타일 Structural Schematic Trace로 팬인/팬아웃 게이트 연결을 추적하고 도면과 양방향 선택 연동 가능). 마치면 『분할 해제 (단일 창으로)』를 누릅니다.
 
 ---
 
 ## 4. 분석 오버레이
 
-문제 지점을 색상과 경로로 찾는 기능입니다. 툴바 **『보기』** 메뉴 한 곳에서 켭니다. 왼쪽 열 **Heatmap**(Cell Density · Vth · Drive · Routing Density · Power · PPA Δ · 밀도 증감 중 하나만 선택)과 오른쪽 열 **분석 오버레이**(Data Routes · Data Flyline · 물리 핀 · CTS · PT Timing, 여러 개 동시 선택)로 나뉩니다. 켜면 도면 왼쪽 아래에 범례·필터 패널이 나타나고, 툴바에 활성 칩이 표시되어 `×`로 바로 끌 수 있습니다. **단계와 적재된 팩에 따라 활성화되는 오버레이가 다릅니다**(예: 배선 정보는 `ROUTE` 이후 단계에서 제공).
+문제 지점을 색상과 경로로 찾는 기능입니다. 툴바 **『보기』** 메뉴 한 곳에서 켭니다. 왼쪽 열 **Heatmap**(Cell Density · Vth · Drive · Routing Density · Power · PPA Δ · 밀도 증감 중 하나만 선택)과 오른쪽 열 **분석 오버레이**(Data Routes · Data Flyline · 물리 핀 · PMK · CTS · Scan · PT Timing, 여러 개 동시 선택)로 나뉩니다. 켜면 도면 왼쪽 아래에 범례·필터 패널이 나타나고, 툴바에 활성 칩이 표시되어 `×`로 바로 끌 수 있습니다. **단계와 적재된 팩에 따라 활성화되는 오버레이가 다릅니다**(예: 배선 정보는 `ROUTE` 이후 단계에서 제공).
 
 ### 4-1. 셀 밀도 — Cell Density
 [GIF: `fp-04-01-cell-density.gif`]
@@ -240,6 +248,14 @@ Floorplan 리뷰(`/?page=floorplan`)는 P&R 결과 블록의 배치도를 웹에
 클릭: 『보기』 → 분석 오버레이 → 『PT Timing』 → 『PrimeTime Timing Report 가져오기』 창에서 리포트 붙여넣기(또는 『파일 열기』) → 『도면에 표시』 (`Ctrl+Enter`)
 
 설명: PrimeTime `report_timing` 텍스트(full · short · summary · `Start -> End` 형식 지원)를 붙여넣으면 `Startpoint → Endpoint` 물리 경로와 Slack(`VIOLATED` / `MET`)을 현재 도면 위에 화살표로 표시합니다. 『예시 넣기』로 현재 블록 기준 샘플 형식을 바로 시험할 수 있으며, 붙여넣은 리포트는 **브라우저 메모리에서만 파싱되어 서버·DB로 전송되지 않습니다.**
+
+### 4-9. 최신 분석 오버레이 (Data Flyline · PMK · Scan/DFT · DB MCMM STA)
+
+2026-12 하반기 업데이트로 아래 물리·논리 분석 오버레이가 추가·확장되었습니다.
+- **Data Flyline (`DAFPNETL` v2) & Schematic Trace**: 통합 CAS Netlist 팩이 적재된 버전에서 Memory · FF · Latch · Port 간 팬인/팬아웃 Flyline을 도면에 겹쳐 보고, 분할 창 『Schematic』 뷰에서 모듈 접기·게이트 단위 연결 추적을 수행합니다.
+- **Low-Power PMK (`DAFPPMK1`)**: 사내 셀 분류기(`create_cell_classifier`)가 태깅한 7종 PMK 셀(`LS` · `ELS` · `ISO` · `AON` · `RET` · `PSW` · `Other`)을 필요할 때만 온디맨드로 로드해 타입별 필터로 시각화합니다.
+- **Scan / DFT (`DAFPSCAN`)**: 오른쪽 『Scan』 탭에서 다중 OCC Controller 간 공간 군집(임계 거리 슬라이더), Scan Chain Flyline·Detour Ratio·Hard Macro 횡단·장거리 이상 홉, DFT 요소(EDT · WBR · Lockup 등) 배치를 점검합니다.
+- **DB MCMM STA (`DATIM2`) 자동 연동 & Timing ↔ Floorplan 딥링크**: 해당 버전에 `DATIM2` STA 팩이 연결되어 있으면 수동 붙여넣기 없이 DB 타이밍 데이터를 자동 로드해 `WNS` / `TNS` / `NVP` 공간 히트맵, Launch Clock · Data · Capture Clock 3색 물리 경로 및 CRPR Common Point, 원인 자동 분류(`Detour` · `Long Flight` · `Logic Depth` · `Clock Skew` · `DRV`)를 확인할 수 있습니다. 『Timing · STA 분석』 화면의 위반 경로와 Floorplan 도면 간 양방향 딥링크 이동도 지원합니다.
 
 ---
 
@@ -361,6 +377,13 @@ CTS(Clock Tree Synthesis)는 클럭 신호를 모든 플립플롭에 고르게 �
 
 설명: 위치·방향·Halo·Blockage 변경 사항을 **Innovus Tcl**, **ICC2 Tcl**, 또는 **CSV** 파일로 내려받아 실제 P&R 툴에서 그대로 적용합니다. 『변경분만』을 체크하면 수정된 매크로 명령만 깔끔하게 추출됩니다. 쓰기 권한이 있는 프로젝트 멤버는 『제안안 저장』으로 여러 배치 대안을 서버에 보관하고 비교할 수 있습니다.
 
+### 7-7. 자동 배치 · Golden-10 VLM B2B · 간이 DRC · Clean-Slate Tcl
+
+- **자동 배치 & 전원 Die 내 합법 보장**: 편집 툴바의 『자동 배치』 및 자동 배치 독에서 다중 후보 매크로 자동 배치(`Clean-Slate` / `Macro Place` / Flyline·Dataflow 기반)를 실행할 수 있습니다. 표준셀용 Hard/Soft Blockage는 기본 무시(옵션으로 회피 가능)하며, 모든 대상 매크로가 Die 윤곽선 내부에 겹침 0건으로 배치될 때만 결과를 적용합니다.
+- **대형 다각형 Analog IP 정밀 배치**: 30~40꼭짓점 규모의 다각형 IP도 외곽 사각형이 아닌 실제 직교 sub-rect로 분해해 Halo와 오목 포켓(cavity) 내부까지 겹침·이탈 없이 SRAM을 배치합니다.
+- **Golden-10 VLM B2B & 팀 Playbook**: 검증된 배치 버전을 Golden FP 풀에 등록해 팀 Playbook 귀납·Leave-One-Out(LOO) 교차 검증 및 B2B Bank-in-Bay 기반 3-Round 시각(VLM) 결함 교정 자동 배치를 실행하고, 확정안과 근거를 사례 코퍼스로 DB에 저장할 수 있습니다(DB 저장·등록은 쓰기 권한 + 확인 필수).
+- **브라우저 간이 DRC & Clean-Slate Tcl**: Web Worker 기반 실시간 간이 DRC 오버레이로 겹침·경계 이탈·Halo 위반·4대 품질 지표를 즉시 확인하고, 기존 표준셀 `unplace` → 매크로 고정/Halo/Blockage → `place_design`/`create_placement` 순서의 **Clean-Slate Tcl**로 내보낼 수 있습니다.
+
 ---
 
 ## 8. 체크리스트 리뷰
@@ -380,6 +403,7 @@ CTS(Clock Tree Synthesis)는 클럭 신호를 모든 플립플롭에 고르게 �
 클릭: 체크리스트 항목 번호 `1`
 
 설명: 입력 포트 → 연산 모듈 → 메모리 → 출력 포트 순서로 데이터 흐름 화살표가 도면 위에 그려지고 관련 메모리 라벨이 강조됩니다. 데이터 경로가 역행하거나 불필요하게 우회하는 구간이 없는지 확인하며, 패널의 『색칠 · 그룹』(『새 그룹』 · 『전체 색칠』, 와일드카드 검색 지원)으로 계층 인스턴스를 직접 색칠해 흐름선을 구성할 수도 있습니다.
+- **Mermaid Data-path 흐름도 독**: 1번 항목 패널의 『Mermaid』 입력기에 설계팀 `flowchart` 원문을 붙여넣거나 통합 Netlist(`DAFPNETL`)에서 메모리 dataflow를 자동 추출하면, 도면 아래 흐름도 독(Flowchart Dock)과 도면 위 subgraph 색·노드 모양(SRAM 원통·포트 알약·MUX 육각형)·주 흐름 화살표가 양방향으로 연동됩니다. `[` / `]` 단축키로 단계별 순차 보기와 2-hop 역행·우회 거리 분석을 바로 수행할 수 있습니다.
 
 ### 8-3. 항목 2 — BIST Group별로 Memory가 모여 있나
 [GIF: `fp-08-03-item2.gif`]
@@ -526,6 +550,12 @@ CTS(Clock Tree Synthesis)는 클럭 신호를 모든 플립플롭에 고르게 �
 클릭: 오른쪽 패널 상단 계획 이름 입력 → 『저장』 / 『요약 · Export』 탭에서 『Util · 크기 요약 CSV』 · 『Innovus Tcl』 · 『ICC2 / FC Tcl』 · 『DB에 계획 저장』
 
 설명: 여러 What-if 배치안에 이름을 붙여 서버 DB에 저장해 두고 상단 드롭다운에서 전환하며 비교하거나 삭제할 수 있습니다(쓰기 권한 필요). 확정된 계획은 『요약 · Export』 탭에서 블록별 면적·Util 요약 CSV 또는 **Innovus / ICC2 / Fusion Compiler Tcl** 스크립트로 내려받아 실제 TOP Floorplan 생성에 활용합니다.
+
+### 10-9. Visio (`.vsdx`) 양방향 연동 · 비정형 도면 정리 · TOP 자동 파티셔닝
+
+- **Visio(`.vsdx`) 내보내기 / 가져오기**: 외부 Visio 설치 없이 현재 TOP 계획을 8개 레이어(`Die`, `Subblocks`, `Macros`, `InternalMacros`, `Halo`, `Buses`, `TopPins`, `Annotations`)와 L/T 직교 폴리곤·버스 커넥터·KPI 표가 분리된 표준 `.vsdx`로 내보내고, 다시 불러올 때 DB 바인딩·면적·방향·Halo·버스를 무손실 복원합니다.
+- **비정형 수기 Visio 도면 정리**: Design Atlas가 내보내지 않은 사내 수기 `.vsdx` 파일은 블록을 임의로 추정하지 않고 그린 도형 그대로 전용 정리 화면에 엽니다. Die 외곽·실제 크기(µm)를 지정한 뒤 같은 모양끼리 묶인 도형을 `Macro·메모리` / `Pad·핀` / `블록` / `숨김`으로 분류해 적용하며, 미지정 도형은 TOP 캔버스의 `원본 도면 배경`으로 유지됩니다.
+- **TOP 자동 파티셔닝**: 『TOP 자동 파티셔닝』 대화상자(또는 TOP AI 커맨드)에서 목표 Sub-block 수·목표 Util·채널 간격을 지정해 Sub-block 분할 및 L자 Shaping 후보안을 자동 생성하고 비교 전환할 수 있습니다.
 
 ---
 

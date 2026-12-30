@@ -1,5 +1,10 @@
 # Area/Power AI 이상치 분석 Implementation Plan
 
+> [!NOTE]
+> **역사적 구현 계획 (구현 완료 · 후속 리팩터링 반영 안내):** 이 문서는 2026-11-17 1단계 구현 계획 원문을 보존한 기록입니다. 이후 모듈 구조 개편과 후속 변경으로 현행 경로·정책은 아래와 같이 변경되었습니다. 최신 사용법은 [docs/area_power/README.md](../../area_power/README.md)를 참고하세요.
+> - **모듈 경로 변경:** `area_power/common/` → `common/area_power/` (`triage.py`는 `common/area_power/triage/{__init__.py,selection.py,cards.py}` 패키지로 분할), `area_power/oa/` → `oa/area_power/`, `area_power/vwp_server/` → `vwp_bridge/area_power/`
+> - **현행 정책·UI 차이:** 조회·수정 모두 배정된 프로젝트(`MEMBER`) 권한이 필요하며(2026-12-10 Read RBAC), 비교 표 기본 보기는 `단일 표`(`single`)입니다. 검증 해상도는 데스크톱 `1920×1080` 단일 기준입니다.
+
 > **For agentic workers:** 이 세션에서 직접 순서대로 구현한다(사용자 지시: "원하는 대로 구현하고 그다음 수정"). 체크박스로 진행을 표시한다.
 
 **Goal:** 비교 화면의 "AI 분석" 버튼으로 instance 단위 이상치를 선별·판정하고, 검토 후 요약 메일 한 통을 보낸다.

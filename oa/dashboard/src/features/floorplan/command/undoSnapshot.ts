@@ -109,6 +109,7 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
       if (ps.viewState) pane.canvasHandle.applyViewState(ps.viewState)
       if (ps.auxState) {
         pane.canvasHandle.setHeatmapOptions({
+          cellScope: ps.auxState.heatmapCellScope,
           vtMinLvtPct: ps.auxState.vtMinLvtPct,
           vtSplitLlp: ps.auxState.vtSplitLlp,
           vtFocusClass: ps.auxState.vtFocusClass,

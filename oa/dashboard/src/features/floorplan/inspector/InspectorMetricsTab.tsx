@@ -5,6 +5,7 @@ import {
   computeVtTargetThresholds,
   formatVtPct,
   hasDriveHeatmapData,
+  hasKindRatioHeatmapData,
   hasVtHeatmapData,
   sortDriveModuleRankings,
   VT_DETAIL_CLASS_MAP,
@@ -34,6 +35,7 @@ export function InspectorMetricsTab({
     cellPackStore = null,
     ctsView,
     metrics,
+    cellComposition = null,
     ppaContext = null,
     selectedModule,
     onSelectModule,
@@ -87,8 +89,24 @@ export function InspectorMetricsTab({
     return { label: '블록 전체 (Root)', slice: metrics.root, matchedPath: '' }
   }, [metrics, selectedModule])
 
+  const canShowKindRatioHeatmap = useMemo(() => hasKindRatioHeatmapData(scene, cellPackStore), [scene, cellPackStore])
   const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const canShowDriveHeatmap = useMemo(() => hasDriveHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
+
+  const activeCompModule = useMemo(() => {
+    if (!cellComposition || !selectedModule) return null
+    const cleanSel = selectedModule.replace(/\\/g, '').replace(/^\/+|\/+$/g, '').toLowerCase()
+    if (!cleanSel) return null
+    const exact = cellComposition.modules.find(m => m.path.toLowerCase() === cleanSel)
+    if (exact) return exact
+    let cur = cleanSel
+    while (cur.includes('/')) {
+      cur = cur.slice(0, cur.lastIndexOf('/'))
+      const anc = cellComposition.modules.find(m => m.path.toLowerCase() === cur)
+      if (anc) return anc
+    }
+    return null
+  }, [cellComposition, selectedModule])
 
   const vth = activeMetricSlice.slice?.vth || {}
   const lvtReg = num(vth.vt_lvt_pct)
@@ -311,13 +329,128 @@ export function InspectorMetricsTab({
       {metrics?.stage_mismatch && (
         <section className="fp-card" style={{ borderColor: 'var(--warn, #d97706)', background: 'rgba(245, 158, 11, 0.08)' }}>
           <strong style={{ fontSize: '12px', color: 'var(--warn, #b45309)' }}>단계 불일치 주의</strong>
-          <p className="text-muted" style={{ fontSize: '11px', marginTop: '4px' }}>
+          <p className="text-muted-foreground" style={{ fontSize: '11px', marginTop: '4px' }}>
             {metrics.fallback_block_latest
               ? '현재 버전과 일치하는 Area/Power CSV가 없어 같은 블록의 최신 CSV를 대체 표시 중입니다.'
               : `연결된 CSV 단계(${String(metrics.area_design_stage || '?').toUpperCase()})와 도면 단계(${String(metrics.fp_design_stage || '?').toUpperCase()})가 다릅니다. 계층 구조가 일부 어긋날 수 있습니다.`}
           </p>
         </section>
       )}
+
+      {cellComposition && cellComposition.has_area_breakdown && (() => {
+        const mod = activeCompModule
+        const tot = cellComposition.totals
+        const den = cellComposition.denominators
+        const scopeLabel = mod ? `Instance: ${mod.path}` : '블록 전체 (DEF/DAFPCELL)'
+        const combA = mod ? mod.comb_area_um2 : (tot.comb.area_um2 ?? 0)
+        const ffA = mod ? mod.ff_area_um2 : (tot.ff.area_um2 ?? 0)
+        const latA = mod ? mod.lat_area_um2 : (tot.lat.area_um2 ?? 0)
+        const clkA = mod ? mod.clk_area_um2 : (tot.clk.area_um2 ?? 0)
+        const stdA = mod ? mod.cell_area_um2 : (den.std_cell_area_um2 || (combA + ffA + latA + clkA))
+        const combPct = mod ? (mod.comb_area_pct ?? 0) : (tot.comb.pct_of_std ?? 0)
+        const ffPct = mod ? (mod.ff_area_pct ?? 0) : (tot.ff.pct_of_std ?? 0)
+        const latPct = stdA > 0 ? round1((latA / stdA) * 100) : 0
+        const clkPct = mod ? (mod.clk_area_pct ?? 0) : (tot.clk.pct_of_std ?? 0)
+        const combCnt = mod ? mod.comb_count : tot.comb.count
+        const ffCnt = mod ? mod.ff_count : tot.ff.count
+        const latCnt = mod ? mod.lat_count : tot.lat.count
+        const clkCnt = mod ? mod.clk_count : tot.clk.count
+        const combLvt = mod ? mod.comb_lvt_pct : tot.comb.vth?.lvt_all_pct
+        const ffLvt = mod ? mod.ff_lvt_pct : tot.ff.vth?.lvt_all_pct
+        const combD4 = mod ? mod.comb_d4_plus_pct : tot.comb.drive?.d4_plus_pct
+        const ffD4 = mod ? mod.ff_d4_plus_pct : tot.ff.drive?.d4_plus_pct
+        const ffPctOfTotal = !mod ? tot.ff.pct_of_total_cell : (den.total_cell_area_um2 > 0 ? round1((ffA / den.total_cell_area_um2) * 100) : null)
+        const ffPctOfDie = !mod ? tot.ff.pct_of_die : (den.die_area_um2 > 0 ? round1((ffA / den.die_area_um2) * 100) : null)
+        return (
+          <section className="fp-card" aria-label="Combi · F/F · Latch · Clock 셀 면적 구성">
+            <div className="fp-card-head">
+              <div>
+                <h4>Combi · F/F 면적 구성</h4>
+                <small className="fp-card-sub" title={scopeLabel}>{scopeLabel}</small>
+              </div>
+              {onToggleDensityMap && canShowKindRatioHeatmap && (
+                <button
+                  type="button"
+                  className={`fp-vt-llp-toggle${activeDensityMap === 'cell_kind_ratio' ? ' is-active' : ''}`}
+                  aria-pressed={activeDensityMap === 'cell_kind_ratio'}
+                  title="도면 위에서 구역별 Combi vs F/F 면적 비율을 히트맵으로 확인합니다"
+                  onClick={() => onToggleDensityMap(activeDensityMap === 'cell_kind_ratio' ? 'off' : 'cell_kind_ratio')}
+                >
+                  {activeDensityMap === 'cell_kind_ratio' ? 'Combi/FF 끄기' : 'Combi/FF 맵'}
+                </button>
+              )}
+            </div>
+
+            <div className="fp-vth-bar" aria-label="Combi · F/F · Latch · Clock 면적 비중 바" style={{ marginBottom: 6 }}>
+              {combPct > 0 && <span style={{ width: `${Math.min(100, combPct)}%`, background: '#3b82f6' }} title={`Combi ${combPct.toFixed(1)}%`} />}
+              {ffPct > 0 && <span style={{ width: `${Math.min(100, ffPct)}%`, background: '#ec4899' }} title={`F/F ${ffPct.toFixed(1)}%`} />}
+              {latPct > 0 && <span style={{ width: `${Math.min(100, latPct)}%`, background: '#a855f7' }} title={`Latch ${latPct.toFixed(1)}%`} />}
+              {clkPct > 0 && <span style={{ width: `${Math.min(100, clkPct)}%`, background: '#14b8a6' }} title={`Clock ${clkPct.toFixed(1)}%`} />}
+            </div>
+
+            <div className="fp-vth-legend" style={{ marginBottom: 8, flexWrap: 'wrap', gap: '4px 10px' }}>
+              <span><i style={{ background: '#3b82f6' }} />Combi <b>{combPct.toFixed(1)}%</b></span>
+              <span><i style={{ background: '#ec4899' }} />F/F <b>{ffPct.toFixed(1)}%</b></span>
+              {latA > 0 && <span><i style={{ background: '#a855f7' }} />Latch <b>{latPct.toFixed(1)}%</b></span>}
+              {clkA > 0 && <span><i style={{ background: '#14b8a6' }} />Clock <b>{clkPct.toFixed(1)}%</b></span>}
+            </div>
+
+            <div className="fp-metric-grid" style={{ marginBottom: 6 }}>
+              <div>
+                <span>F/F 면적 (Logic 대비)</span>
+                <strong>{fmtMetric(ffA, ' µm²')} ({ffPct.toFixed(1)}%)</strong>
+              </div>
+              <div>
+                <span>Combi 면적 (Logic 대비)</span>
+                <strong>{fmtMetric(combA, ' µm²')} ({combPct.toFixed(1)}%)</strong>
+              </div>
+              <div>
+                <span>F/F 비중 (전체셀 / Die)</span>
+                <strong>
+                  {ffPctOfTotal != null ? `${ffPctOfTotal.toFixed(1)}%` : '—'}
+                  {' / '}
+                  {ffPctOfDie != null ? `${ffPctOfDie.toFixed(1)}%` : '—'}
+                </strong>
+              </div>
+              <div>
+                <span>셀 수 (Combi / F/F)</span>
+                <strong>{combCnt.toLocaleString()} / {ffCnt.toLocaleString()}</strong>
+              </div>
+              {(clkCnt > 0 || latCnt > 0) && (
+                <div className="col-span-2">
+                  <span>Clock · Latch</span>
+                  <strong>
+                    Clock {fmtMetric(clkA, ' µm²')} ({clkCnt.toLocaleString()})
+                    {latCnt > 0 ? ` · Latch ${fmtMetric(latA, ' µm²')} (${latCnt.toLocaleString()})` : ''}
+                  </strong>
+                </div>
+              )}
+            </div>
+
+            {(combLvt != null || ffLvt != null || combD4 != null || ffD4 != null) && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 6,
+                  paddingTop: 6,
+                  borderTop: '1px dashed var(--line, rgba(148,163,184,0.28))',
+                  fontSize: 11,
+                }}
+              >
+                <div>
+                  <span className="text-muted">Combi LVT / D4+</span>
+                  <div><b>{combLvt != null ? `${combLvt.toFixed(1)}%` : '—'}</b> / <b>{combD4 != null ? `${combD4.toFixed(1)}%` : '—'}</b></div>
+                </div>
+                <div>
+                  <span className="text-muted">F/F LVT / D4+</span>
+                  <div><b>{ffLvt != null ? `${ffLvt.toFixed(1)}%` : '—'}</b> / <b>{ffD4 != null ? `${ffD4.toFixed(1)}%` : '—'}</b></div>
+                </div>
+              </div>
+            )}
+          </section>
+        )
+      })()}
 
       {activeMetricSlice.slice ? (
         <>
@@ -355,6 +488,9 @@ export function InspectorMetricsTab({
                 <div><span>Leakage</span><strong>{fmtMetric(activeMetricSlice.slice.power.leakage_mw, ' mW')}</strong></div>
                 {activeMetricSlice.slice.power.logic_mw != null && <div><span>Logic</span><strong>{fmtMetric(activeMetricSlice.slice.power.logic_mw, ' mW')}</strong></div>}
                 {activeMetricSlice.slice.power.sram_mw != null && <div><span>SRAM</span><strong>{fmtMetric(activeMetricSlice.slice.power.sram_mw, ' mW')}</strong></div>}
+                {activeMetricSlice.slice.power.comb_mw != null && <div><span>Combi</span><strong>{fmtMetric(activeMetricSlice.slice.power.comb_mw, ' mW')}</strong></div>}
+                {activeMetricSlice.slice.power.seq_mw != null && <div><span>Seq (F/F)</span><strong>{fmtMetric(activeMetricSlice.slice.power.seq_mw, ' mW')}</strong></div>}
+                {activeMetricSlice.slice.power.cts_mw != null && <div><span>CTS (Clock)</span><strong>{fmtMetric(activeMetricSlice.slice.power.cts_mw, ' mW')}</strong></div>}
               </div>
             </section>
           )}
@@ -571,7 +707,7 @@ export function InspectorMetricsTab({
               onFocusCtsPoint={onFocusCtsPoint}
             />
           )}
-          <p className="text-muted">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
+          <p className="text-muted-foreground">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
         </>
       )}
 
@@ -685,7 +821,7 @@ export function InspectorMetricsTab({
                         </span>
                       </div>
                       {f.explanation && (
-                        <div className="text-muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                        <div className="text-muted-foreground" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
                           {f.explanation}
                         </div>
                       )}

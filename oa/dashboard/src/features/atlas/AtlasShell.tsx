@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { BookOpen, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
+import { BookOpen, FolderKanban, GitCompareArrows, Home, Keyboard, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
 import { LanguageToggle } from '@/components/layout/LanguageToggle'
@@ -12,6 +12,9 @@ import { DashboardLogin } from '@/features/auth/DashboardLogin'
 import { Toast } from '@/components/ui/toast'
 import { useAtlas } from './atlasContext'
 import { prefetchDashboardPage } from './routePrefetch'
+import AtlasShortcuts from './AtlasShortcuts'
+import { PAGE_KEYS } from './shortcutGuide'
+import { shortcutLabel } from '@/lib/shortcuts'
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'atlas-sidebar-collapsed'
 const AUTO_COLLAPSE_PAGES = new Set(['floorplan', 'workbench'])
@@ -23,6 +26,9 @@ function readStoredSidebarCollapsed(): boolean {
     return false
   }
 }
+
+/** `Floorplan 리뷰 (G F)`: the shortcut is learned where the page is picked. */
+const withPageKey = (link: NavigationLink) => PAGE_KEYS[link.page] ? `${link.title} (G ${PAGE_KEYS[link.page].toUpperCase()})` : link.title
 
 type NavigationLink = { title: string; path: string; page: string; icon: typeof Home }
 const navigationGroups: { id: string; title: string; links: NavigationLink[] }[] = [
@@ -60,6 +66,7 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
   }
   const [hoveredRailItem, setHoveredRailItem] = useState<{ label: string; top: number } | null>(null)
   const [error, setError] = useState('')
+  const [guideOpen, setGuideOpen] = useState(false)
   const close = useCallback(() => setMobile(false), [])
   const { isMobile, sidebarRef, triggerRef } = useWorkspaceNavigation(mobile, close, !!auth.session)
   const isSidebarCollapsed = sidebarCollapsed && !isMobile
@@ -91,6 +98,7 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
     setHoveredRailItem(null)
   }, [])
 
+  const sidebarToggleLabel = `${isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'} (${shortcutLabel('mod+B')})`
   const logout = async () => { if (await auth.logout()) await navigate('/', undefined, true) }
   if (!auth.session || auth.session.auth_method === 'sso' && !auth.session.authorization_ready) return <DashboardLogin config={auth.config} session={auth.session} checking={auth.checking} signingOut={auth.signingOut} error={auth.error} accountProblem={auth.accountProblem} onToken={auth.loginWithToken} onRetry={auth.retry} onLogout={logout} />
   const isAdmin = auth.session.is_admin
@@ -104,7 +112,6 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
   const page = params.get('page') || 'home'
   const current = links.find(link => link.page === page)
   const pageTitle = current?.title || (page === 'admin' ? '서비스 · 권한 관리' : '홈 · 프로젝트')
-  const sidebarToggleLabel = isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'
   const modeLabel = auth.session.auth_method === 'local_token' ? '로컬 모드' : '회사 SSO · 권한 적용'
   const logoutLabel = '로그아웃'
   const go = (path: string) => { close(); hideRailTooltip(); setError(''); void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : '화면을 열지 못했습니다.')) }
@@ -133,7 +140,7 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
         title={isSidebarCollapsed ? undefined : sidebarToggleLabel}
       >{isSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button>
       <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{visibleNavGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={`${group.title} 메뉴`}>
-        {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} className={navigatingPage === link.page ? 'is-navigating' : undefined} aria-busy={navigatingPage === link.page || undefined} aria-current={page === link.page ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage(link.page); showRailTooltip(link.title, event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage(link.page); showRailTooltip(link.title, event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
+        {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} className={navigatingPage === link.page ? 'is-navigating' : undefined} aria-busy={navigatingPage === link.page || undefined} aria-current={page === link.page ? 'page' : undefined} title={isSidebarCollapsed ? undefined : withPageKey(link)} onMouseEnter={event => { prefetchDashboardPage(link.page); showRailTooltip(withPageKey(link), event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage(link.page); showRailTooltip(withPageKey(link), event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
       </section>)}
       {isAdmin && <section className="atlas-nav-group" aria-label="관리 메뉴">
         <a href={atlas.href('/?page=admin')} className={navigatingPage === 'admin' ? 'is-navigating' : undefined} aria-busy={navigatingPage === 'admin' || undefined} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage('admin'); showRailTooltip('서비스 · 권한 관리', event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage('admin'); showRailTooltip('서비스 · 권한 관리', event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">서비스 · 권한 관리</span></a>
@@ -148,6 +155,16 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
         <div><strong>{auth.session.reviewer}</strong><small>{modeLabel}</small></div>
         <LanguageToggle />
         <ColorModeControl />
+        <button
+          type="button"
+          onClick={() => setGuideOpen(true)}
+          onMouseEnter={event => showRailTooltip('단축키 (?)', event.currentTarget)}
+          onMouseLeave={hideRailTooltip}
+          onFocus={event => showRailTooltip('단축키 (?)', event.currentTarget)}
+          onBlur={hideRailTooltip}
+          title={isSidebarCollapsed ? undefined : '단축키 (?)'}
+          aria-label="단축키 보기"
+        ><Keyboard size={17} aria-hidden="true" /></button>
         <button
           disabled={auth.signingOut}
           onClick={() => void logout().catch(cause => setError(String(cause)))}
@@ -164,6 +181,14 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
         {hoveredRailItem.label}
       </div>
     )}
+    <AtlasShortcuts
+      page={page}
+      links={visibleNavGroups.flatMap(group => group.links)}
+      guideOpen={guideOpen}
+      onGuideOpenChange={setGuideOpen}
+      openPage={go}
+      toggleSidebar={toggleSidebar}
+    />
     <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><strong>{pageTitle}</strong></div></header>
       <Toast tone="error" message={error} onDismiss={() => setError('')} />
       {atlas.error && <div className="atlas-message error" role="alert">{atlas.error}</div>}

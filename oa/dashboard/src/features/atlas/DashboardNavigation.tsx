@@ -13,6 +13,8 @@ import SurfaceErrorBoundary from './SurfaceErrorBoundary'
 import { prefetchDashboardPage, routeLoaders } from './routePrefetch'
 import { clearAllWorkbenchCaches, prefetchWorkspaceEntry } from '@/features/workspace/workbenchCache'
 import { Toast } from '@/components/ui/toast'
+import { clearUnsavedWork, confirmUnsavedWork, unsavedWorkOutside } from '@/lib/unsavedWork'
+import UnsavedChangesDialog from './UnsavedChangesDialog'
 
 const Workspace = lazy(routeLoaders.workbench)
 const AreaPower = lazy(routeLoaders['area-power'])
@@ -90,6 +92,15 @@ export default function DashboardNavigation() {
 
   const change = useCallback(async (href: string, sourceUser?: string, historyMode: 'push' | 'pop' = 'push', reset = false) => {
     let next = destination(href)
+    if (!reset && next.page === 'floorplan') {
+      const params = new URL(next.href, location.origin).searchParams
+      const replaced = unsavedWorkOutside(params.get('project') || '', params.get('block') || '')
+      if (replaced.length && !(await confirmUnsavedWork(replaced))) {
+        // The browser has already moved for back and forward; put the open screen's address back.
+        if (historyMode === 'pop') history.pushState(null, '', current.current.href)
+        return
+      }
+    }
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
@@ -163,7 +174,7 @@ export default function DashboardNavigation() {
       }
       controller.signal.throwIfAborted()
       positions.current.set(current.current.page, { x: window.scrollX, y: window.scrollY })
-      if (discard) { verifiedWorkspace.current = null; clearAllWorkbenchCaches(); positions.current.clear() }
+      if (discard) { verifiedWorkspace.current = null; clearAllWorkbenchCaches(); clearUnsavedWork(); positions.current.clear() }
       if (historyMode === 'push') history.pushState(null, '', next.href)
       else if (next.href !== location.pathname + location.search) history.replaceState(null, '', next.href)
       if (next.page === 'workbench') workbenchSearch.current = new URL(next.href, location.origin).search
@@ -229,5 +240,6 @@ export default function DashboardNavigation() {
       </Activity>)}
     </AtlasShell></AtlasProvider>
     <Toast tone="error" message={error} onDismiss={() => setError('')} />
+    <UnsavedChangesDialog />
   </DashboardSidebarContext></DashboardNavigationContext></DashboardAuthContext>
 }

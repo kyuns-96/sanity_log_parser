@@ -18,6 +18,7 @@ import {
   DRIVE_FOCUS_META,
   DRIVE_FOCUS_ORDER,
   DRIVE_POWER_VERDICT_META,
+  HEATMAP_CELL_SCOPE_LABELS,
   VT_DETAIL_CLASS_MAP,
   VT_DETAIL_CLASSES,
   buildVtLegendSpec,
@@ -25,6 +26,7 @@ import {
   computeDensityMap,
   formatVtPct,
   isDriveDensityMapMode,
+  isKindRatioDensityMapMode,
   isVtDensityMapMode,
   isVtLvtFocus,
   sortDriveModuleRankings,
@@ -33,6 +35,7 @@ import {
   type DriveHotspotCluster,
   type DriveModuleRanking,
   type DriveModuleSortMode,
+  type HeatmapCellScope,
   type VtFilterMode,
   type VtFocusClass,
 } from '../densityMap'
@@ -56,8 +59,13 @@ export interface DensityHudOverlayProps {
   gpuHeatmapKind?: CellGpuHeatmapKind
   routingRenderInfo?: RoutingViewportRenderResult | null
   selectDensityMap: (next: DensityMapMode) => void
+  hasKindRatioData?: boolean
   hasVtData: boolean
   hasDriveData: boolean
+  heatmapCellScope?: HeatmapCellScope
+  setHeatmapCellScope?: Dispatch<SetStateAction<HeatmapCellScope>>
+  hasCellScopeSplit?: boolean
+  hasClockScopeSplit?: boolean
   canPersistTargetLvt: boolean
   vtTargetDraftPct: number | null
   setVtTargetDraftPct: (next: number | null) => void
@@ -103,8 +111,13 @@ export function DensityHudOverlay({
   gpuHeatmapKind = 'none',
   routingRenderInfo = null,
   selectDensityMap,
+  hasKindRatioData = false,
   hasVtData,
   hasDriveData,
+  heatmapCellScope = 'all',
+  setHeatmapCellScope,
+  hasCellScopeSplit = false,
+  hasClockScopeSplit = false,
   canPersistTargetLvt,
   vtTargetDraftPct,
   setVtTargetDraftPct,
@@ -231,7 +244,12 @@ export function DensityHudOverlay({
             aria-label="Std-Cell Heatmap 범례"
           >
             <div className="fp-density-hud-head">
-              <strong>{activeTitle}</strong>
+              <strong>
+                {activeTitle}
+                {heatmapCellScope !== 'all' && (densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength')
+                  ? ` · ${HEATMAP_CELL_SCOPE_LABELS[heatmapCellScope]}`
+                  : ''}
+              </strong>
               {(densityMapResult.vtBreakdown || drv) && (
                 <span
                   className="fp-density-basis-tag"
@@ -328,11 +346,16 @@ export function DensityHudOverlay({
             </div>
             <div className="fp-density-switch" role="group" aria-label="Std-Cell Heatmap 빠른 전환">
               {HUD_HEATMAP_MODES.map(item => {
-                const disabled = (isVtDensityMapMode(item.mode) && !hasVtData) || (isDriveDensityMapMode(item.mode) && !hasDriveData)
+                const disabled =
+                  (isKindRatioDensityMapMode(item.mode) && !hasKindRatioData)
+                  || (isVtDensityMapMode(item.mode) && !hasVtData)
+                  || (isDriveDensityMapMode(item.mode) && !hasDriveData)
                 const isActive = densityMap === item.mode
-                const disabledTitle = isDriveDensityMapMode(item.mode)
-                  ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
-                  : 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
+                const disabledTitle = isKindRatioDensityMapMode(item.mode)
+                  ? 'DAFPCELL v2/v3 셀 종류 데이터가 필요합니다'
+                  : isDriveDensityMapMode(item.mode)
+                    ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                    : 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
                 return (
                   <button
                     key={item.mode}
@@ -348,6 +371,24 @@ export function DensityHudOverlay({
                 )
               })}
             </div>
+            {hasCellScopeSplit && setHeatmapCellScope && (densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength') && (
+              <div className="fp-routing-filter-row" style={{ marginTop: 4 }}>
+                <span title="히트맵 계산 대상 셀 범위(전체 / Combi / F/F / Clock)를 선택합니다">셀 범위</span>
+                <div className="fp-routing-filter-btns" role="group" aria-label="히트맵 셀 범위 필터">
+                  {((hasClockScopeSplit ? ['all', 'comb', 'ff', 'clk'] : ['all', 'comb', 'ff']) as HeatmapCellScope[]).map(sc => (
+                    <button
+                      key={sc}
+                      type="button"
+                      className={`fp-routing-filter-btn${heatmapCellScope === sc ? ' is-active' : ''}`}
+                      aria-pressed={heatmapCellScope === sc}
+                      onClick={() => setHeatmapCellScope(sc)}
+                    >
+                      {HEATMAP_CELL_SCOPE_LABELS[sc]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {densityMapResult.vtBreakdown && (() => {
               const vt = densityMapResult.vtBreakdown
               const targetLabel = formatVtPct(vt.targetLvtPct)
@@ -890,7 +931,17 @@ export function DensityHudOverlay({
                   )
                 })()}
               </>
-            ) : (
+            ) : densityMapResult.kindBreakdown ? (() => {
+              const kb = densityMapResult.kindBreakdown
+              return (
+                <div className="fp-density-kpis">
+                  <span>Combi <b>{kb.combPct}%</b></span>
+                  <span>F/F <b className={kb.ffPct >= 40 ? 'is-hot' : ''}>{kb.ffPct}%</b></span>
+                  {kb.clkPct > 0 && <span>Clock <b>{kb.clkPct}%</b></span>}
+                  <span>F/F 집중(≥50%) <b className={kb.hotspotFfBins > 0 ? 'is-hot' : ''}>{kb.hotspotFfBins}</b></span>
+                </div>
+              )
+            })() : (
               <div className="fp-density-kpis">
                 <span>최대 <b>{densityMapResult.peakPct}%</b></span>
                 <span>평균 <b>{densityMapResult.meanPct}%</b></span>

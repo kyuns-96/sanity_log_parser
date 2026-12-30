@@ -34,6 +34,11 @@
   font-size: 13px;
 }
 
+/* The shared dialog title is larger; keep this panel's heading size. */
+.fp-ap-title > [data-slot='dialog-title'] {
+  font: inherit;
+}
+
 .fp-ap-header-actions {
   display: flex;
   align-items: center;
@@ -451,23 +456,14 @@
   background: var(--muted, #f6f8fa);
 }
 
-.fp-ap-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
 .fp-ap-modal {
   width: 720px;
   max-width: 95vw;
   max-height: 85vh;
   display: flex;
   flex-direction: column;
+  gap: 0;
+  padding: 0;
   border-radius: 12px;
   border: 1px solid var(--border, #d0d7de);
   background: var(--card, #ffffff);

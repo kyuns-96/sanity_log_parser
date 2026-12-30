@@ -301,12 +301,32 @@ function parseClauseToPlan(
     return true
   }
 
-  // 4. Heatmaps (Vth / Routing / Cell Density / Off)
-  if (/(히트맵|heatmap|밀도|density|lvt|vth|routing|라우팅|congestion|혼잡)/i.test(t)) {
+  // 3b. Combi vs F/F area ratio / composition queries
+  if (
+    /(f\/?f|flip[\s_-]*flop|플립플롭|combi|콤비|조합\s*논리|seq|순차)/i.test(t)
+    && /(비율|비중|차지|구성|면적|area|얼마|share|ratio|composition|분포)/i.test(t)
+    && !/(히트맵|heatmap|맵|map|켜|끄|꺼|off)/i.test(t)
+  ) {
+    queries.push({ type: 'query.cell_composition', limit: 20 })
+    return true
+  }
+
+  // 4. Heatmaps (Combi/FF Ratio / Vth / Routing / Cell Density / Off)
+  if (/(히트맵|heatmap|밀도|density|lvt|vth|routing|라우팅|congestion|혼잡|(?:combi|콤비|f\/?f)\s*(?:비율|비중|맵|map))/i.test(t)) {
     if (/(꺼|끄기|해제|off)/i.test(t)) {
       actions.push({ type: 'heatmap.set', mode: 'off' })
       return true
     }
+    if (/(?:combi|콤비|조합).*(?:f\/?f|플립플롭)|(?:f\/?f|플립플롭)\s*(?:비율|비중|ratio)\s*(?:히트맵|heatmap|맵|map)|cell_kind_ratio/i.test(t)) {
+      actions.push({ type: 'heatmap.set', mode: 'cell_kind_ratio' })
+      return true
+    }
+    const scopeHint: 'comb' | 'ff' | 'clk' | 'seq' | undefined =
+      /(?:combi|콤비|조합)\s*만|only\s*combi/i.test(t) ? 'comb'
+        : /(?:f\/?f|플립플롭)\s*만|only\s*f\/?f/i.test(t) ? 'ff'
+          : /(?:clock|클럭|clk)\s*만|only\s*(?:clock|clk)/i.test(t) ? 'clk'
+            : /(?:seq|순차)\s*만|only\s*seq/i.test(t) ? 'seq'
+              : undefined
     const pctMatch = t.match(/(\d{1,3}(?:\.\d+)?)\s*%/)
     const pct = pctMatch ? Number(pctMatch[1]) : undefined
     if (/(routing|라우팅|배선|congestion|혼잡|\bm\d+\b)/i.test(t)) {
@@ -325,6 +345,7 @@ function parseClauseToPlan(
       actions.push({
         type: 'heatmap.set',
         mode: 'vt_ratio',
+        ...(scopeHint ? { cellScope: scopeHint } : {}),
         ...(pct !== undefined
           ? (wantsTargetAdjust && !wantsOverOnly
               ? { vtTargetPct: Math.max(0.1, Math.min(100, Math.round(pct * 10) / 10)), vtFilterMode: 'all' as const }
@@ -333,7 +354,7 @@ function parseClauseToPlan(
       })
       return true
     }
-    actions.push({ type: 'heatmap.set', mode: 'cell_fc' })
+    actions.push({ type: 'heatmap.set', mode: 'cell_fc', ...(scopeHint ? { cellScope: scopeHint } : {}) })
     return true
   }
 

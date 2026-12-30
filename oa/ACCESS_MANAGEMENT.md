@@ -34,7 +34,7 @@
 
 권한 회수는 선택한 사용자의 프로젝트 멤버 배정에 적용한다. 같은 프로젝트의 기존 TOP·OWNER 배정도 모두 해제한다. 확인창에서 이름·계정 ID·범위·프로젝트 전체 적용 범위를 확인하고 처리 사유를 입력한다. 마지막 권한을 회수해도 선택한 사용자 화면을 유지하며 다른 사람으로 자동 전환하지 않는다. 검색·필터는 조회 조건이고 권한을 변경하지 않는다. 새 권한은 기존의 사용자 요청·관리자 승인 흐름으로 부여한다.
 
-**PoR 경계:** 블록 담당자가 PoR을 지정한다는 업무 규칙은 유지한다. 현재 운영 legacy `/api/*`에는 PoR·버전 API가 없다. 합성 workspace의 PoR 저장이나 별도 V2 source import를 운영 SSO에 연결했다고 표시하지 않는다. 이번 Welcome·관리 기능으로 PoR 지정이 제공되는 것은 아니다.
+**PoR 경계:** 프로젝트 멤버가 PoR을 지정한다는 업무 규칙은 유지한다. 기존 legacy `/api/bundles/*` 경로에는 PoR·버전 API가 없으며, 운영 SSO의 PoR·버전·V2 제출 및 검토 API는 별도 운영 경로인 `/api/atlas/*`와 `/api/workbench/*`에 구현되어 있다(독립 합성 `/workspace`는 운영에 마운트하지 않으며, 실제 회사 어댑터·배포 검증은 별도다).
 
 ## 3. bundle의 고정 프로젝트·블록 연결
 
@@ -91,12 +91,17 @@
 
 | 메서드·경로 | 입력·결과 |
 |---|---|
-| `GET /api/access/catalog` | 신청용 `{projects:[{id,name,description}], blocks:[{id,project_id,name}]}`. 타인의 배정·report 없음 |
+| `GET /api/access/catalog` | 신청용 `{projects:[{id,name,description,process?}], blocks:[{id,project_id,name}], processes:[...]}`. 관리자는 `?include_hidden=true`로 숨김 프로젝트 포함 조회 가능. 타인의 배정·report 없음 |
 | `GET /api/access/me` | 본인 `{user_id,is_admin,revision,grants,requests}` |
 | `POST /api/access/requests` | `{request_id,role:"MEMBER",project_id,block_id:null,reason}`. 기존 TOP·OWNER 요청은 호환 수락하되 프로젝트 멤버로 해석 |
 | `GET /api/admin/access` | 관리자 전용 현재 `revision`, 전체 요청·활성 배정·활성 계정의 ID/표시 이름과 권한 신청 알림 설정(`notifications`) |
-| `POST /api/admin/projects` | `{request_id,name,description?}` → `{status,project_id,revision}`. 반환된 `project_id`를 이후 범위 선택에 사용 |
-| `POST /api/admin/projects/{project_id}/blocks` | `{request_id,name}` → `{status,project_id,block_id,revision}`. 경로의 canonical `project_id`와 반환된 `block_id`를 사용 |
+| `POST /api/admin/projects` | `{request_id,name,description?,process?}` → `{status,project_id,revision}`. 선택 `process` 저장 및 Area 서비스 활성 시 자동 Area 범위 준비(`try_auto_prepare_area_scope`) 연계. 반환된 `project_id`를 이후 범위 선택에 사용 |
+| `POST /api/admin/projects/{project_id}/update` | 관리자 전용 프로젝트 이름·설명·공정(`process`) 수정 |
+| `POST /api/admin/projects/{project_id}/top-block` | 관리자 전용 프로젝트 대표 TOP 블록 지정·해제 |
+| `POST /api/admin/projects/{project_id}/visibility` | 관리자 전용 프로젝트 숨김/복구(데이터 보존) |
+| `GET/POST /api/admin/projects/{project_id}/delete-preview`, `/delete` | 관리자 전용 프로젝트 물리 삭제 영향 범위 미리보기 및 확정 삭제(하위 데이터 존재 시 Kill Switch 확인 필요) |
+| `POST /api/admin/projects/{project_id}/blocks` | `{request_id,name}` → `{status,project_id,block_id,revision}`. Area 서비스 활성 시 자동 Area 범위 준비 연계. 경로의 canonical `project_id`와 반환된 `block_id`를 사용 |
+| `GET/POST /api/admin/projects/{project_id}/blocks/{block_id}/delete-preview`, `/delete` | 관리자 전용 블록 물리 삭제 영향 범위 미리보기 및 확정 삭제 |
 | `POST /api/admin/requests/{request_id}/decision` | `{command_id,decision:"APPROVE"\|"REJECT",reason,expected_revision}` |
 | `POST /api/admin/grants/{grant_id}/revoke` | `{command_id,reason,expected_revision}` |
 | `GET /api/admin/access/notifications` | 관리자 전용 권한 신청·승인 알림 메일 설정(`revision`, `enabled`, `recipients`, `notify_requester_on_decision`, `user_mail_domain`), OA 메일 큐/워커 상태, 최근 발송 이력 |
@@ -119,7 +124,7 @@ SSO 상태 변경 요청은 JSON과 `X-Sanity-Request: 1` 헤더가 필요하다
 
 SSO 조회는 사용자가 멤버로 배정된 등록 프로젝트·블록의 유효 scope만 **SQL count·정렬·페이지 제한 전에** 적용한다. 상세·원문·다운로드·검토 이력·Floorplan/Timing 아티팩트와 Area 현재/기준 프로젝트 자료는 대상 프로젝트 배정이 없으면 `404 RESOURCE_NOT_FOUND`로 차단한다(미등록·scope 없음·`area_project_id` 누락도 fail-closed `404`). 판정·분류·근거 요청·AI 실행 등 쓰기는 대상 프로젝트의 멤버 배정을 검사하고, 비관리자의 관리 시도는 `403 FORBIDDEN`이다.
 
-업무 요청은 공유 transaction advisory lock을 검사부터 사용 완료까지 유지하고, 레지스트리/요청/승인/회수 변경은 같은 전역 잠금을 배타적으로 잡는다. `READ COMMITTED`에서 잠금 후 최신 계정·배정을 읽어, 회수와 이미 진행 중인 쓰기 요청의 순서를 직렬화한다. 회수 완료 후 시작한 쓰기가 이전 배정으로 실행되지 않게 한다. 새 SSO 검토 작성자는 표시 이름만으로 식별하지 않고 안정 `user_id`를 기록한다.
+업무 요청은 공유 transaction advisory lock(`pg_advisory_xact_lock_shared`)을 검사부터 사용 완료까지 유지하고, 레지스트리/요청/승인/회수 변경은 같은 전역 잠금을 배타적으로 잡는다. `READ COMMITTED`에서 잠금 후 1-RTT 실시간 DB 지문 확인(라이브 `SSO_IDENTITY` 검증 + 전체 RBAC 행 수·DB 측 MD5 지문 대조, `_RBAC_SNAPSHOT_CACHE`)으로 최신 계정·배정을 읽어 회수와 이미 진행 중인 쓰기 요청의 순서를 직렬화한다. 회수 완료 후 시작한 쓰기가 이전 배정으로 실행되지 않게 한다. 새 SSO 검토 작성자는 표시 이름만으로 식별하지 않고 안정 `user_id`를 기록한다.
 
 ## 6. 사내 반영 순서와 완료 기준
 
@@ -129,7 +134,7 @@ SSO 조회는 사용자가 멤버로 배정된 등록 프로젝트·블록의 �
 4. SSO 관리자로 로그인해 프로젝트·블록을 등록한다. 미배정 사용자와 미배정 관리자가 업무 자료를 조회하지 못하고 홈에서 신청만 가능한지 확인한다. 권한 신청·승인·거절·회수와 회수 후 조회·쓰기 모두 즉시 차단되는지 확인한다.
 5. VWP 회사 입력 어댑터에서 등록된 고정 `run.scope`와 실제 report 소속을 연결한다. scoped 결과의 수집·분석·봉인·신뢰된 수신을 검증한다. 자유 project 문자열 비교로 보완하지 않는다.
 6. 기존 관련 검사로 미배정 사용자·미배정 관리자의 조회·쓰기 차단, SQL 목록 건수/페이지, 배정 프로젝트 조회/수정, 미등록/scope 없는 자료 차단, 배정 회수와 동시 쓰기를 확인한다. 로컬 토큰 회귀와 기존 불변 이력도 유지한다.
-7. 변경과 직접 관련된 기존 검사 결과를 기록한다. 실제 IdP·프록시·운영 DB·실제 report 정확성은 별도 사내 검증으로 남긴다. PoR/V2 운영 연결이나 전체 대용량 검증 완료로 표현하지 않는다.
+7. 변경과 직접 관련된 기존 검사 결과를 기록한다. 실제 IdP·프록시·운영 DB·실제 report 정확성과 사내 배포는 별도 현장 검증으로 남긴다(운영 PoR·버전·V2 제출 및 검토 공통 API는 `/api/atlas/*`·`/api/workbench/*`에 구현되어 있으며, 기존 legacy `/api/bundles/*`에는 PoR API가 없다).
 
 문제가 나면 [비식별 문의 규칙](../INTERNAL_AI_GUIDE.md#6-디버깅이-필요하면-외부-설계-ai에게-문의)에 따라 중단한다. 내부 AI가 guard·DB 제약·API/UI·설정 계약을 임의 수정하지 않는다.
 

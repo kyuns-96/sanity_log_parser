@@ -47,7 +47,7 @@
 .fp-cell-pill { position: absolute; pointer-events: auto; cursor: grab; display: inline-flex; align-items: center; gap: 5px; height: 20px; max-width: 176px; padding: 0 7px 0 5px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 1px 4px rgb(15 23 42 / 16%); transition: opacity 100ms ease, box-shadow 100ms ease; user-select: none; }
 .fp-cell-pill.is-num-only { width: 22px; height: 22px; min-width: 22px; max-width: 22px; padding: 0; justify-content: center; border-radius: 999px; border: 2px solid #ffffff; color: #ffffff; font-size: 11px; font-weight: 700; box-shadow: 0 2px 6px rgb(15 23 42 / 28%); }
 .fp-cell-pill.is-num-only:hover, .fp-cell-pill.is-num-only.is-focused { max-width: 22px; transform: scale(1.12); box-shadow: 0 3px 10px rgb(15 23 42 / 35%), 0 0 0 2px var(--accent); }
-.fp-cell-pill.is-num-only.is-small { width: 16px; height: 16px; min-width: 16px; max-width: 16px; border-width: 1px; font-size: 9px; box-shadow: none; }
+.fp-cell-pill.is-num-only.is-small { width: 16px; height: 16px; min-width: 16px; max-width: 16px; border-width: 1px; font-size: 10px; box-shadow: none; }
 /* A Mermaid node: the shape is drawn by the SVG behind the text. */
 .fp-cell-pill.is-tag { justify-content: center; height: auto; padding: 0; border: 0; background: none; box-shadow: none; font-family: inherit; font-size: 11.5px; }
 .fp-cell-pill.is-tag > svg { position: absolute; inset: 0; overflow: visible; }
@@ -61,7 +61,7 @@
 .fp-cell-pill.is-tag.is-unit:hover { font-weight: 700; }
 .fp-cell-pill-layer.is-passthrough .fp-cell-pill { pointer-events: none; }
 .fp-cell-pill i { flex: none; width: 6px; height: 6px; border-radius: 999px; }
-.fp-cell-pill-order { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 999px; color: #fff; font-style: normal; font-size: 9px; font-weight: 700; line-height: 1; font-family: var(--font-mono); }
+.fp-cell-pill-order { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 999px; color: #fff; font-style: normal; font-size: 10px; font-weight: 700; line-height: 1; font-family: var(--font-mono); }
 .fp-legend-reset-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px 5px; margin-bottom: 3px; border-bottom: 1px solid var(--line-soft); font-size: var(--text-micro); color: var(--text-muted); }
 .fp-legend-reset-bar button { border: 1px solid var(--line); border-radius: 4px; background: var(--surface-soft); color: var(--ink); font-size: var(--text-micro); font-weight: 600; padding: 1px 6px; cursor: pointer; }
 .fp-legend-reset-bar button:hover { border-color: var(--accent); color: var(--accent); }
@@ -69,7 +69,7 @@
 .fp-cell-pill:hover, .fp-cell-pill.is-focused { max-width: 260px; background: var(--surface); box-shadow: 0 3px 12px rgb(15 23 42 / 26%), 0 0 0 1px var(--fp-die); font-weight: 700; z-index: 8; }
 .fp-cell-pill.is-dragging { cursor: grabbing; z-index: 9; box-shadow: 0 4px 14px rgb(15 23 42 / 30%); }
 .fp-cell-pill.is-dimmed { opacity: 0.2; }
-.fp-cell-pill.is-step-trail { width: 18px; height: 18px; min-width: 18px; max-width: 18px; font-size: 9.5px; opacity: 0.58; border-width: 1.5px; }
+.fp-cell-pill.is-step-trail { width: 18px; height: 18px; min-width: 18px; max-width: 18px; font-size: 10px; opacity: 0.58; border-width: 1.5px; }
 .fp-cell-pill.is-step-trail:hover { opacity: 1; }
 .fp-cell-pill.is-step-to { box-shadow: 0 2px 8px rgb(15 23 42 / 22%), 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent); }
 
@@ -553,14 +553,14 @@ button.fp-display-option:disabled { opacity: .4; cursor: default; }
 .fp-pop-pin-chip i {
   font-style: normal;
   font-weight: 700;
-  font-size: 9px;
+  font-size: 10px;
   padding: 0 3px;
   border-radius: 3px;
 }
 .fp-pop-pin-chip em {
   font-style: normal;
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 10px;
 }
 .fp-pop-pin-chip.is-in { border-color: rgba(37, 99, 235, 0.35); background: rgba(37, 99, 235, 0.08); }
 .fp-pop-pin-chip.is-in i { background: rgba(37, 99, 235, 0.16); color: #2563eb; }
@@ -617,7 +617,7 @@ button.fp-display-option:disabled { opacity: .4; cursor: default; }
   flex: none;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -641,7 +641,7 @@ button.fp-display-option:disabled { opacity: .4; cursor: default; }
 }
 .fp-netroute-pin-layer {
   flex: none;
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--text-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

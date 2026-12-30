@@ -176,6 +176,12 @@ pub(super) struct CompShard {
     pub(super) ignored_count: usize,
     pub(super) ff_count: usize,
     pub(super) lat_count: usize,
+    pub(super) clk_count: usize,
+    pub(super) ff_area: f64,
+    pub(super) lat_area: f64,
+    pub(super) clk_area: f64,
+    pub(super) kind_vt_areas: [[f64; 9]; 4],
+    pub(super) kind_drv_areas: [[f64; 5]; 4],
     pub(super) density: Vec<f64>,
     pub(super) vt: [Vec<f64>; 8],
     pub(super) drv: [Vec<f64>; 8],
@@ -195,6 +201,10 @@ pub(super) struct CompShard {
     pub(super) node_areas: Vec<f64>,
     pub(super) node_ff_counts: Vec<usize>,
     pub(super) node_lat_counts: Vec<usize>,
+    pub(super) node_clk_counts: Vec<usize>,
+    pub(super) node_ff_areas: Vec<f64>,
+    pub(super) node_lat_areas: Vec<f64>,
+    pub(super) node_clk_areas: Vec<f64>,
     pub(super) chunks: FxHashMap<(u32, u16, u16), CellChunkBuf>,
     // Cell name pack
     pub(super) name_parents: FxHashMap<Vec<u8>, NameParentBuf>,
@@ -219,6 +229,12 @@ impl CompShard {
             ignored_count: 0,
             ff_count: 0,
             lat_count: 0,
+            clk_count: 0,
+            ff_area: 0.0,
+            lat_area: 0.0,
+            clk_area: 0.0,
+            kind_vt_areas: [[0.0; 9]; 4],
+            kind_drv_areas: [[0.0; 5]; 4],
             density: vec![0.0; grid_len],
             vt: std::array::from_fn(|_| vec![0.0; grid_len]),
             drv: std::array::from_fn(|_| vec![0.0; grid_len]),
@@ -237,6 +253,10 @@ impl CompShard {
             node_areas: Vec::new(),
             node_ff_counts: Vec::new(),
             node_lat_counts: Vec::new(),
+            node_clk_counts: Vec::new(),
+            node_ff_areas: Vec::new(),
+            node_lat_areas: Vec::new(),
+            node_clk_areas: Vec::new(),
             chunks: FxHashMap::default(),
             name_parents: FxHashMap::default(),
             pmk_records: Vec::new(),
@@ -555,11 +575,31 @@ fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompS
 
         shard.std_count += 1;
         shard.std_area += info.area;
-        if info.kind == 1 {
+        let is_clk_cell = (info.drv & 8) != 0;
+        let kind_bucket: usize = if info.kind == 1 {
             shard.ff_count += 1;
+            shard.ff_area += info.area;
+            1
         } else if info.kind == 2 {
             shard.lat_count += 1;
-        }
+            shard.lat_area += info.area;
+            2
+        } else if is_clk_cell {
+            shard.clk_count += 1;
+            shard.clk_area += info.area;
+            3
+        } else {
+            0
+        };
+        let vt_idx = if info.vt <= 8 { info.vt as usize } else { 0 };
+        shard.kind_vt_areas[kind_bucket][vt_idx] += info.area;
+        let drv_cls_k = info.drv & 3;
+        let drv_idx: usize = if drv_cls_k == 3 && (info.drv & 4) != 0 {
+            4
+        } else {
+            (drv_cls_k as usize).min(4)
+        };
+        shard.kind_drv_areas[kind_bucket][drv_idx] += info.area;
 
         if ctx.include_pmk_pack && info.pmk > 0 && info.pmk < 8 {
             let ci = ensure_clean(raw_inst_b, &mut clean_buf, &mut clean_ready);
@@ -687,12 +727,18 @@ fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompS
                 (((info.kind as u16) & 3) << CELL_PACK_KIND_SHIFT) | (sid & CELL_PACK_SIZE_MASK);
 
             let nid = if let Some(&id) = shard.node_map.get(cp_node_slice) {
-                shard.node_counts[id as usize] += 1;
-                shard.node_areas[id as usize] += info.area;
-                if info.kind == 1 {
-                    shard.node_ff_counts[id as usize] += 1;
-                } else if info.kind == 2 {
-                    shard.node_lat_counts[id as usize] += 1;
+                let idx = id as usize;
+                shard.node_counts[idx] += 1;
+                shard.node_areas[idx] += info.area;
+                if kind_bucket == 1 {
+                    shard.node_ff_counts[idx] += 1;
+                    shard.node_ff_areas[idx] += info.area;
+                } else if kind_bucket == 2 {
+                    shard.node_lat_counts[idx] += 1;
+                    shard.node_lat_areas[idx] += info.area;
+                } else if kind_bucket == 3 {
+                    shard.node_clk_counts[idx] += 1;
+                    shard.node_clk_areas[idx] += info.area;
                 }
                 id
             } else {
@@ -701,8 +747,12 @@ fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompS
                 shard.node_keys.push(cp_node_slice.to_vec());
                 shard.node_counts.push(1);
                 shard.node_areas.push(info.area);
-                shard.node_ff_counts.push(if info.kind == 1 { 1 } else { 0 });
-                shard.node_lat_counts.push(if info.kind == 2 { 1 } else { 0 });
+                shard.node_ff_counts.push(if kind_bucket == 1 { 1 } else { 0 });
+                shard.node_lat_counts.push(if kind_bucket == 2 { 1 } else { 0 });
+                shard.node_clk_counts.push(if kind_bucket == 3 { 1 } else { 0 });
+                shard.node_ff_areas.push(if kind_bucket == 1 { info.area } else { 0.0 });
+                shard.node_lat_areas.push(if kind_bucket == 2 { info.area } else { 0.0 });
+                shard.node_clk_areas.push(if kind_bucket == 3 { info.area } else { 0.0 });
                 id
             };
 
@@ -948,6 +998,12 @@ pub fn scan_def_components_rs<'py>(
         ignored_count: usize,
         ff_count: usize,
         lat_count: usize,
+        clk_count: usize,
+        ff_area: f64,
+        lat_area: f64,
+        clk_area: f64,
+        kind_vt_areas: [[f64; 9]; 4],
+        kind_drv_areas: [[f64; 5]; 4],
         density: Vec<f64>,
         vt: [Vec<f64>; 8],
         drv: [Vec<f64>; 8],
@@ -1038,6 +1094,12 @@ pub fn scan_def_components_rs<'py>(
                     ignored_count: 0,
                     ff_count: 0,
                     lat_count: 0,
+                    clk_count: 0,
+                    ff_area: 0.0,
+                    lat_area: 0.0,
+                    clk_area: 0.0,
+                    kind_vt_areas: [[0.0; 9]; 4],
+                    kind_drv_areas: [[0.0; 5]; 4],
                     density: vec![],
                     vt: std::array::from_fn(|_| vec![]),
                     drv: std::array::from_fn(|_| vec![]),
@@ -1058,6 +1120,12 @@ pub fn scan_def_components_rs<'py>(
             let mut ignored_count = 0usize;
             let mut ff_count = 0usize;
             let mut lat_count = 0usize;
+            let mut clk_count = 0usize;
+            let mut ff_area = 0.0f64;
+            let mut lat_area = 0.0f64;
+            let mut clk_area = 0.0f64;
+            let mut kind_vt_areas = [[0.0f64; 9]; 4];
+            let mut kind_drv_areas = [[0.0f64; 5]; 4];
             let mut density = vec![0.0f64; grid_len];
             let mut vt: [Vec<f64>; 8] = std::array::from_fn(|_| vec![0.0f64; grid_len]);
             let mut drv: [Vec<f64>; 8] = std::array::from_fn(|_| vec![0.0f64; grid_len]);
@@ -1074,6 +1142,18 @@ pub fn scan_def_components_rs<'py>(
                 ignored_count += sh.ignored_count;
                 ff_count += sh.ff_count;
                 lat_count += sh.lat_count;
+                clk_count += sh.clk_count;
+                ff_area += sh.ff_area;
+                lat_area += sh.lat_area;
+                clk_area += sh.clk_area;
+                for kb in 0..4 {
+                    for v in 0..9 {
+                        kind_vt_areas[kb][v] += sh.kind_vt_areas[kb][v];
+                    }
+                    for d in 0..5 {
+                        kind_drv_areas[kb][d] += sh.kind_drv_areas[kb][d];
+                    }
+                }
                 for i in 0..grid_len {
                     density[i] += sh.density[i];
                 }
@@ -1154,6 +1234,12 @@ pub fn scan_def_components_rs<'py>(
                 ignored_count,
                 ff_count,
                 lat_count,
+                clk_count,
+                ff_area,
+                lat_area,
+                clk_area,
+                kind_vt_areas,
+                kind_drv_areas,
                 density,
                 vt,
                 drv,
@@ -1186,6 +1272,18 @@ pub fn scan_def_components_rs<'py>(
     out.set_item("ignored_count", result.ignored_count)?;
     out.set_item("ff_count", result.ff_count)?;
     out.set_item("lat_count", result.lat_count)?;
+    out.set_item("clk_count", result.clk_count)?;
+    out.set_item("ff_area", result.ff_area)?;
+    out.set_item("lat_area", result.lat_area)?;
+    out.set_item("clk_area", result.clk_area)?;
+    out.set_item(
+        "kind_vt_areas",
+        result.kind_vt_areas.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+    )?;
+    out.set_item(
+        "kind_drv_areas",
+        result.kind_drv_areas.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+    )?;
     out.set_item("density", result.density)?;
     out.set_item("vt", result.vt.to_vec())?;
     out.set_item("drv", result.drv.to_vec())?;
@@ -1228,7 +1326,29 @@ pub fn scan_def_components_rs<'py>(
         let d = PyDict::new(py);
         d.set_item("format_version", cp.format_version)?;
         d.set_item("size_table_dbu", cp.size_table_dbu)?;
-        d.set_item("nodes", cp.nodes)?;
+        let py_nodes = PyList::empty(py);
+        for (gid, pgid, nm, pth, dep, cc, ca, ff, lt, ffa, lta, ck, cka) in cp.nodes {
+            let tup = pyo3::types::PyTuple::new(
+                py,
+                [
+                    gid.into_pyobject(py)?.into_any(),
+                    pgid.into_pyobject(py)?.into_any(),
+                    nm.into_pyobject(py)?.into_any(),
+                    pth.into_pyobject(py)?.into_any(),
+                    dep.into_pyobject(py)?.into_any(),
+                    cc.into_pyobject(py)?.into_any(),
+                    ca.into_pyobject(py)?.into_any(),
+                    ff.into_pyobject(py)?.into_any(),
+                    lt.into_pyobject(py)?.into_any(),
+                    ffa.into_pyobject(py)?.into_any(),
+                    lta.into_pyobject(py)?.into_any(),
+                    ck.into_pyobject(py)?.into_any(),
+                    cka.into_pyobject(py)?.into_any(),
+                ],
+            )?;
+            py_nodes.append(tup)?;
+        }
+        d.set_item("nodes", py_nodes)?;
         d.set_item("raster", cp.raster)?;
         d.set_item("pixel_um", cp.pixel_um)?;
         d.set_item("cov_blocks", cp.cov_blocks)?;
@@ -1248,6 +1368,30 @@ pub fn scan_def_components_rs<'py>(
             dd.set_item("blocks", dr_blks)?;
             d.set_item("drive_raster", dd)?;
         }
+        if let Some((kr_dims, kr_px_um, kr_chs, kr_blks)) = cp.kind_raster {
+            let kd = PyDict::new(py);
+            kd.set_item("raster", kr_dims)?;
+            kd.set_item("pixel_um", kr_px_um)?;
+            kd.set_item("channels", kr_chs)?;
+            kd.set_item("blocks", kr_blks)?;
+            d.set_item("kind_raster", kd)?;
+        }
+        if let Some((kvr_dims, kvr_px_um, kvr_chs, kvr_blks)) = cp.kind_vt_raster {
+            let kvd = PyDict::new(py);
+            kvd.set_item("raster", kvr_dims)?;
+            kvd.set_item("pixel_um", kvr_px_um)?;
+            kvd.set_item("channels", kvr_chs)?;
+            kvd.set_item("blocks", kvr_blks)?;
+            d.set_item("kind_vt_raster", kvd)?;
+        }
+        if let Some((kdr_dims, kdr_px_um, kdr_chs, kdr_blks)) = cp.kind_drive_raster {
+            let kdd = PyDict::new(py);
+            kdd.set_item("raster", kdr_dims)?;
+            kdd.set_item("pixel_um", kdr_px_um)?;
+            kdd.set_item("channels", kdr_chs)?;
+            kdd.set_item("blocks", kdr_blks)?;
+            d.set_item("kind_drive_raster", kdd)?;
+        }
         d.set_item("chunks", cp.chunk_entries)?;
         let pl = PyList::empty(py);
         for (pno, f, s) in cp.parts {
@@ -1258,6 +1402,10 @@ pub fn scan_def_components_rs<'py>(
         d.set_item("total_area", cp.total_area)?;
         d.set_item("total_ff", cp.total_ff)?;
         d.set_item("total_lat", cp.total_lat)?;
+        d.set_item("total_ff_area", cp.total_ff_area)?;
+        d.set_item("total_lat_area", cp.total_lat_area)?;
+        d.set_item("total_clk", cp.total_clk)?;
+        d.set_item("total_clk_area", cp.total_clk_area)?;
         d.set_item("pin_chunks", cp.pin_chunk_entries)?;
         let ppl = PyList::empty(py);
         for (pno, f, s) in cp.pin_parts {

@@ -33,7 +33,7 @@
   border: 1px solid var(--border);
   background: var(--surface-soft);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
   color: var(--text-muted);
   line-height: 1.5;
@@ -183,7 +183,7 @@
 }
 .fp-ai-entry-time {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--text-muted);
   flex: none;
 }
@@ -615,7 +615,7 @@
   flex: none;
   padding: 0.5px 6px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
   background: var(--surface-recessed);
   color: var(--text-muted);
@@ -721,7 +721,7 @@
   margin-left: auto;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   background: rgba(239, 68, 68, 0.14);
 }
@@ -881,7 +881,7 @@
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
 }
 .fp-ai-thinking-caret {

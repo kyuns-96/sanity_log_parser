@@ -14,7 +14,7 @@ Q1 이후의 수집·버전 연결은 [분산 수집·PRE/POST 설계](vwp/SOURC
 2. AI가 **이번 report 전체 로그 + 검색한 유효한 과거 사람 확정 사례**로 초기 그룹·이름·그룹별 분류 근거를 제안한다. 이번 연동은 사내 OA의 OpenAI 호환 API를 우선 사용한다. 첫 report에는 과거 사례가 없어도 된다.
 3. OA에서 사람이 로그 이동·분리·병합·이름/근거 수정을 하고 분류를 확정한다.
 4. 확정 그룹마다 AI가 전체 구성원의 근거·점검 기준과 관련 사례를 비교해 판정과 이유를 제안하고, 사람이 PASS/FAIL/보류를 검토·저장한다. 사례 없는 최초 직접 근거 판정도 필수 구현 범위다.
-5. 확정 분류와 사용자 판정을 각각 DB 사례로 축적하고, 다음 판단에서 관련 사례·정정 이유·반례를 검색해 활용한다. 별도 재사용 체크를 참고 후보화의 필수 조건으로 삼지 않는다. 모델 가중치 재학습 완료를 뜻하지 않는다.
+5. 확정 분류와 사용자 판정을 각각 DB 이력으로 축적하고, 사용자가 그룹별 AI 참고 근거 등록 스위치([AI_EVIDENCE.md](oa/AI_EVIDENCE.md), 2026-11-02 결정, 기본 미등록)로 선택한 확정 근거를 다음 판단에서 검색해 활용한다. 모델 가중치 재학습 완료를 뜻하지 않는다.
 
 완료 기준은 API 호출 성공이 아니라 분류·판정·근거의 타당성과 사람 피드백의 다음 호출 반영이다. 로그인·수집·DB·화면은 이 판단 순환의 필수 지원 기능이다. 단계별 사례 전후 비교와 사내 품질 검증은 [AI 판단 설계 7절](AI_DECISION_DESIGN.md#7-판단-품질의-완료-기준)을 따른다.
 
@@ -24,14 +24,14 @@ Q1 이후의 수집·버전 연결은 [분산 수집·PRE/POST 설계](vwp/SOURC
 |---|---|---|---|
 | 1단계 AI 분류 | `ClusteringAdvisor.propose`, V2 출력/전체 배정·그룹별 근거 검증 | OA API·입출력/한도 확인, 실제 점검 기준·정답/반례 | OA 공통 호출·검색·작업/운영 결과 연결 제공. 선택형 분할·통합 제공, 실제 사내 API/품질 검증은 별도 |
 | 2단계 AI 판정 | OA schema 2 직접 원본+기준/사례 참조 검증, legacy `ReviewAdvisor`와 분리 | OA 모델의 근거 형식·한도와 사내 판정 정답/반례 | OA 최초 판정 제공. 현재 근거와 확인된 기준 또는 유효 사례 필요; 자료 부족은 DEFER |
-| 사례 검색·피드백 | 확정·개정·근거 저장, 전역 공유 지식 조회·단어/한글 n-gram 선정 | 관련/무관 사례·블록/버전/조건 차이·사람 정정의 비공개 검증 | 모든 블록·revision·ECO의 확정 지식을 opt-in 없이 참고. 과거 원문 DTO와 분리하며 원문 RBAC 유지. 실제 검색/판단 품질은 미검증 |
+| 사례 검색·피드백 | 확정·개정·근거 저장, opt-in 등록 근거의 전역 공유 지식 조회·단어/한글 n-gram 선정(`lexical-shared-confirmed-knowledge-v4`) | 관련/무관 사례·블록/버전/조건 차이·사람 정정의 비공개 검증 | 2026-11-02 결정에 따라 사용자가 그룹별 AI 등록 스위치로 선택한 확정 지식만 블록·revision·ECO를 넘어 공유 참고([AI_EVIDENCE.md](oa/AI_EVIDENCE.md), 기본 미등록). 과거 원문 DTO와 분리하며 Read RBAC 유지. 실제 검색/판단 품질은 미검증 |
 | SSO 검증·계정 연결 | `SSOIdentityProvider`, `UserDirectory`, 고정 모델/검증 | 승인 SDK·영속 `(issuer, subject) → user_id` 조회 | 운영 `/api/session` 주입 지점 제공. 회사 구현/현장 검증은 사내에서 관리 |
 | 예상 sanity 목록·제출 | schema 1 provider와 별도 V2 `SubmissionInputProvider`·`SubmissionAuthority`, CLI/분할 수신 | 승인된 원천/선언 입력, 신원·최신 담당·승인 SDK와 실행 ID/순서 대응 | 공통 구현 제공. 회사 `corporate_submission.py`는 기본 차단 |
 | item별 report parser | `ReportParser.parse`, 이벤트/원문 span/registry/공통 검증 | 실제 도구·형식 버전별 추출과 명시적 등록 | 회사 registry는 기본 비어 있음 |
 | 실제 프로젝트·블록·버전/담당 | 운영 레지스트리·Welcome 신청/승인·legacy scope 권한, 별도 source import/workspace PoR | 실제 원천의 고정 ID·소속·동일 계정 대응, 사내 검증 | 운영 관리 계약은 [ACCESS_MANAGEMENT](oa/ACCESS_MANAGEMENT.md). 운영 `/api/workbench/*`와 source receiver의 권한 연결 제공. 현장 어댑터/배포 검증 필요 |
 | DB·TLS·운영 실행 | 직접 PostgreSQL·네 테이블·기존 전송/작업자 | 회사 환경의 확인된 접속/SDK 제약 자료 | 실제 DB 확인·DDL/배포는 사용자/DBA 관리 |
 
-타입 선언은 [sanity_integration_contracts.py](common/sanity_integration_contracts.py)에 있다. 기존 필드와 호출의 호환성을 유지하며 추가 계약은 해당 명세에서 구분한다. 2026-10-23 판정의 구조화된 `exception` 및 모든 블록·revision·ECO의 공유 확정 지식은 [규칙 예외와 AI 참고 범위](oa/WORKSPACE.md#규칙-예외와-ai-참고-범위)를 따른다. 예외도 다음 AI의 참고 지식이며 별도 버전 참고 허용은 필요 없다. 원문·파싱 로그는 공유 DTO와 분리하고 기존 열람 권한을 유지한다. 기존 `reusable` 승인 기록을 예외/전역 규칙 실행 승인으로 재해석하거나 내부 AI의 수정 권한을 넓히지 않는다. 타입 힌트는 런타임 검증·권한 검사·회사 연결을 대신하지 않는다. 작은 합성 입력/출력은 [sanity_integration_examples.py](common/sanity_integration_examples.py), 실제 DB·HTTP를 통과하는 AI/사람 확정 흐름은 [test_oa_ai_feedback.py](tests/test_oa_ai_feedback.py)에서 확인한다.
+타입 선언은 [sanity_integration_contracts.py](common/sanity_integration_contracts.py)에 있다. 기존 필드와 호출의 호환성을 유지하며 추가 계약은 해당 명세에서 구분한다. 2026-10-23 판정의 구조화된 `exception` 및 사용자가 AI 참고 근거로 등록한([AI_EVIDENCE.md](oa/AI_EVIDENCE.md), 2026-11-02) 확정 지식의 모든 블록·revision·ECO 공유 범위는 [규칙 예외와 AI 참고 범위](oa/WORKSPACE.md#규칙-예외와-ai-참고-범위)를 따른다. 예외 판정도 사용자가 AI 등록을 켜면 다음 AI의 참고 지식이 되며 별도 버전 호환 승인(`compatible_versions`)은 필요 없다. 원문·파싱 로그는 공유 DTO와 분리하고 기존 열람 권한(2026-12-10 Read RBAC)을 유지한다. 기존 `reusable` 승인 기록을 예외/전역 규칙 실행 승인으로 재해석하거나 내부 AI의 수정 권한을 넓히지 않는다. 타입 힌트는 런타임 검증·권한 검사·회사 연결을 대신하지 않는다. 작은 합성 입력/출력은 [sanity_integration_examples.py](common/sanity_integration_examples.py), 실제 DB·HTTP를 통과하는 AI/사람 확정 흐름은 [test_oa_ai_feedback.py](tests/test_oa_ai_feedback.py)에서 확인한다.
 
 ## 2. 책임과 시스템 경계
 
@@ -53,7 +53,7 @@ flowchart LR
 - **외부 설계 AI:** 공통 모델/검증·권한·DB/전송·worker·페이지/작업 재개·UI/API와 디버깅을 담당한다. 회사 사실은 비식별 계약과 합성 예제로 전달받는다.
 - **사용자/현장 담당자/DBA:** 실제 업무 기준·예상 목록 승인·정답 사례 검증·계정/역할 발급·운영 DB 적용·배포를 관리한다. 이 문서가 운영 쓰기 권한을 부여하지 않는다.
 
-OA 프로그램이 DB에서 허용된 전체 로그·확정 사례를 조회하고 **자기 사내 OpenAI 호환 AI API**를 호출하도록 연결한다. 새 AI용 HTTP 서버는 필수가 아니며 모델에 DB 계정을 주지 않는다. VWP↔OA는 기존 DB 경계로만 전달한다. **기존 VWP legacy worker나 합성 mock의 성공은 OA AI 판단 순환 완료가 아니다.** 모델 호출·검색·최초 직접 근거 판정·작업/저장·운영 workbench 공통 연결은 [OA 실행 계약](oa/AI_RUNTIME.md)을 따른다. 기본 단일 호출과 선택형 전체 로그·확정 그룹 판정·보존 본문 분할을 제공한다. 실제 모델 품질 검증은 남아 있다.
+AI 작업자는 연결 위치(`worker_site`)에 따라 OA 모델(OA 연결)은 OA의 `oa.ai_worker --site oa`가, VWP 모델(VWP 연결)은 중앙 VWP의 `oa.ai_worker --site vwp`가 실행하며([AI_RUNTIME.md](oa/AI_RUNTIME.md), [AI_WORKER.md](vwp_bridge/AI_WORKER.md)), 모델에 DB 계정을 주지 않는다. VWP↔OA는 기존 DB 경계로만 전달한다. **기존 VWP legacy worker나 합성 mock의 성공은 OA AI 판단 순환 완료가 아니다.** 기본 단일 호출과 선택형 전체 로그·확정 그룹 판정·보존 본문 분할을 제공한다. 실제 모델 품질 검증은 남아 있다.
 
 ### 2.1. 세 개발 AI의 작업 소유권
 
@@ -61,9 +61,9 @@ OA 프로그램이 DB에서 허용된 전체 로그·확정 사례를 조회하�
 
 | 개발 담당 | 맡는 작업 | 소유하는 회사 코드 | 직접 전달할 문서 |
 |---|---|---|---|
-| VWP | INT-02, INT-06 실행·예상 목록·버전/report·제출자/승인 SDK; item 형식/정답 | `vwp/integration/corporate_plan.py`, `corporate_submission.py`, `company_plan/` | [VWP 지시문](vwp/INTERNAL_AI_TASK.md) |
+| VWP | INT-02, INT-06 실행·예상 목록·버전/report·제출자/승인 SDK; item 형식/정답; Floorplan 분류·CTS·Via·Bus·Scan·BIST 어댑터 | `vwp/integration/corporate_plan.py`, `corporate_submission.py`, `corporate_floorplan.py`, `company_plan/`, `company_floorplan/` | [VWP 지시문](vwp/INTERNAL_AI_TASK.md) |
 | VWP-bridge | INT-03 parser·원본 검증·DB 전달 준비, INT-06 인증된 mount 신원/승인. 기존 VWP SDK는 해당 경로 유지 시만 담당 | 기존 `vwp_bridge/integration/`의 허용 parser·submission·VWP 어댑터와 `company_*/` | [VWP-bridge 지시문](vwp_bridge/INTERNAL_AI_TASK.md) |
-| OA | INT-04·05 OA API 설정·승인 기준·품질 검증, INT-01·06 사용자/source 동일 계정·OA 접속 | 기존 SSO/source 허용 지점 유지. OA 지원 private 설정·기준 catalog·평가 자료만 준비; 모델/검색/작업 공통 코드는 읽기 전용 | [OA 지시문](oa/INTERNAL_AI_TASK.md) |
+| OA | INT-04·05 OA API 설정·승인 기준·품질 검증, INT-01·06 사용자/source 동일 계정·OA 접속; 사내 메일·Create-Only Confluence 어댑터 | 기존 SSO/source 허용 지점 + `corporate_mail.py`/`company_mail/` + `corporate_confluence.py`/`company_confluence/`. OA 지원 private 설정·기준 catalog·평가 자료만 준비; 모델/검색/작업 공통 코드는 읽기 전용 | [OA 지시문](oa/INTERNAL_AI_TASK.md) |
 
 VWP가 형식/점검 의미·정답을 준비하고 VWP-bridge가 parser를 구현한다. OA는 모델 API·한도와 판단 정답/반례를 확인한다. 외부 설계 AI가 두 단계 prompt·사례 검색·최초 직접 근거 판정·모델 실행/저장·품질 비교를 연결한다. 결과는 역할별 형식으로 인계하며 서로의 파일을 대신 고치거나 자동 연락 채널을 만들지 않는다.
 
@@ -85,6 +85,10 @@ VWP가 형식/점검 의미·정답을 준비하고 VWP-bridge가 parser를 구�
 표의 `company_*/`는 사내 AI가 추가할 수 있는 위치다. 자동 plugin 탐색·운영 등록 경로가 아니다. `common/sanity_integration_contracts.py`, `common/sanity_integration_examples.py`와 기존 공통 코드/SQL/UI/테스트는 사내 AI에게 읽기 전용이다. 새 의존성·env 키·서명/반환 변경이 필요하면 먼저 외부 설계 AI에게 문의한다.
 
 **2026-11-11 Area/Power 사내 메일 추가 연동:** OA 담당자는 [MAIL_INTEGRATION.md](oa/MAIL_INTEGRATION.md)의 `MailSender` Protocol에 맞춰 `oa/integration/corporate_mail.py:create_mail_sender`의 본문·필요 import와 `company_mail/`의 승인된 회사 SDK wrapper만 구현한다. 공통 factory/worker 연결은 제공했으며 SMTP 구현·설정·fallback은 제거했다. 미연결은 job 점유 전 실패한다. 공통 Protocol·worker·composition root·SSO·SQL·UI는 읽기 전용이며 이번 연동에는 새 테스트/fixture/mock/검증 스크립트 파일을 추가하지 않는다. 실제 발송/배포는 사용자 승인 범위에서만 수행하고 예상 밖 오류는 기존 `WAITING_FOR_EXTERNAL_AI` 절차로 인계한다.
+
+**2026-11-27 Floorplan · Create-Only Confluence 추가 연동:**
+- **VWP 담당:** [FLOORPLAN_INTEGRATION.md](vwp/FLOORPLAN_INTEGRATION.md)에 따라 `vwp/integration/corporate_floorplan.py`(Macro/Cell 분류기·CTS·Via·TOP/Block Bus·Scan 리졸버·BIST 매핑)와 `vwp/integration/company_floorplan/`만 구현한다. 원본 DEF/LEF·일반 FF 인스턴스명·Std-cell 마스터명 반출은 금지이며 새 테스트/fixture/mock/검증 스크립트 파일을 추가하지 않는다.
+- **OA 담당:** [CONFLUENCE_INTEGRATION.md](oa/CONFLUENCE_INTEGRATION.md)에 따라 `oa/integration/corporate_confluence.py:create_confluence_publisher`와 `oa/integration/company_confluence/`에 `POST` 전용(Create-Only) 어댑터만 구현한다. 개인 PAT만 사용하며 공통 API·암호화 저장소·UI·DB는 읽기 전용이고 새 테스트/fixture/mock/검증 스크립트 파일을 추가하지 않는다.
 
 ## 4. 사내 AI 작업 명세
 
@@ -144,7 +148,7 @@ VWP 내부의 여러 물리 루트는 허용된 회사 launcher에서 byte 동�
 
 사내 확인표에는 원천 시스템/필드의 사내 문서 식별자, 대상 필드, 안정 ID 근거·변환 규칙·누락/충돌 처리, 확인자/확인일을 기록한다. 외부 인계에는 합성 예제와 자료형·길이·존재 여부만 포함한다.
 
-- 사용자 `(issuer, subject) → user_id`는 [009](oa/SSO_IDENTITY.md)를 따른다. 운영 TOP/OWNER 배정의 권위는 [Welcome 요청·관리자 승인/회수](oa/ACCESS_MANAGEMENT.md)이며 별도 SDK 담당 목록과 자동 동기화하지 않는다.
+- 사용자 `(issuer, subject) → user_id`는 [009](oa/SSO_IDENTITY.md)를 따른다. 운영 프로젝트 `MEMBER` 배정(기존 TOP/OWNER 호환, 2026-12-10 Read RBAC 포함)의 권위는 [Welcome 요청·관리자 승인/회수](oa/ACCESS_MANAGEMENT.md)이며 별도 SDK 담당 목록과 자동 동기화하지 않는다.
 - 프로젝트/블록의 안정 ID와 관계; 블록별 `NET_VER`, 전체 `REVISION`, `PRE/POST`, ECO; 서로 다른 블록의 같은 문자열 구분.
 - 실행 `run_id`·review unit·item·도구/파서/규칙 버전과 실제 report의 연결. 하나의 도구가 여러 item을 만들 때 구분 근거.
 - 실제 운영 DB 역할/DDL 적용 단계·TLS·프로세스 환경·SDK 지원/한도. 공개 문서에 내부 endpoint·DSN·계정을 넣지 않는다.
@@ -186,7 +190,7 @@ COMMON-02F는 producer `postgresql-source-2.2`에서 `evaluation_mode="none"`/`n
 
 운영 관리·권한의 최신 API/저장/반영 순서는 [ACCESS_MANAGEMENT.md](oa/ACCESS_MANAGEMENT.md)를 따른다. 추가 DDL 없이 기존 SSO 행을 보존하며, 계정 JSON이나 synthetic `tops/owners`를 운영 권한 저장소로 바꾸지 않는다. 회사 AI의 공통 수정 권한은 확대하지 않는다.
 
-COMMON-03의 판단 작업은 원본 snapshot·project/block/item/버전 scope·분류/판정 개정·선택 group/소속·선정 사례의 불변 참조, 요청 UUID/입력 hash와 모델/prompt 버전에 결합한다. OA 실행은 OA의 DB 조회·자기 모델 API 호출·결과 저장으로 처리하며, 매 호출을 VWP 큐로 왕복시킬 필요는 없다. 현재 작업은 기존 `WS_CONFIG`의 `oa-ai-v1` namespace에 불변 이벤트로 기록한다. 지원 설정·승인 기준 파일·`oa.ai_worker`·운영 API는 [OA 실행 계약](oa/AI_RUNTIME.md)을 따른다. 모델 호출 동안 DB 잠금/트랜잭션을 유지하지 않으며 결과 불명은 자동 재호출하지 않는다. 사내 AI가 임의 envelope·queue record type을 추가하지 않는다. legacy 규칙 JSON과 새 분류 V2를 서로 대신 보내지 않는다.
+COMMON-03의 판단 작업은 원본 snapshot·project/block/item/버전 scope·분류/판정 개정·선택 group/소속·선정 사례의 불변 참조, 요청 UUID/입력 hash와 모델/prompt 버전에 결합한다. AI 실행은 연결 위치에 따라 OA 모델(OA 연결)은 `oa.ai_worker --site oa`가, VWP 모델(VWP 연결)은 `oa.ai_worker --site vwp`가 DB 조회·모델 API 호출·결과 저장으로 처리하며, 매 호출을 VWP 큐로 왕복시킬 필요는 없다. 현재 작업은 기존 `WS_CONFIG`의 `oa-ai-v1` namespace에 불변 이벤트로 기록한다. 지원 설정·승인 기준 파일·`oa.ai_worker`·운영 API는 [OA 실행 계약](oa/AI_RUNTIME.md)을 따른다. 모델 호출 동안 DB 잠금/트랜잭션을 유지하지 않으며 결과 불명은 자동 재호출하지 않는다. 사내 AI가 임의 envelope·queue record type을 추가하지 않는다. legacy 규칙 JSON과 새 분류 V2를 서로 대신 보내지 않는다.
 
 `source_sha256`는 입력 context의 값을 그대로 보존한다. workspace 입력 digest이며 PARTS_V2는 불변 header/전체 parts hash에 결합한다. 원본 파일 bytes hash/부분 로그 hash와 바꾸어 쓸 수 없다. 파일 hash는 collector의 `files[].sha256`/source의 `raw_sha256`다. 그룹/사례/개정 검증은 SDK 자체 판단에 맡기지 않는다.
 
@@ -208,7 +212,7 @@ COMMON-03의 판단 작업은 원본 snapshot·project/block/item/버전 scope·
 .venv/bin/python run_tests.py --role vwp
 ```
 
-위 역할 명령은 자기 회사 디렉터리의 `test_*.py`도 함께 실행한다. 회사 검사 수가 0이면 어댑터 검증 미실시이며 공개 검사 성공과 구분한다. 수정한 회사 모듈만 더 좁게 확인할 때는 해당 디렉터리에 **작성한 후**, 맡은 작업의 명령만 실행할 수 있다:
+위 역할 명령은 자기 회사 디렉터리(`company_sso`, `company_plan`, `company_{parsers,submission,clustering,review}`)의 `test_*.py`도 함께 실행한다(`company_mail/`, `company_confluence/`, `company_floorplan/`은 새 테스트 파일 미추가 정책에 따라 별도 제외). 회사 검사 수가 0이면 어댑터 검증 미실시이며 공개 검사 성공과 구분한다. 수정한 회사 모듈만 더 좁게 확인할 때는 해당 디렉터리에 **작성한 후**, 맡은 작업의 명령만 실행할 수 있다:
 
 | 작업 | 전용 테스트 명령 |
 |---|---|

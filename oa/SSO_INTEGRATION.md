@@ -8,7 +8,7 @@ SSO 공급자 SDK와 사내 계정 DB만 연결하면 `/api/session`에서 검�
 개발 소유자는 [OA 담당 AI](INTERNAL_AI_TASK.md)다. [소스 구조](../DEPLOYMENT.md)의 `oa/`와 [OA 설정 예제](.env.example)와 [DB 연결 인계](../db/CONNECTION_HANDOFF.md)를 사용하며 VWP 자격증명/모델은 OA에서 사용하지 않는다.
 사내 AI는 회사 어댑터와 명시적으로 허용된 주입 부분만 구현한다. 자기 코드에서도 예상 밖 오류가 나면 수정/재시도를 멈추고 외부 설계 AI에게 문의한다.
 
-운영 화면은 `/`, 업무 API는 기존 `/api/*`, SSO 세션은 `GET /api/session`을 사용한다. 2026-10-22 [운영 권한·Welcome·관리 계약](ACCESS_MANAGEMENT.md)을 추가했다. `SANITY_ADMIN_USER_ID`와 활성 계정·저장 계약이 준비된 경우에만 대상별 SSO 권한을 적용하며 미설정 상태의 `503 AUTHORIZATION_NOT_IMPLEMENTED`는 유지한다. 별도 합성 `/workspace`와 `/workspace/api/*`는 운영에 마운트하지 않는다. 합성 workspace의 PoR·버전 API를 운영 SSO에 연결한 것은 아니다. 기존 로컬 토큰 모드는 종전처럼 동작한다. 통합 인계는 [INTERNAL_AI_HANDOFF.md](../INTERNAL_AI_HANDOFF.md)를 따른다.
+운영 화면은 `/`, 업무 API는 기존 `/api/*`, SSO 세션은 `GET /api/session`을 사용한다. 2026-10-22 [운영 권한·Welcome·관리 계약](ACCESS_MANAGEMENT.md)을 추가했다. `SANITY_ADMIN_USER_ID`와 활성 계정·저장 계약이 준비된 경우에만 대상별 SSO 권한을 적용하며 미설정 상태의 `503 AUTHORIZATION_NOT_IMPLEMENTED`는 유지한다. 별도 합성 `/workspace`와 `/workspace/api/*`는 운영에 마운트하지 않으며, 운영 SSO의 PoR·버전·V2 제출 및 검토 API는 별도 운영 경로인 `/api/workbench/*`와 `/api/atlas/*`에서 제공한다(실제 회사 어댑터·배포 검증은 별도). 기존 로컬 토큰 모드는 종전처럼 동작한다. 통합 인계는 [INTERNAL_AI_HANDOFF.md](../INTERNAL_AI_HANDOFF.md)를 따른다.
 
 2026-10-20 외부 설계 AI가 서버 인증 방식 조회와 쿠키 SSO용 로그인·세션 확인·POST 로그아웃 UI를 연결했다. SSO 인증이 성공해도 업무 권한이 준비되지 않았으면 연결 확인 화면을 보여주며 업무 API를 호출하지 않는다. 회사 어댑터·실제 IdP 검증과 workspace 운영 권한 연결은 별도다.
 
@@ -20,7 +20,7 @@ SSO 공급자 SDK와 사내 계정 DB만 연결하면 `/api/session`에서 검�
 | [corporate_sso.py](integration/corporate_sso.py) | `CorporateIdentityProvider`, `CorporateUserDirectory`의 명시적인 미구현 응답 | SSO 검증과 영속 사용자 ID 조회 |
 | [sso_app.py](sso_app.py) | 두 어댑터를 API에 주입하는 사내 실행 진입점 | 회사 모듈 import와 어댑터/router 주입만 허용. 인증 모드·bind·proxy 설정 변경 금지 |
 | [dashboard_api.py](dashboard_api.py) | `create_app` 주입 지점, `authenticated`, `authorized_actor`, `/api/auth-config`, 정규화된 `/api/session` | 내부 AI 수정 금지. 운영 scope 필터·안정 감사 ID·배포 경계 제공/변경은 외부 설계 AI 담당 |
-| [App.tsx](dashboard/src/App.tsx), [DashboardLogin.tsx](dashboard/src/DashboardLogin.tsx), [useDashboardAuth.ts](dashboard/src/useDashboardAuth.ts) | 서버 설정에 따른 토큰/쿠키 SSO 로그인, 세션·로그아웃, Welcome·관리·범위별 업무 진입 | 내부 AI 수정 금지. 회사 router와 세션 SDK만 허용된 위치에서 연결 |
+| [BundleReviewApp.tsx](dashboard/src/features/review/BundleReviewApp.tsx), [AtlasShell.tsx](dashboard/src/features/atlas/AtlasShell.tsx), [DashboardLogin.tsx](dashboard/src/features/auth/DashboardLogin.tsx), [useDashboardAuth.ts](dashboard/src/features/auth/useDashboardAuth.ts) | 서버 설정에 따른 토큰/쿠키 SSO 로그인, 세션·로그아웃, 공통 홈·관리·범위별 업무 진입 | 내부 AI 수정 금지. 회사 router와 세션 SDK만 허용된 위치에서 연결 |
 | [test_auth.py](../tests/test_auth.py), [test_sso.py](test_sso.py) | 사내망 없이 실행하는 인증·계정 연결·API 계약 테스트 | 기존 테스트 변경 금지. 회사 어댑터 전용 테스트는 `oa/integration/company_sso/`에 새로 추가 |
 
 ## 2. 고정 인터페이스
@@ -132,7 +132,7 @@ UI 동작은 다음 계약을 따른다.
 - SSO: 토큰 입력 없이 same-origin 쿠키로 `/api/session`을 조회한다. Authorization 헤더를 만들지 않는다. 미인증 401이면 SSO 버튼을, 계정 미연결/비활성 403이면 원인 안내와 앱 로그아웃을, 설정/서비스 503이면 명시적인 오류를 보여준다. 오류를 로컬 토큰·데모로 대체하지 않는다.
 - 로그인: `GET /auth/login`으로 페이지를 이동한다. 회사 router가 IdP 이동·콜백 검증·쿠키 발급을 담당한다. 콜백 후 앱으로 돌아오면 `/api/session`을 다시 조회하며, 콜백 성공만으로 내부 계정 연결을 가정하지 않는다.
 - 로그아웃: same-origin 쿠키로 `POST /auth/logout`을 보내고 `200 {"status":"LOGGED_OUT"}`를 확인한 뒤 탭의 세션과 업무 표시를 지운다. 실패하면 종료됐다고 표시하지 않으며 자동 재시도하지 않는다. Origin/Referer 검증과 서버 세션 폐기·쿠키 삭제는 회사 router의 책임이다. IdP 전체 로그아웃은 회사 정책에 따라 별도 연결한다.
-- SSO의 `authorization_ready`가 true가 아니면 인증 확인·권한 연결 대기 화면을 보여주고 업무 요청을 시작하지 않는다. 준비된 엔진에서 배정이 없는 사용자는 `/?page=welcome`으로 안내하고, env 관리자는 `/?page=admin`에서 등록·승인을 진행한다. 정상 SSO 세션과 범위 거부 403/404를 구분하며 타인의 데이터나 이전 선택 자료를 남기지 않는다.
+- SSO의 `authorization_ready`가 true가 아니면 인증 확인·권한 연결 대기 화면을 보여주고 업무 요청을 시작하지 않는다. 준비된 엔진에서 프로젝트 배정이 없는 사용자는 `/?page=welcome` 요청을 포함해 공통 홈 **`/`**(`HomeProjectAccess.tsx`)으로 이동해 등록 프로젝트 카탈로그 조회 및 멤버 권한 신청을 진행하며, env 관리자는 `/?page=admin`에서 등록·승인을 진행한다. 정상 SSO 세션과 범위 거부 403/404를 구분하며 타인의 데이터나 이전 선택 자료를 남기지 않는다.
 - 로컬 토큰: 기존 메모리 Bearer 토큰 로그인을 유지한다. 공통 인증 UI는 `/workspace`의 합성 계정 로그인과 별도이며, 명시적인 데모 진입은 예시 데이터만 사용한다.
 
 검증된 SSO 계정이 연결되면 report 원문에 접근하지 않고 세션을 확인할 수 있다. 아래는 관리자 설정이 없는 보호 상태 예다. 권한 엔진이 준비된 경우의 추가 필드와 계산 기준은 [운영 권한 계약 5절](ACCESS_MANAGEMENT.md#5-api세션요청-보호)을 따른다.
@@ -152,7 +152,7 @@ UI 동작은 다음 계약을 따른다.
 }
 ```
 
-`GET /api/session` 응답에서 issuer·subject·원본 claims·토큰·쿠키를 노출하지 않는다. `writable`은 미설정 상태에서는 false이고, 준비된 엔진에서는 OWNER 배정을 반영한다. 특정 bundle의 수정 여부는 상세 `permissions`와 서버의 대상별 검사로 판단한다. 로컬 모드의 `user_id="local-reviewer"`는 단일 사용자 prototype 식별자이며 회사 사용자 계정으로 이전·연결하지 않는다.
+`GET /api/session` 응답에서 issuer·subject·원본 claims·토큰·쿠키를 노출하지 않는다. 2026-12-10 엄격 Read RBAC 기준에 따라 준비된 권한 엔진에서 `can_read_business`와 `writable`은 모두 **1건 이상의 프로젝트 `MEMBER` 배정**(기존 TOP/OWNER 배정 호환)을 보유한 경우에만 `true`이며 미배정 사용자(환경변수 관리자 포함)는 둘 다 `false`다. 특정 대상의 수정 여부는 상세 `permissions`와 서버의 대상별 검사로 판단한다. 로컬 모드의 `user_id="local-reviewer"`는 단일 사용자 prototype 식별자이며 회사 사용자 계정으로 이전·연결하지 않는다.
 
 | HTTP | code | 의미 |
 |---|---|---|
@@ -177,31 +177,31 @@ UI 동작은 다음 계약을 따른다.
 
 1. 사내 두 인증 어댑터와 기존 회사 router를 유지하고 `/api/session`의 검증된 user_id·활성/미연결·만료를 확인한다. 등록은 별도 승인된 로그인 경로에서만 수행하며 조회가 계정을 자동 생성하지 않는다.
 2. OA 비공개 `SANITY_ADMIN_USER_ID`에 관리자 한 명의 정확한 user_id를 설정한다. env는 SSO를 대신하지 않고 report 권한도 자동 부여하지 않는다. 빈 값이면 기존 보호 차단을 유지한다.
-3. 관리자가 프로젝트·블록을 등록하고, 사용자가 Welcome에서 TOP/OWNER를 요청한다. 관리자는 사유와 기대 개정으로 승인·거절·회수한다. 자기 요청 승인도 허용한다. synthetic `WS_USER`·`tops/owners`는 운영 권한의 근거가 아니다.
+3. 관리자가 프로젝트·블록을 등록하고, 사용자가 공통 홈(`/`)에서 프로젝트 **`MEMBER`** 권한을 요청한다(기존 TOP/OWNER 요청은 호환 수락 후 `MEMBER`로 통합 해석). 관리자는 사유와 기대 개정으로 승인·거절·회수한다. 자기 요청 승인도 허용한다. synthetic `WS_USER`·`tops/owners`는 운영 권한의 근거가 아니다.
 4. 기존 자유 `run.project`에 이름 매핑을 추가하지 않는다. VWP 수집 전의 명시적 `run.scope`를 봉인하고 수신 시 레지스트리 소속을 검증한다. scope 없는 결과는 SSO에서 숨긴다. legacy 신뢰된 서비스 수신과 사용자 신원을 검증하는 V2 제출은 서로 다른 계약이다.
-5. 목록·건수·페이지 SQL과 모든 대상별 API에 최신 TOP/OWNER 범위를 검사한다. TOP은 프로젝트 조회, OWNER는 해당 블록 조회·검토·분류·근거 변경이다. SSO의 전역 `/api/receive`는 관리자 포함 403이며 수신은 신뢰된 서비스 작업자가 담당한다.
+5. 목록·건수·페이지 SQL과 모든 대상별 API에 최신 프로젝트 **`MEMBER`** 범위를 검사한다(2026-12-10 엄격 Read RBAC 기준; 미배정 사용자·미배정 관리자는 업무 자료 조회·수정 불가, `MEMBER`는 배정 프로젝트 내 모든 등록 블록의 조회·검토·분류·근거 변경 가능). SSO의 전역 `/api/receive`는 관리자 포함 403이며 수신은 신뢰된 서비스 작업자가 담당한다.
 6. 기존 005~009 저장 구조에서 불변 레지스트리와 `oa-rbac-v1` 관리 이벤트를 사용한다. 추가 DDL·초기 설치 재실행 없이 기존 SSO 행을 보존한다. 업무 요청/권한 회수의 공유·배타 잠금, `READ COMMITTED`, 안정 검토자 user_id를 적용한다.
-7. 업무 쓰기는 JSON과 `X-Sanity-Request: 1` 및 요청 출처 검사를 사용한다. 회사 callback/logout의 CSRF·세션 폐기·실제 IdP 리다이렉트 검증은 계속 사내 책임이다. `/workspace`를 운영에 마운트하거나 데모 사용자를 fallback으로 사용하지 않는다. PoR/V2의 운영 SSO 연결은 별도다.
+7. 업무 쓰기는 JSON과 `X-Sanity-Request: 1` 및 요청 출처 검사를 사용한다. 회사 callback/logout의 CSRF·세션 폐기·실제 IdP 리다이렉트 검증은 계속 사내 책임이다. `/workspace`를 운영에 마운트하거나 데모 사용자를 fallback으로 사용하지 않는다. 운영 SSO의 PoR·버전·V2 제출 및 검토 API는 `/api/workbench/*`와 `/api/atlas/*`에서 제공하며(실제 회사 어댑터·배포 검증은 별도), 기존 legacy `/api/bundles/*`에는 PoR API가 없다.
 
 ## 7. 검증과 완료 기준
 
 사내망 없이 아래 테스트를 실행할 수 있다. 새 테스트의 인증 성공은 명시적인 테스트 더블만 사용한다.
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -p test_auth.py -v
-.venv/bin/python -m unittest discover -s oa -p test_sso.py -v
-.venv/bin/python -m unittest discover -s oa -p test_auth_config.py -v
-.venv/bin/python -m unittest discover -s oa -p test_dashboard.py -v
+# OA 역할 기본 검증 (공개 계약 + company_sso 모의 테스트)
+.venv/bin/python run_tests.py --role oa
+# 개별 인증·SSO·권한 저장 계약 테스트
+.venv/bin/python -m unittest tests.test_auth oa.test_sso tests.test_access_store -v
 ```
 
-마지막 명령의 PostgreSQL 통합 테스트는 별도 테스트 DB 설정이 없으면 skip된다. skip을 DB 검증 성공으로 보고하지 않는다. 실제 어댑터 구현 후에는 회사 SDK/mock transport로 아래를 검증한다.
+PostgreSQL DB 통합 동작 확인이 필요한 경우만 별도 개발 머신에서 `.venv/bin/python db/tests/run_mock.py --role oa`를 사용한다. skip을 DB 검증 성공으로 보고하지 않는다. 실제 어댑터 구현 후에는 회사 SDK/mock transport로 아래를 검증한다.
 어댑터 전용 테스트는 신규 허용 위치에 추가하며 기존 테스트는 수정하지 않는다. 아래 중 UI·업무 권한 검증은 외부 설계 AI 공통 구현의 수용 기준이며 실제 사내 배포 검증과 구분한다. 예상하지 못한 실패는 자체 수정하지 않고 문의한다.
 
 - 검증 성공, 자격증명 없음·위조·만료·폐기, 잘못된 issuer/audience, 인증 서비스 장애.
 - 같은 subject의 다른 issuer, 동명이인, 이름 변경, 미연결·비활성 계정, 계정 저장소 장애.
 - 두 사용자의 동시 요청이 서로의 계정으로 바뀌지 않음, 세션 종료·계정 비활성화 후 접근 차단.
 - 프런트엔드의 로그인→세션→로그아웃과 실제 적용 방식의 CSRF·콜백 검증.
-- TOP·블록 담당자·미배정 사용자의 목록/건수/상세/다운로드/AI 요청 권한, 타 프로젝트·블록 ID 접근 거부.
+- 배정 프로젝트 `MEMBER`·미배정 사용자·미배정 관리자의 목록/건수/상세/다운로드/AI 요청 권한, 타 프로젝트·블록 ID 접근 거부.
 - 기존 로컬 토큰 회귀와 원래 검사·검토 이력 보존. SSO 장애 시 로컬 토큰이나 데모로 우회하지 않음.
 
 ## 8. 사내 AI에게 전달할 작업 요청문
@@ -213,8 +213,8 @@ UI 동작은 다음 계약을 따른다.
 회사 어댑터와 `sso_app.py`의 기존 SDK/router 주입을 유지하면서 사용자가 외부 설계 AI의 공통 수정본을 반영한다. 이 목록은 2026-10-20 인증 UI 변경의 기록이며, 최신 Welcome·관리 기능의 파일/API·반영 순서는 [운영 권한 계약](ACCESS_MANAGEMENT.md)을 함께 따른다. 내부 AI의 공통 설계 변경 권한을 추가하지 않는다.
 
 - 서버: `oa/sanity_auth.py`, `oa/dashboard_api.py`.
-- 화면: `oa/dashboard/src/App.tsx`, `DashboardLogin.tsx`, `useDashboardAuth.ts`, `types.ts`, `demo.ts`. Node 20.18에서 프런트엔드를 다시 빌드한다.
-- 검증: `tests/test_auth.py`, `oa/test_sso.py`, `oa/dashboard/e2e/sso-login.spec.ts`. 권한 미설정 시 기존 SSO 업무 API 차단 검증을 유지하고, 설정 후 범위 제한은 새 전용 검증으로 확인한다.
+- 화면: `oa/dashboard/src/features/auth/`(`DashboardLogin.tsx`, `useDashboardAuth.ts`), `oa/dashboard/src/features/atlas/`(`AtlasShell.tsx`, `HomeProjectAccess.tsx`, `DashboardNavigation.tsx`), `oa/dashboard/src/features/access/`(`AccessAdmin.tsx`, `AccessWelcome.tsx`), `oa/dashboard/src/features/review/BundleReviewApp.tsx`, `oa/dashboard/src/lib/types.ts` 등 `src/features/*` 구조. Node 20.18에서 프런트엔드를 다시 빌드한다.
+- 검증: `tests/test_auth.py`, `oa/test_sso.py`, `tests/test_access_store.py`, `oa/dashboard/e2e/sso-login.spec.ts`. 권한 미설정 시 기존 SSO 업무 API 차단 검증을 유지하고, 설정 후 범위 제한은 새 전용 검증으로 확인한다.
 
 2026-10-20 인증 UI 변경만에는 새 환경변수나 DB SQL이 필요하지 않았다. 최신 관리 기능은 OA 전용 `SANITY_ADMIN_USER_ID`를 추가하며 DB SQL은 추가하지 않는다. 프록시는 기존 `/api/*`, `/auth/*`를 같은 OA 서비스로 전달한다. 설정 조회 → SSO 로그인 이동 → 콜백 후 세션 조회 → POST 로그아웃을 실제 HTTPS 진입 주소에서 사내 검증한다. 실제 SAML 검증·회사 저장소·SP 등록은 합성 검증의 범위에 포함되지 않는다. 인계에는 고정 오류 코드와 합성/실환경 검증 결과만 기록하며 실제 사내 코드·diff·세션 쿠키·SAML 원문을 외부에 전달하지 않는다.
 

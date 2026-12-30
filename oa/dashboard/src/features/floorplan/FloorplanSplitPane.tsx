@@ -140,6 +140,7 @@ export interface SplitPaneInspectorBinding {
   contextText: string
   scene: FloorplanScene | null
   metrics: FloorplanMetricsData | null
+  cellComposition?: import('./floorplanApi').FloorplanCellCompositionData | null
   cellPackStore: CellPackStore | null
   cellPackLoading: boolean
   cellNamePackStore: CellNamePackStore | null
@@ -712,6 +713,7 @@ export function SecondarySplitPane({
     selectedUploadId,
     setSelectedUploadId,
     detail,
+    cellComposition,
     cellPackStore,
     cellPackLoading,
     cellPackStreaming,
@@ -996,6 +998,7 @@ export function SecondarySplitPane({
     contextText,
     scene: detail?.scene || null,
     metrics: detail?.metrics || null,
+    cellComposition,
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
@@ -1060,6 +1063,7 @@ export function SecondarySplitPane({
           contextText: s.contextText,
           scene: s.scene,
           metrics: s.metrics,
+          cellComposition: s.cellComposition,
           cellPackStore: s.cellPackStore,
           cellNamePackStore: s.cellNamePackStore,
           pinPackStore: s.pinPackStore,
@@ -1144,6 +1148,7 @@ export function SecondarySplitPane({
       contextText,
       scene: detail?.scene || null,
       metrics: detail?.metrics || null,
+      cellComposition,
       cellPackStore,
       cellPackLoading,
       cellNamePackStore,
@@ -1226,6 +1231,7 @@ export function SecondarySplitPane({
     contextText,
     detail?.scene,
     detail?.metrics,
+    cellComposition,
     cellPackStore,
     cellPackLoading,
     cellNamePackStore,

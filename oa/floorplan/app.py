@@ -83,6 +83,7 @@ from .service import (
     get_top_catalog,
     get_top_plan_drawing,
     get_top_subblock_bundle,
+    get_version_cell_composition,
     get_version_detail,
     get_version_ppa_context,
     get_block_overview,
@@ -288,6 +289,27 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     ):
         svc, _ = ctx
         return json_resp(get_version_ppa_context(svc, fp_version_id, comparison_id=comparison_id))
+
+    @router.get("/versions/{fp_version_id}/cell-composition")
+    def version_cell_composition_route(
+        fp_version_id: UUID,
+        pattern: str | None = Query(default=None, max_length=200),
+        sort_by: Literal["ff_area", "ff_area_pct", "comb_area", "total_area", "ff_count"] = Query(default="ff_area"),
+        limit: int = Query(default=50, ge=1, le=200),
+        max_depth: int | None = Query(default=None, ge=0, le=16),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            get_version_cell_composition(
+                svc,
+                fp_version_id,
+                pattern=pattern,
+                sort_by=sort_by,
+                limit=limit,
+                max_depth=max_depth,
+            )
+        )
 
     @router.post("/versions/{fp_version_id}/cells/search")
     def search_version_cells_route(

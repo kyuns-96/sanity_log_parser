@@ -231,16 +231,13 @@ export function WorkbenchHeader({
         {data.current && (
           <div className="ws-view-mode-wrap">
             <div className="ws-view-mode-toggle" role="group" aria-label="검토 보기 전환">
-              <button type="button" aria-pressed={viewMode === 'detail'} onClick={() => onChangeViewMode('detail')}>
+              <button type="button" title="상세 검토 (M)" aria-pressed={viewMode === 'detail'} onClick={() => onChangeViewMode('detail')}>
                 <LayoutList size={13} />상세 검토
               </button>
-              <button type="button" aria-pressed={viewMode === 'matrix'} onClick={() => onChangeViewMode('matrix')}>
+              <button type="button" title="일괄 매트릭스 (M)" aria-pressed={viewMode === 'matrix'} onClick={() => onChangeViewMode('matrix')}>
                 <TableProperties size={13} />일괄 매트릭스
               </button>
             </div>
-            <span className="ws-shortcut-hint" title="키보드 단축키: J/K 그룹 이동 · E 하단 구성 증명서 열기/접기 · M 상세/매트릭스 전환">
-              J/K 이동 · E 증명서 · M 매트릭스
-            </span>
           </div>
         )}
         {step === 1 && data.current && !confirmed && (

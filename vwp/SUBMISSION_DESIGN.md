@@ -62,7 +62,7 @@ sanity submit \
 | 인자 / 명령 | 계약 |
 |---|---|
 | `--project`, `--block`, `--net-ver`, `--revision`, `--layout` | 대상 명시 필수. 등록된 project/block과 확인된 전체 REVISION을 사용. 현재 디렉터리나 REVISION 안의 사용자명에서 권한을 추정하지 않음 |
-| `--eco` | POST에서는 이번 추가/검토 대상 ECO 필수. PRE 단독 제출에서는 받지 않으며 source ECO는 null. ECO를 생성·증가시키는 명령이 아님 |
+| `--eco` | POST에서는 이번 추가/검토 대상 ECO 필수. PRE 단독 제출에서는 선택(`target_eco` = `None` 또는 명시 문자열; 생략 시 source ECO는 `null`). ECO를 생성·증가시키는 명령이 아님 |
 | `--profile` | 선택. 생략하면 배포 설정에 명시된 승인 대상 프로필 사용. item·mode·PRE 관계·예상 범위의 버전을 미리보기에서 표시 |
 | `--dry-run` | 후보·예상 목록·원천 관계·미확정 사실을 확인. 제출 폴더 공개·DB 쓰기 없음. 실제 제출 시 원본 상태와 확인 내용을 다시 검사 |
 | `sanity status <submission-id>` | service가 작성한 자기 접수 확인 파일 조회. DB 자격증명 불필요. `--wait`는 상태 갱신을 기다리며 timeout/중단이 제출 취소를 뜻하지 않음 |
@@ -146,6 +146,8 @@ VWP 원천 CLI에는 DB 접속 정보가 없고, 사용자가 SQL을 실행하�
 선택형 [012](../db/EVIDENCE_PAGES.md)는 새 V2 근거를 같은 private DB의 `SOURCE_EVIDENCE_PAGE.page_bytes`에 최대 256건·4MiB씩 무손실 보관한다. 물리 행마다 로그 한 건이라는 가정만 바뀌고, 개별 로그 ID·원문·전체 fields·마스킹/전송·사람의 확정은 유지한다. 기존 행별 분석은 재처리에도 보존하고 자동 합치거나 삭제하지 않는다. 012 적용 후에는 012 호환 reader를 유지한다.
 
 전체 용량 목표는 OA와 양방향 큐를 포함한다. 선택형 [013](../db/TOTAL_STORAGE.md)은 기존 공유 SOURCE_PART의 전체 본문 한 개를 VWP OUTBOX/OA part가 FK로 참조하게 한다. 준비한 본문은 최종 COMMIT 전에는 claim하지 않으며 원본 재검증·preflight·OA 원자 공개/OWNER 확정은 유지한다. 참조된 큐 행은 ACK 뒤에도 삭제하지 않고, 양쪽 호환 코드와 DBA 적용이 필요하다.
+
+추가로 선택형 [014_compressed_raw_chunks.sql](../db/014_compressed_raw_chunks.sql)(`sanity_vwp_data`의 기존 `payload_bytes`에 `zlib-raw-chunk-v1` 압축 저장, 새 테이블/컬럼/인덱스/GRANT 없음)과 [015_sanity_read_performance.sql](../db/015_sanity_read_performance.sql)(`sanity_oa_data` 조회 성능 인덱스 추가, 테이블 재작성 및 새 테이블/역할/GRANT 없음)을 DBA 검토 후 선택 적용할 수 있다.
 
 ### 4.2. 추가할 논리 레코드와 V2 메시지
 

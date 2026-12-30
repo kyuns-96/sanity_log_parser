@@ -27,10 +27,10 @@ if (members.some(record => record.check_status === 'FAIL')) {
 
 빈 그룹은 UNKNOWN, FAIL이 하나라도 있으면 FAIL, 비어 있지 않고 전부 PASS이면 PASS다. 그 밖의 혼합·미확인 결과는 UNKNOWN으로 유지한다.
 
-이 원칙은 `WorkspaceWorkbench`, `WorkspaceReview`, 기존 검토 대장과 합성 데이터 생성에도 적용한다. 검사 예외가 필요하면 담당자의 승인 절차를 따르며 이 문서가 예외나 보호 파일 수정 권한을 부여하지 않는다.
+이 원칙은 `src/features/workspace/WorkspaceWorkbench.tsx`, `src/features/workspace/WorkspaceReview.tsx`, 기존 검토 대장, 합성 데이터 생성뿐 아니라 `src/features/floorplan/`, `src/features/timing/`, `src/features/area-power/` 화면 코드에도 동일하게 적용한다. 또한 제출 파일 보안 검사 오탐을 막기 위해 `pass` 접두사 뒤에 영문 단어가 붙는 식별자 대입 패턴(camelCase 할당문)이나 실제 사내 파운드리·PDK 고유 명칭을 코드·주석·문서에 사용하지 않는다. 검사 예외가 필요하면 담당자의 승인 절차를 따르며 이 문서가 예외나 보호 파일 수정 권한을 부여하지 않는다.
 
 ## 수정 후 확인
 
-`oa/dashboard`에서 `npm run build`로 타입과 빌드를 확인하고 변경한 흐름의 기존 브라우저 테스트만 실행한다. 분기 계산을 변경했다면 빈 입력·전부 정상·실패 포함·미확인 혼합의 결과를 확인한다. 저장/API 판정값이나 기존 테스트 기대값을 바꾸지 않는다. 이후 해당 CI를 다시 실행해 탐지 결과를 확인한다.
+`oa/dashboard`에서 중간 타입 확인은 `npx tsc --noEmit`을 우선 사용하고, 프로덕션 번들 확인은 `npx vite build --logLevel warn` 또는 `npm run build`로 확인한 뒤 변경한 흐름의 기존 브라우저 테스트만 실행한다. 분기 계산을 변경했다면 빈 입력·전부 정상·실패 포함·미확인 혼합의 결과를 확인한다. 저장/API 판정값이나 기존 테스트 기대값을 바꾸지 않는다. 이후 해당 CI를 다시 실행해 탐지 결과를 확인한다.
 
 계속 실패하면 공개 가능한 도구·규칙 이름, 저장소 상대 파일 경로·줄 번호, 비식별 오류 코드만 전달한다. 실제 계정·내부 주소·비밀값·인증 자료·전체 CI 로그는 공개 저장소나 커밋 메시지에 넣지 않는다. 사내 AI는 [문의 규칙](../../INTERNAL_AI_GUIDE.md#6-디버깅이-필요하면-외부-설계-ai에게-문의)에 따라 중단하고 공통 코드 수정은 외부 설계 AI에게 맡긴다.

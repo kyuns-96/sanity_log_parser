@@ -55,6 +55,7 @@ export interface FloorplanReviewDialogsProps {
   boundAnalyses: Map<string, BoundContainmentSummary>
   showUserBoundViolations: boolean
   overrides: Map<string, MacroOverride>
+  onReviewSaved: () => void
   datapaths: DatapathFlow[]
   reviewPins: ReviewPin[]
   workspace: FloorplanWorkspaceData | null
@@ -133,6 +134,7 @@ export function FloorplanReviewDialogs({
   boundAnalyses,
   showUserBoundViolations,
   overrides,
+  onReviewSaved,
   datapaths,
   reviewPins,
   workspace,
@@ -256,6 +258,7 @@ export function FloorplanReviewDialogs({
           datapaths={datapaths}
           ahbSramList={ahbSramList}
           userBounds={userBounds}
+          userBlockages={userBlockages}
           userBoundsSummary={userBoundsSummary}
           checklistViews={resolvedChecklistViews}
           customViews={customViews}
@@ -286,7 +289,9 @@ export function FloorplanReviewDialogs({
           onPreview={opts => floorplanRequest(auth.request, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts as unknown as Record<string, unknown>)}
           onPublish={async opts => {
             await floorplanRequest(auth.request, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
-            await loadDetail(detail.fp_version.id, undefined, { forceReviewReset: true })
+            // Publishing saved the review but not moved macros, which a reset would throw away.
+            onReviewSaved()
+            await loadDetail(detail.fp_version.id, undefined, { forceReviewReset: overrides.size === 0 })
           }}
         />
       )}

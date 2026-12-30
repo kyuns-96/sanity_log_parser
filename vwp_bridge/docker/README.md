@@ -2,7 +2,7 @@
 
 OA 분류·판정 작업자를 VWP로 이전하는 배포는 [AI 작업자 전용 안내](../AI_WORKER.md)와 `compose.ai-worker.yaml`/`Dockerfile-ai-worker`를 사용한다. 아래 수집·legacy worker와 별개다.
 
-**현재 기본 HTTPS 배치:** [원본 DB 보관](../../vwp/DB_ORIGINALS.md)을 사용한다. 토큰 없는 서버 schema 4와 기존 010이 필요하며 `compose.https.yaml`은 설정/TLS만 마운트하고 worker 파싱 임시 `/tmp`를 제공한다. `VWP_SUBMISSION_STORAGE_DIR`와 영구 archive/upload/receipt 디렉터리는 필요 없다. 아래 filesystem 볼륨 설명은 이전 호환 배치다.
+**현재 기본 HTTPS 배치:** [원본 DB 보관](../../vwp/DB_ORIGINALS.md)을 사용한다. 토큰 없는 서버 schema 4와 기존 010이 필요하며 `compose.https.yaml`은 설정/TLS만 마운트하고 `vwp-submission-api` 포트(`VWP_SUBMISSION_HTTPS_PORT:-8443`)와 `vwp-submission-worker` 파싱 임시 `/tmp` tmpfs(`VWP_SUBMISSION_TMP_SIZE:-1024m`)를 제공한다. `VWP_SUBMISSION_STORAGE_DIR`와 영구 archive/upload/receipt 디렉터리는 필요 없다. 아래 filesystem 볼륨 설명은 이전 호환 배치다.
 
 **2026-10-27 현재 배치:** VWP 사용자 환경과 bridge 사이에는 공유 폴더가 없고 HTTPS를 사용한다. [HTTPS 제출 안내](../../vwp/HTTPS_SUBMISSION.md#5-docker)의 `compose.https.yaml`과 `vwp-submission-api`·`vwp-submission-worker`를 함께 사용한다. 4절의 `compose.submission.yaml`은 schema 1 공유 폴더 호환 배치다. 현재 [토큰 없는 접수 정책](../../vwp/HTTPS_DECISIONS.md)에 따라 bridge 소켓이 관측하는 승인된 peer IP/CIDR를 허용 목록에 설정한다. OA에 로그인한 OWNER의 범위 확정 전에는 보고서를 공개하지 않는다. 제출용 토큰/인증 SDK를 준비하지 않는다.
 
@@ -11,6 +11,8 @@ OA 분류·판정 작업자를 VWP로 이전하는 배포는 [AI 작업자 전�
 2026-10-23 사용자 결정에 따라 VWP의 접수·원본 보관·item별 파싱·검증·DB 전송은 **중앙 수집 서비스**가 담당하고, AI 분류·판정은 OA에서 실행한다. 사용자 환경에는 DB·모델 계정 없이 제출 CLI와 원천/신원 어댑터를 배치한다. 중앙 서비스는 기존 VWP 서버에 운영할 수 있으며 별도 장비가 필수는 아니다. Python 모듈 이름 `vwp_bridge`와 기존 데이터/권한 계약은 유지한다.
 
 [OA Dockerfile](../../oa/docker/Dockerfile-prod)을 기준으로 저장소 루트를 build context로 사용하고, Python 의존성 설치와 실행 이미지를 분리한다. 같은 회사 베이스 이미지와 사내 PyPI 미러를 사용할 수 있으며 `/opt/venv`를 실행 단계로 복사한다. OA와의 통신은 PostgreSQL을 사용한다. HTTPS 제출 API만 승인된 VWP 측 수신 포트를 열고 기존 CLI/DB worker는 포트를 열지 않는다. 기존 VWP AI worker는 별도 선택 경로다.
+
+참고: `Dockerfile-prod`는 `vwp_bridge/area_power/` 패키지와 관련 의존성(`psycopg[binary]`, `pydantic`, `simplejson`, `python-multipart`)을 이미지에 함께 포함하지만, `compose.yaml`에는 Sanity 서비스(`vwp-bridge`, `vwp-submission-api`, `vwp-submission-worker`, `vwp-worker`)만 정의되어 있다. `vwp_bridge.area_power` 서버 실행은 [VWP-bridge 안내](../README.md) 및 [Area/Power 안내](../../docs/area_power/README.md)를 따른다.
 
 ## 1. 이미지와 설정 준비
 
@@ -60,7 +62,7 @@ docker compose --env-file vwp_bridge/docker/.env \
 
 사내 DB/모델 CA가 필요하면 `VWP_BRIDGE_CA_DIR`에 비공개 CA 디렉터리의 절대 경로를 설정한다. 실행 설정의 `SANITY_DB_SSLROOTCERT`, `SANITY_AI_CA_PATH`는 각각 `/run/sanity-ca/<CA 파일명>`으로 지정한다. TLS 검증은 기존 계약을 따른다. 디렉터리와 파일은 UID 10001이 읽을 수 있어야 한다.
 
-CA를 사용할 때는 아래처럼 **이후의 모든 Compose 명령에도** `compose.ca.yaml`을 함께 지정한다. Compose는 해당 디렉터리를 읽기 전용으로 마운트하며 없는 호스트 경로를 자동 생성하지 않는다.
+CA를 사용할 때는 아래처럼 **이후의 모든 Compose 명령에도** `compose.ca.yaml`을 함께 지정한다. 현재 `compose.ca.yaml`은 `/run/sanity-ca`를 `vwp-bridge`, `vwp-submission-worker`, `vwp-worker`에만 읽기 전용으로 마운트하며(`vwp-submission-api`에는 마운트하지 않음), 없는 호스트 경로를 자동 생성하지 않는다.
 
 ```bash
 # 사용자가 사내에서 수행하는 읽기 전용 DB 연결·스키마·권한 점검
@@ -99,15 +101,15 @@ docker compose --env-file vwp_bridge/docker/.env \
   --profile submission ps
 ```
 
-사내 DB CA가 필요하면 세 명령 모두 `-f vwp_bridge/docker/compose.ca.yaml`을 추가하고 `SANITY_DB_SSLROOTCERT`에 컨테이너 CA 경로를 설정한다. CA override는 중앙 서비스에도 읽기 전용으로 적용된다. 중지는 같은 파일 조합으로 `stop vwp-submission-worker`를 실행한다.
+사내 DB CA가 필요하면 세 명령 모두 `-f vwp_bridge/docker/compose.ca.yaml`을 추가하고 `SANITY_DB_SSLROOTCERT`에 컨테이너 CA 경로를 설정한다. 현재 `compose.ca.yaml`은 `vwp-bridge`, `vwp-submission-worker`, `vwp-worker`에 읽기 전용으로 적용된다(`vwp-submission-api` 미포함). 중지는 같은 파일 조합으로 `stop vwp-submission-worker`를 실행한다.
 
-이 서비스는 VWP AI를 호출하지 않으며 legacy `worker` profile을 함께 시작할 필요가 없다. 중앙 서비스가 오류로 종료되면 자동 재시작하지 않고 기존 중단·문의 절차를 따른다. 원인을 확인한 뒤 동일한 spool/archive/node 설정으로 재개하면 기존 제출/봉인/전송 체크포인트를 사용한다. 프로세스 실행 상태와 `LOCAL_QUEUED`는 OA 반영 완료를 뜻하지 않는다.
+이 서비스는 VWP AI를 호출하지 않으며 legacy `worker` profile을 함께 시작할 필요가 없다. `compose.yaml`은 상시 서비스(`vwp-submission-worker`, `vwp-submission-api`, `vwp-worker`)에 **`restart: unless-stopped`**를 설정하고, 일회성 CLI 서비스(`vwp-bridge`)에만 `restart: "no"`를 사용한다. 반복 오류가 발생하면 컨테이너를 중지해 원인을 확인하고 기존 중단·문의 절차를 따른다. 원인을 확인한 뒤 동일한 설정으로 재개하면 기존 제출/봉인/전송 체크포인트를 사용한다. 프로세스 실행 상태와 `LOCAL_QUEUED`는 OA 반영 완료를 뜻하지 않는다.
 
 OA에서는 별도 `oa.submission_receiver`와 `oa.ai_worker`를 관리 프로세스로 실행한다. OA에 spool/archive를 마운트하지 않으며, `OA_STORED`와 검토 가능 여부는 DB 응답으로 확인한다. [OA AI 실행 계약](../../oa/AI_RUNTIME.md)의 실제 모델 판단·사람 확정·다음 report 사례 활용 검증은 별도다.
 
 ## 5. 기존 VWP worker 실행 — legacy 선택 경로
 
-DB 점검과 현장 운영 승인을 마친 뒤 아래 명령으로 **기존 legacy 분류·추가 근거 worker**를 실행한다. 이 서비스는 DB에 쓰고 설정에 따라 VWP 모델을 호출한다. 회사 모델 설정은 [루트 안내](../../README.md#6-vwp-ai-분류-루프)를 따른다.
+DB 점검과 현장 운영 승인을 마친 뒤 아래 명령으로 **기존 legacy 분류·추가 근거 worker**를 실행한다. 이 서비스는 DB에 쓰고 설정에 따라 VWP 모델을 호출한다. 실행·작업자 구성은 [루트 안내](../../README.md#3-화면과-작업자-실행)를 따른다.
 
 ```bash
 docker compose --env-file vwp_bridge/docker/.env \

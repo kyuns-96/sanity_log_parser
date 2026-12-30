@@ -111,7 +111,7 @@ interface TopFloorplanCanvasProps {
   canWrite: boolean
   isDirty: boolean
   savingPlan: boolean
-  onSavePlan: () => Promise<void>
+  onSavePlan: () => Promise<boolean>
   onPreviewPlanChange: (next: TopFloorplanPlan) => void
   onCommitPlanChange: (next: TopFloorplanPlan) => void
   canUndo: boolean

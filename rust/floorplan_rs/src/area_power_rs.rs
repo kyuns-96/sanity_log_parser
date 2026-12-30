@@ -61,6 +61,15 @@ static INDEP_POWER_COLS: &[&str] = &[
     "pwr_logic_internal_mw",
     "pwr_logic_switching_mw",
     "pwr_logic_leakage_mw",
+    "pwr_comb_internal_mw",
+    "pwr_comb_switching_mw",
+    "pwr_comb_leakage_mw",
+    "pwr_seq_internal_mw",
+    "pwr_seq_switching_mw",
+    "pwr_seq_leakage_mw",
+    "pwr_cts_internal_mw",
+    "pwr_cts_switching_mw",
+    "pwr_cts_leakage_mw",
     "pwr_sram_internal_mw",
     "pwr_sram_switching_mw",
     "pwr_sram_leakage_mw",
@@ -76,6 +85,18 @@ static DERIVED_POWER_SUMS: &[(&str, &[&str])] = &[
     (
         "pwr_logic_total_mw",
         &["pwr_logic_internal_mw", "pwr_logic_switching_mw", "pwr_logic_leakage_mw"],
+    ),
+    (
+        "pwr_comb_total_mw",
+        &["pwr_comb_internal_mw", "pwr_comb_switching_mw", "pwr_comb_leakage_mw"],
+    ),
+    (
+        "pwr_seq_total_mw",
+        &["pwr_seq_internal_mw", "pwr_seq_switching_mw", "pwr_seq_leakage_mw"],
+    ),
+    (
+        "pwr_cts_total_mw",
+        &["pwr_cts_internal_mw", "pwr_cts_switching_mw", "pwr_cts_leakage_mw"],
     ),
     (
         "pwr_sram_total_mw",

@@ -15,7 +15,7 @@ OA 브라우저의 로컬 API 접속은 브리지 간 통신과 별개다.
 설치·환경변수 접속 설정·실행·통합 테스트는 [루트 README](../README.md)를 따른다.
 세 개발 AI의 DB 역할·기존 설정 키·서버별 읽기 전용 확인·비공개 접속 기록 양식은 [연결 인계](CONNECTION_HANDOFF.md)를 따른다. 각 서버는 [소스 구조·실행 안내](../DEPLOYMENT.md)에 따라 자기 모듈만 실행한다. 이 폴더의 SQL/fixture는 앱 시작과 함께 실행하지 않는다.
 
-기본은 별도 제한 로그인·`003`의 역할/컬럼 권한 계약이다. 별도 계정을 확보할 수 없는 환경에는 **명시적 `SANITY_DB_ALLOW_SINGLE_ACCOUNT=true`**의 [단일 계정 계약](CONNECTION_HANDOFF.md#31-단일-계정-모드)을 제공한다. 이 모드는 네 테이블 전체 컬럼의 유효 SELECT/INSERT/UPDATE와 선택적 DELETE를 허용하며 DB의 private/큐 컬럼 격리를 제공하지 않는다. 관리자·소유·앱/public 스키마 CREATE·TRUNCATE/REFERENCES/TRIGGER 금지와 테이블/필수 UNIQUE 검사는 유지한다. 이 경우 `003` 역할 생성을 요구하지 않고 원본 SQL/포털 계획을 수정하거나 완료 DDL을 재실행하지 않는다. 아래 역할/권한 설치 설명은 기본 모드 기준이며 구조 증분 `002`, `004`~`010`의 기능별 필요 조건은 두 모드에 동일하다.
+기본은 별도 제한 로그인·`003`의 역할/컬럼 권한 계약이다. 별도 계정을 확보할 수 없는 환경에는 **명시적 `SANITY_DB_ALLOW_SINGLE_ACCOUNT=true`**의 [단일 계정 계약](CONNECTION_HANDOFF.md#31-단일-계정-모드)을 제공한다. 이 모드는 네 테이블 전체 컬럼의 유효 SELECT/INSERT/UPDATE와 선택적 DELETE를 허용하며 DB의 private/큐 컬럼 격리를 제공하지 않는다. 관리자·소유·앱/public 스키마 CREATE·TRUNCATE/REFERENCES/TRIGGER 금지와 테이블/필수 UNIQUE 검사는 유지한다. 이 경우 `003` 역할 생성을 요구하지 않고 원본 SQL/포털 계획을 수정하거나 완료 DDL을 재실행하지 않는다. 아래 역할/권한 설치 설명은 기본 모드 기준이며 구조 증분 `002`, `004`~`010`과 선택형 `011`~`015`의 기능별 필요 조건은 두 모드에 동일하다.
 사용자가 psycopg2 직접 PostgreSQL 접속 가능함을 확인했으며 이 방식을 기본으로 사용한다.
 4개 테이블 설계·신청 원본·기존 SQL은 변경하지 않는다.
 아래 생성·설정 SQL은 실제 DBA가 승인한 DDL/권한 적용 경로로 실행한다.
@@ -29,7 +29,7 @@ OA 브라우저의 로컬 API 접속은 브리지 간 통신과 별개다.
 |---|---|---|
 | `form/*.columns.sql` | 테이블별 컬럼·자료형·기본값·PK/UNIQUE/CHECK 정의. 바깥 `CREATE TABLE`은 없음 | GUI의 **컬럼 정의(SQL)** 입력란 |
 | [area_power/](area_power/01_di_area_power_csv.columns.sql) | Area/Power 전용 `di_area_power_csv`·`di_area_power_tracking_record` 컬럼/제약/인덱스 | Area/Power 선택 도입 시 신청·적용 |
-| [design_artifact/](design_artifact/README.md) | 블록·버전별 Floorplan·스크린샷 전용 `di_design_artifact` 컬럼/제약/인덱스·JOIN 설계 | Floorplan/스크린샷 보관 기능 도입 시 신규 1테이블 신청·적용 |
+| [design_artifact/](design_artifact/README.md) | 블록·버전별 Floorplan·스크린샷·Timing(`DATIM1`)·Circuit 팩 공용 `di_design_artifact`(`01`~`03`, 기존 테이블 증분 `04`·`08`, 회로 인덱스 `07`) 및 선택형 2번째 CAS 청크 테이블 `di_design_cas_chunk`(`05`/`06`) 설계 | Floorplan·Timing·Circuit 아티팩트 및 크로스버전 CAS 청크 보관 도입 시 신청·적용 |
 | [002_indexes.sql](002_indexes.sql) | 추가 인덱스·부분 UNIQUE·테이블 간 FK·저장 설정 | 테이블 생성 후 SQL 실행 |
 | [003_grants.sql](003_grants.sql) | VWP/OA 역할별 테이블·컬럼 권한 | 역할 준비 후 SQL 실행 |
 | [004_clustering.sql](004_clustering.sql) | 분류 작업·개정용 컬럼 2개, CHECK 확장, 인덱스 추가 | 기존 테이블의 `002`·`003` 준비 후 owner/DBA가 한 번 실행 |
@@ -60,11 +60,11 @@ OA에 `WS_REVIEW`, `WS_REVIEW_EVENT`, `WS_REVIEW_PROPOSAL`을 추가하며, 사�
 기존 payload UPDATE 권한은 없으며 신규 head의 state/version만 갱신한다. 새 테이블/역할/광범위 GRANT는 없다.
 owner/DBA가 점검 시간에 파일 전체를 한 트랜잭션으로 실행한다. 잠금 시간 초과나 사전 제약 불일치 시 rollback한다.
 앱은 자동 migration을 실행하지 않으며 성공한 SQL의 재실행은 실패한다. 합성 로컬 fixture 전용 upgrade는 [WORKSPACE](../oa/WORKSPACE.md)를 따른다.
-단일 문장 DDL·FK를 지원하는 회사 포털에는 [별도 초기 설치 실행 안내](portal/README.md)를 사용한다. 네 테이블 0행·쓰기 중지 조건에서 원본 `002/004/005/006/007/008/009`와 동등한 실행본을 오프라인 생성·검증한다. 기존 54단계는 보존하며 008 완료 snapshot에서는 009 한 문장만 생성한다. `003` 역할·권한은 별도 DBA 경로다. 기존 SQL을 분해 편집하거나 트랜잭션/DO만 삭제해 실행하지 않는다. 포털 경로는 문장별 커밋이며 전체 파일 원자성은 제공하지 않는다. 실제 포털 적용은 사용자/승인 운영 담당자 책임이다. 009는 [계정 저장 계약](../oa/SSO_IDENTITY.md)이며 JIT 앱 구현을 포함하지 않는다.
+단일 문장 DDL·FK를 지원하는 회사 포털에는 [별도 초기 설치 실행 안내](portal/README.md)를 사용한다. 네 테이블 0행·쓰기 중지 조건에서 원본 `002/004~009`(기본 `plan.json` 55단계)부터 선택형 `010~013`까지(`shared-plan.json` 최대 66단계) 동등한 실행본을 오프라인 생성·검증한다. 기존 54/55/59/60/62단계 계획은 보존하며 완료 snapshot에서는 남은 문장만 생성한다. `003` 역할·권한과 `014_compressed_raw_chunks.sql`은 별도 DBA 전용 경로이며, `015_sanity_read_performance.sql`은 009 이후 1줄씩 포털에 바로 실행할 수 있는 독립 단일 문장 인덱스 7종이다. 기존 SQL을 분해 편집하거나 트랜잭션/DO만 삭제해 실행하지 않는다. 포털 경로는 문장별 커밋이며 전체 파일 원자성은 제공하지 않는다. 실제 포털 적용은 사용자/승인 운영 담당자 책임이다. 009는 [계정 저장 계약](../oa/SSO_IDENTITY.md)이며 JIT 앱 구현을 포함하지 않는다.
 `tests/`는 개발자용 로컬 검증 도구이며 DB 신청이나 운영 설치 시 실행할 파일이 아니다.
-사내 담당자는 먼저 [역할별 기본 검사](../TESTING.md)를 실행한다. DB 확인이 필요한 경우에만 `db/tests/run_mock.py --role oa` 또는 `--role vwp-bridge`로 해당 역할의 공개 기본+DB 대표 검사를 실행한다. mock은 회사 구현/테스트·비공개 fixture의 snapshot 제외 정책을 유지한다. VWP 원천은 DB 검사가 없다. `--role`과 regression/full은 함께 사용하지 않는다.
+사내 담당자는 먼저 [역할별 기본 검사](../TESTING.md)를 실행한다. DB 확인이 필요한 경우에만 `db/tests/run_mock.py --role oa` 또는 `--role vwp-bridge`로 해당 역할의 공개 기본+DB 대표 검사를 실행한다. mock은 회사 구현/테스트·비공개 fixture의 snapshot 제외 정책을 유지한다. VWP 원천은 DB 검사가 없다. `--role`과 regression/full·`--include`는 함께 사용하지 않는다.
 사내 DB 없이 새 합성 DB를 만드는 명령은 `.venv/bin/python db/tests/run_mock.py`다.
-기본은 `quick` 핵심 회귀다. TLS 제출·페이지 복구·보존 본문 회귀는 `--profile regression`으로 실행한다. 전수 회귀·포털 전체 단계 검증은 `--profile full`로 별도 실행한다. 모든 프로필은 실제 DB의 원본 DDL/SQL smoke와 제한 계정 권한 검사를 수행한다. 프로필 선택은 테스트 데이터 범위이며 앱의 처리 한도나 무결성 검사를 변경하지 않는다. 실제 실행 건수와 실패 ID는 `tests.json`에 보존한다. 임시 DB는 OS의 임시 디렉터리를 사용하므로 Termux에서도 `/tmp` 쓰기 권한이 필요하지 않다.
+기본은 `quick` 핵심 회귀다. 특정 전용 모듈을 함께 묶어 실행할 때는 `--include <테스트ID ...>`를 붙이며(외부 설계 AI 통합 검사용), TLS 제출·페이지 복구·보존 본문 회귀는 `--profile regression`, 전수 회귀·포털 전체 66단계 검증은 `--profile full`로 실행한다. 모든 프로필은 실제 DB의 원본 DDL(`form` + `002`~`009` + `smoke.sql`)과 제한 계정 권한 검사를 수행한다. 프로필 선택은 테스트 데이터 범위이며 앱의 처리 한도나 무결성 검사를 변경하지 않는다. 실제 실행 건수와 실패 ID는 `tests.json`에 보존한다. 임시 DB는 OS의 임시 디렉터리를 사용하므로 Termux에서도 `/tmp` 쓰기 권한이 필요하지 않다.
 
 mock 실행기는 사용 가능한 CPU 수에 맞춰 최대 4개의 프로세스로 실행한다. `--jobs 1`은 직렬 실행이며 `--jobs 2`처럼 1~16개를 명시할 수 있다. 각 작업자는 별도 DB·스키마·환경변수에서 실행하므로 advisory lock과 데이터가 다른 작업자와 충돌하지 않는다. 발견한 테스트 ID를 먼저 `manifest.json`에 고정하고, 작업자별 `tests-worker-N.json`과 로그를 남긴다. 실행 결과를 합칠 때 각 작업자의 선택 ID가 겹치지 않고 실제 실행 건수가 선택 범위와 일치하는지 검사한다. 누락·중복·중도 종료·skip은 성공으로 처리하지 않는다. 직접 준비한 DB에 대한 `run_tests.py`의 기본은 직렬이며 자동으로 DB를 만들거나 복제하지 않는다.
 
@@ -93,7 +93,7 @@ PostgreSQL 12.1+ 서버 바이너리가 필요하며, 별도 로컬 소켓 DB �
 5. 아래 변경 안내에 따라 owner/DBA가 `004_clustering.sql`을 한 번 적용한다.
 6. 먼저 양쪽 환경의 실제 앱 계정으로 [읽기 전용 설치 점검](INSTALLATION_CHECKS.md)을 수행한다. PING·합성 분석/수신은 별도 승인된 송수신 시험에서 확인한다.
 
-SQL의 대상 스키마는 `public`이다. 다른 스키마에 신청했다면 실행할 `002`~`010`의 모든 `public.` 참조와
+SQL의 대상 스키마는 `public`이다. 다른 스키마에 신청했다면 실행할 `002`~`010` 및 선택형 `011`~`015`의 모든 `public.` 참조와
 `003`의 `GRANT USAGE ON SCHEMA public`, 앱 설정을 **같은 실제 스키마로** 맞춘다. [공식 사본 생성 절차](INSTALLATION_CHECKS.md#3-public-이외-스키마에-원본-sql-대응)로 원본 hash를 보존하고, 데이터가 없는 포털 경로는 기존 `--schema` 도구를 사용한다.
 기존 DB가 이미 준비되어 있다면 재생성하거나 `002`를 다시 실행하지 않는다.
 앱은 필수 UNIQUE 인덱스를 이름이 아닌 대상 테이블·키·조건으로 확인한다.
@@ -154,7 +154,7 @@ owner/DBA가 작업 중지·백업/복구·잠금 시간을 검토한 뒤 파일
   같은 분석의 parent 존재는 FK로 확인하지만 parent 종류·unit 일치·파일/그룹 연결은 앱 검증이다.
 - VWP `payload`에는 불변 입력/규칙/식별 필드/위치/개별 판정을 넣고, `state`에는 가변 checkpoint·집계를 넣는다.
   RUN/UNIT/GROUP/CLUSTER_JOB의 state를 바꾼다. FILE/EVIDENCE/CLUSTER_PART의 state/version/갱신 시각은 고정한다.
-  기본/legacy는 원문을 raw_bytes에 저장한다. 선택형 [011](PAYLOAD_STORAGE.md)은 V2 근거 원문도 검증된 압축 본문에 보존하고 읽을 때 동일 byte로 복원한다. DB 원문 보관이 불허되면 배포를 중단하고
+  기본/legacy는 원문을 raw_bytes에 저장한다. 선택형 [011](PAYLOAD_STORAGE.md)은 V2 근거 원문도 검증된 압축 본문에 보존하고 읽을 때 동일 byte로 복원한다. 선택형 [014_compressed_raw_chunks.sql](014_compressed_raw_chunks.sql)을 적용하면 새 `RAW_CHUNK` 행도 `common/sanity_raw_sources.py`의 CDC 청킹과 함께 `payload_bytes`(`zlib-raw-chunk-v1`, `raw_bytes IS NULL`)에 압축 저장하며 기존 비압축 조각도 계속 읽는다. DB 원문 보관이 불허되면 배포를 중단하고
   승인된 VWP 파일 위치/해시 참조 어댑터를 추가해야 한다. DDL의 local_evidence_ref만으로 지원되는 것은 아니다.
 - OA 수신본의 state에 `current_review_revision`을 저장한다. 초기 개정 0의 REVIEW_EVENT와 함께 만든다.
   REVIEW_EVENT는 한 개정의 결정 변경 목록·검토자·사유를 payload에 담는다. 개별 단위는 REVIEW_UNIT 행으로 유지한다.
@@ -243,7 +243,7 @@ bash db/tests/create_fixture.sh -h HOST -U OWNER -d sanity_test_example
 python3 db/tests/check_concurrency.py -h HOST -U OWNER -d sanity_test_example
 ```
 
-fixture는 `form`을 감싸 GUI 생성을 모사한 뒤 `002` 인덱스/FK → `003` 권한 적용을 검사한다.
+`db/tests/create_fixture.sh`는 `form`을 감싸 GUI 생성을 모사한 뒤 `002`~`007` 및 `smoke.sql`을 순서대로 적용·검사한다(`run_mock.py`는 `form` + `002`~`009` + `smoke.sql`을 적용).
 smoke 테스트 행은 rollback하며, 테스트용 빈 테이블은 보존한다.
 `tests/test_shared_source_migration.py`는 포털 66단계를 실제 PG12에서 재현하고, 이전 단계의 최종 카탈로그와 테이블 OID 보존을 함께 확인한다. 원본 파일 hash·승인 파일 목록을 고정하는 검사는 삭제했다.
 `tests/test_database.py`는 제한 역할의 DDL/개인 payload 변경 거부·트랜잭션 rollback·메시지 중복·수신 복구를 확인한다.

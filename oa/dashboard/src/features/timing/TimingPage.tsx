@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Clock, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { formatProjectOptionLabel, useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
@@ -264,62 +264,57 @@ export default function TimingPage() {
   return (
     <main className="tm-page" id="atlas-content">
       <header className="tm-topbar">
-        <div className="tm-title-group">
-          <div className="tm-title-row">
-            <h1><Clock size={20} /> Timing · STA 분석</h1>
-            {detail?.timing_pack && (
-              <Badge variant="outline" title={`${detail.timing_pack.format ?? 'DATIM1'} 압축 바이너리 팩 · 브라우저 로컬 해제`}>
-                {detail.timing_pack.format ?? 'DATIM1'} {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
-              </Badge>
-            )}
-          </div>
-          <p className="tm-muted">
-            MCMM QoR · 위반 엔드포인트 · Stage Delay Breakdown · ECO Diff · SDC 연계를 OA 부하 없이 브라우저에서 분석합니다.
-          </p>
+        <div className="tm-title-row">
+          <h1>Timing · STA 분석</h1>
+          {detail?.timing_pack && (
+            <Badge variant="outline" title={`${detail.timing_pack.format ?? 'DATIM1'} 압축 바이너리 팩 · 브라우저 로컬 해제`}>
+              {detail.timing_pack.format ?? 'DATIM1'} {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
+            </Badge>
+          )}
         </div>
-
         <div className="tm-toolbar">
-          {projects.length > 0 && (
-            <select
-              className="tm-select"
-              aria-label="프로젝트 선택"
-              value={projectId}
-              onChange={e => setProjectId(e.target.value)}
-            >
-              {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
-            </select>
-          )}
-          {workspace && workspace.blocks.length > 0 && (
-            <select
-              className="tm-select"
-              aria-label="블록 선택"
-              value={selectedBlockId}
-              onChange={e => setSelectedBlockId(e.target.value)}
-            >
-              {workspace.blocks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
-          )}
-          {blockVersions.length > 0 && (
-            <select
-              className="tm-select"
-              aria-label="버전 · Stage 선택"
-              value={selectedVersionId}
-              onChange={e => setSelectedVersionId(e.target.value)}
-            >
-              {blockVersions.map(v => <option key={v.id} value={v.id}>{v.version_label}</option>)}
-            </select>
-          )}
           <Button variant="outline" size="sm" onClick={() => setSpecDialogOpen(true)} disabled={!selectedBlockId}>
             <SlidersHorizontal size={14} /> Spec 설정
           </Button>
           <Button variant="outline" size="sm" onClick={() => setUploadDialogOpen(true)}>
             <Upload size={14} /> 업로드 / CLI
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void loadWorkspace()} disabled={loading} aria-label="새로고침">
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          <Button variant="outline" size="sm" onClick={() => void loadWorkspace()} disabled={loading}>
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />새로고침
           </Button>
         </div>
       </header>
+      <section className="atlas-scope atlas-scope-inline" aria-label="조회 범위">
+        <div className="atlas-scope-fields">
+          {projects.length > 0 && (
+            <label>프로젝트<select
+              aria-label="프로젝트 선택"
+              value={projectId}
+              onChange={e => setProjectId(e.target.value)}
+            >
+              {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
+            </select></label>
+          )}
+          {workspace && workspace.blocks.length > 0 && (
+            <label>블록<select
+              aria-label="블록 선택"
+              value={selectedBlockId}
+              onChange={e => setSelectedBlockId(e.target.value)}
+            >
+              {workspace.blocks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </select></label>
+          )}
+          {blockVersions.length > 0 && (
+            <label>버전 · Stage<select
+              aria-label="버전 · Stage 선택"
+              value={selectedVersionId}
+              onChange={e => setSelectedVersionId(e.target.value)}
+            >
+              {blockVersions.map(v => <option key={v.id} value={v.id}>{v.version_label}</option>)}
+            </select></label>
+          )}
+        </div>
+      </section>
 
       {error && !workspace && <div className="tm-error-banner" role="alert">{error}</div>}
       <Toast tone="error" message={workspace ? error : ''} onDismiss={() => setError('')} />

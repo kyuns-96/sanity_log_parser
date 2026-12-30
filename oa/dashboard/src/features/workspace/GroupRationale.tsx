@@ -1,3 +1,4 @@
+import { shortcutKey } from '@/lib/shortcuts'
 import CaseSource from './CaseSource'
 import RationaleDisclosure from './RationaleDisclosure'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -65,7 +66,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   // A = accept this group's rationale and move on, like "waive & next" in a checker GUI.
   const acceptKey = useRef<(() => void) | null>(null)
   useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) { if (e.key.toLowerCase() === 'a' && !isTypingTarget(e) && acceptKey.current) { e.preventDefault(); acceptKey.current() } }
+    function onKeyDown(e: KeyboardEvent) { if (shortcutKey(e) === 'a' && !isTypingTarget(e) && acceptKey.current) { e.preventDefault(); acceptKey.current() } }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])

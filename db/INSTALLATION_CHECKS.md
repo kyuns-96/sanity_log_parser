@@ -90,7 +90,7 @@
 
 ## 3. public 이외 스키마에 원본 SQL 대응
 
-앱은 `SANITY_DB_SCHEMA`로 지정한 동일 스키마의 네 테이블을 사용한다. 원본 `002`~`010`의 테이블 참조는 `public`이므로 **실행 사본의 모든 `public.`**과 `003`의 **`GRANT USAGE ON SCHEMA public`**을 함께 대응한다. `010`의 DO 안 `::regclass` 문자열과 동적 ALTER도 포함한다. 테이블·제약·인덱스·앱 역할 이름과 JSON 값은 바꾸지 않는다. `search_path`나 `.env`만 변경해 원본 DDL의 대상을 바꿀 수는 없다.
+앱은 `SANITY_DB_SCHEMA`로 지정한 동일 스키마의 네 테이블을 사용한다. 원본 `002`~`010`과 선택형 `011`~`015`의 테이블 참조는 `public`이므로 **실행 사본의 모든 `public.`**과 `003`의 **`GRANT USAGE ON SCHEMA public`**을 함께 대응한다. `010`~`014`의 DO 안 `::regclass` 문자열·동적 ALTER와 `015`의 `CREATE INDEX IF NOT EXISTS ... ON public.sanity_oa_data`도 포함한다. 테이블·제약·인덱스·앱 역할 이름과 JSON 값은 바꾸지 않는다. `search_path`나 `.env`만 변경해 원본 DDL의 대상을 바꿀 수는 없다.
 
 다음은 단순한 소문자 ASCII 스키마 이름(`[a-z_][a-z0-9_]{0,62}`)용 **오프라인 sed 사본 생성**이다. `/private`는 담당자가 준비한 비공개 디렉터리로 바꾼다. Bash에서 저장소 루트를 기준으로 실행한다. 원본 파일과 포털 계획의 hash는 보존한다.
 
@@ -107,7 +107,7 @@ if not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', sys.argv[1], flags=re.ASCII) or sy
     raise SystemExit('Use a simple non-public schema name; otherwise request a quoted DBA rendering')
 PY
 bridge_sql_dir="$(mktemp -d /private/sanity-db-sql.XXXXXX)"
-for bridge_sql_source in db/00[2-9]_*.sql db/010_raw_sources.sql; do
+for bridge_sql_source in db/00[2-9]_*.sql db/01[0-5]_*.sql; do
   sed -e "s/public[.]/${bridge_schema}./g" \
       -e "s/GRANT USAGE ON SCHEMA public /GRANT USAGE ON SCHEMA ${bridge_schema} /g" \
       "$bridge_sql_source" > "$bridge_sql_dir/$(basename "$bridge_sql_source")"
@@ -118,7 +118,7 @@ if rg -n 'public[.]|GRANT USAGE ON SCHEMA public\b' "$bridge_sql_dir"; then
 fi
 ```
 
-이 생성물 전체를 처음부터 실행하라는 뜻이 아니다. **적용되지 않은 단계만** DBA가 원본과 diff/트랜잭션/잠금 조건을 검토해 적용한다. 단일 모드의 `003`은 제외하고 성공한 SQL은 반복하지 않는다. 대문자·공백·따옴표 등이 있는 스키마를 이 sed 예제에 넣거나 이름을 임의로 단순화하지 않는다. DBA의 올바른 identifier/literal 인용이 필요하다.
+이 생성물 전체를 처음부터 실행하라는 뜻이 아니다. **적용되지 않은 단계만** DBA가 원본과 diff/트랜잭션/잠금 조건을 검토해 적용한다(`015`는 009 이후 1줄씩 포털 실행도 가능). 단일 모드의 `003`은 제외하고 성공한 SQL은 반복하지 않는다. 대문자·공백·따옴표 등이 있는 스키마를 이 sed 예제에 넣거나 이름을 임의로 단순화하지 않는다. DBA의 올바른 identifier/literal 인용이 필요하다.
 
 네 테이블이 비어 있는 포털 경로는 sed 사본 대신 기존 [포털 도구](portal/README.md)의 `inspect --schema 실제이름`과 `prepare --raw-sources`를 사용한다. 009 완료 checkpoint에서는 56~59만 생성한다. 포털 경로의 0행·쓰기 중지·전후 catalog 검증 조건은 유지한다. 데이터가 있는 DB의 원본 `010` 전체 트랜잭션 경로와 포털 문장을 섞어 재시도하지 않는다.
 
@@ -126,11 +126,16 @@ fi
 
 ## 4. 010 적용의 확인 기준
 
-아래는 **010 단독 상태**의 확인 기준이다. 012를 적용한 정상 DB는 kind/status가 `sanity_vwp_kind_v5`·`sanity_vwp_status_v5`로 확장되고 나머지 원본 보호 v4는 유지된다. 이 경우 v4 kind/status 두 이름이 없다고 010을 재실행하지 않는다. 현재 `RawSourceStore`는 완전한 010 또는 012 이후의 호환 계약을 검사한다. 011~013의 저장/참조·양쪽 reader 도입과 전체 용량 확인은 [전체 저장 안내](TOTAL_STORAGE.md)를 함께 따른다.
+아래는 **010 단독 상태**와 **012·014 후속 적용 상태**의 확인 기준이다.
+- **010 단독:** `sanity_vwp_data`에 v4 CHECK 6개(`sanity_vwp_kind_v4`, `sanity_vwp_status_v4`, `sanity_vwp_submission_parent_v4`, `sanity_vwp_raw_scope_v4`, `sanity_vwp_raw_immutable_v4`, `sanity_vwp_raw_payload_v4`)와 인덱스 3개가 존재한다.
+- **012 적용 후:** kind/status가 `sanity_vwp_kind_v5`·`sanity_vwp_status_v5`로 확장되고 `sanity_vwp_source_page_v1`이 추가된다(나머지 원본 보호 v4는 유지). v4 kind/status 두 이름이 없다고 010을 재실행하지 않는다.
+- **014 적용 후:** `sanity_vwp_raw_payload_v4` → `sanity_vwp_raw_payload_v5` 및 `sanity_vwp_payload_storage_v1` → `sanity_vwp_payload_storage_v2`로 교체된다. `014`는 두 제약이 **함께** 존재해야 완전하며 한쪽만 남아 있으면 불완전 상태다.
 
-**010 적용 = 새 테이블 생성이 아니라 기존 `sanity_vwp_data`의 v4 CHECK 6개와 인덱스 3개 추가/교체로 확인한다.** 기존 네 테이블·역할·GRANT를 유지한다. 앞 단계는 009이며 성공한 010은 재실행하지 않는다.
+현재 `RawSourceStore` / `require_raw_schema(db)`는 완전한 010, 012 이후 호환 계약, 그리고 014의 쌍 일관성(`has_v5 == has_ps2`)까지 검사한다. 011~014의 저장/참조·양쪽 reader 도입과 전체 용량 확인은 [전체 저장 안내](TOTAL_STORAGE.md)를 함께 따른다.
 
-승인된 읽기 전용 연결에서 아래 실제 정의를 사내에 보관하고 [원본 010](010_raw_sources.sql)과 대조한다. `sanity_app`을 실제 스키마로 바꾼다. CHECK는 아래 이름 6개 모두 `convalidated=true`, `connoinherit=false`여야 한다.
+**010 적용 = 새 테이블 생성이 아니라 기존 `sanity_vwp_data`의 CHECK 6개(012/014 적용 시 해당 v5/v2 포함)와 인덱스 3개 추가/교체로 확인한다.** 기존 네 테이블·역할·GRANT를 유지한다. 앞 단계는 009이며 성공한 010은 재실행하지 않는다.
+
+승인된 읽기 전용 연결에서 아래 실제 정의를 사내에 보관하고 적용 단계의 원본 SQL([010](010_raw_sources.sql)·[012](012_source_evidence_pages.sql)·[014](014_compressed_raw_chunks.sql))과 대조한다. `sanity_app`을 실제 스키마로 바꾼다. 해당 단계에 존재하는 CHECK는 모두 `convalidated=true`, `connoinherit=false`여야 한다.
 
 ```sql
 SELECT c.conname, c.convalidated, c.connoinherit,
@@ -141,8 +146,12 @@ JOIN pg_namespace n ON n.oid = t.relnamespace
 WHERE n.nspname = 'sanity_app' AND t.relname = 'sanity_vwp_data'
   AND c.contype = 'c' AND c.conname IN (
     'sanity_vwp_kind_v4', 'sanity_vwp_status_v4',
+    'sanity_vwp_kind_v5', 'sanity_vwp_status_v5',
     'sanity_vwp_submission_parent_v4', 'sanity_vwp_raw_scope_v4',
-    'sanity_vwp_raw_immutable_v4', 'sanity_vwp_raw_payload_v4')
+    'sanity_vwp_raw_immutable_v4',
+    'sanity_vwp_raw_payload_v4', 'sanity_vwp_raw_payload_v5',
+    'sanity_vwp_payload_storage_v1', 'sanity_vwp_payload_storage_v2',
+    'sanity_vwp_source_page_v1')
 ORDER BY c.conname;
 
 SELECT x.relname, i.indisunique, i.indisvalid, i.indisready,
@@ -177,6 +186,6 @@ print('status=RAW_SOURCE_SCHEMA_VERIFIED side=vwp')
 PY
 ```
 
-이 함수는 검증된 v4 CHECK 6개의 존재와 raw 부분 UNIQUE의 실제 키/조건/유효 상태를 검사한다. 일반 인덱스 두 개는 위 DBA catalog 조회로 별도 확인한다. 원본 무결성·복구·성능·실제 송수신·OA OWNER 범위 확정·AI 판단 품질은 이 설치 검사의 성공과 별도다.
+이 함수는 검증된 원본 보관 CHECK 조합(010 단독 또는 012 이후 + 014 쌍 일관성 `has_v5 == has_ps2`)과 raw 부분 UNIQUE의 실제 키/조건/유효 상태를 검사하며, 014 압축 조각이 활성화된 경우 `True`를 반환한다. 일반 인덱스 두 개는 위 DBA catalog 조회로 별도 확인한다. 원본 무결성·복구·성능·실제 송수신·OA OWNER 범위 확정·AI 판단 품질은 이 설치 검사의 성공과 별도다.
 
-2026-11-16 호환 수정: 원본 저장 검사는 `pg_get_expr`가 varchar 배열 전체를 `text[]`로 캐스팅한 형태와 각 원소를 `varchar→text`로 캐스팅한 형태를 모두 인식한다. `record_type = ANY(ARRAY[...])`의 원소 집합은 정확히 `RAW_SUBMISSION`·`RAW_FILE`·`RAW_CHUNK`여야 하며 순서는 무관하다. 추가 필터·종류 누락/추가·길이 제한 캐스팅은 승인하지 않는다. UNIQUE·키·valid/ready/live/immediate 검사는 유지한다. 정상 인덱스가 이 표현 차이로 거부된 경우 수정된 코드로 읽기 전용 검사를 수행하며, 그 이유만으로 인덱스를 재생성하거나 완료된 010을 재실행하지 않는다.
+2026-11-16 호환 수정: 원본 저장 검사는 `pg_get_expr`가 varchar 배열 전체를 `text[]`로 캐스팅한 형태, 접힌(folded) `text[]` 리터럴 형태(`'{RAW_SUBMISSION,RAW_FILE,RAW_CHUNK}'::text[]` 등)와 각 원소를 `varchar→text`로 캐스팅한 형태를 모두 인식한다. `record_type = ANY(ARRAY[...])`의 원소 집합은 정확히 `RAW_SUBMISSION`·`RAW_FILE`·`RAW_CHUNK`여야 하며 순서는 무관하다. 추가 필터·종류 누락/추가·길이 제한 캐스팅은 승인하지 않는다. UNIQUE·키·valid/ready/live/immediate 검사는 유지한다. 정상 인덱스가 이 표현 차이로 거부된 경우 수정된 코드로 읽기 전용 검사를 수행하며, 그 이유만으로 인덱스를 재생성하거나 완료된 010을 재실행하지 않는다.

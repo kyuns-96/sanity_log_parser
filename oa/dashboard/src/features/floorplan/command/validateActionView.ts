@@ -1,7 +1,7 @@
 /** Validator for Category A Floorplan Review actions (Camera, View, Heatmap, Pins, Routes, Cells, Modules, CTS, Tabs, Split, Scope, UI, Ruler, PT, Tool, Capture). */
 import type { CanvasLayerKey, CanvasTool } from '../FloorplanCanvas'
 import type { ColorBy } from '../floorplanApi'
-import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
+import type { DensityMapMode, DriveFocusBucket, HeatmapCellScope, VtFilterMode, VtFocusClass } from '../densityMap'
 import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
 import type { CellKindFilter } from '../cellNamePack'
 import type { InspectorTab } from '../FloorplanInspector'
@@ -38,6 +38,7 @@ import {
   VALID_DENSITY_MODES,
   VALID_DRIVE_BUCKETS,
   VALID_FLOATING_PANELS,
+  VALID_HEATMAP_CELL_SCOPES,
   VALID_INSPECTOR_TABS,
   VALID_LABEL_MODES,
   VALID_LAYERS,
@@ -235,8 +236,12 @@ export function validateViewCategoryAction(
 
     case 'heatmap.set': {
       if (typeof raw.mode !== 'string' || !VALID_DENSITY_MODES.has(raw.mode as DensityMapMode)) {
-        return { ok: false, errors: ["heatmap.set requires mode: 'off' | 'cell_fc' | 'vt_ratio' | 'drive_strength' | 'routing_density'."] }
+        return { ok: false, errors: ["heatmap.set requires mode: 'off' | 'cell_fc' | 'cell_kind_ratio' | 'vt_ratio' | 'drive_strength' | 'routing_density' | 'power_density' | 'ppa_area_delta' | 'ppa_power_delta'."] }
       }
+      const rawScope = raw.cellScope ?? raw.cell_scope
+      const cellScope = typeof rawScope === 'string' && VALID_HEATMAP_CELL_SCOPES.has(rawScope as HeatmapCellScope)
+        ? (rawScope as HeatmapCellScope)
+        : undefined
       const vtMinLvtPct = asFiniteNumber(raw.vtMinLvtPct)
       const vtSplitLlp = asBoolean(raw.vtSplitLlp)
       const vtFocusClass = typeof raw.vtFocusClass === 'string' && VALID_VT_FOCUS_CLASSES.has(raw.vtFocusClass as VtFocusClass)
@@ -262,6 +267,7 @@ export function validateViewCategoryAction(
         value: {
           type,
           mode: raw.mode as DensityMapMode,
+          ...(cellScope !== undefined ? { cellScope } : {}),
           ...(vtMinLvtPct !== undefined ? { vtMinLvtPct: Math.max(0, Math.min(100, Math.round(vtMinLvtPct))) } : {}),
           ...(vtSplitLlp !== undefined ? { vtSplitLlp } : {}),
           ...(vtFocusClass !== undefined ? { vtFocusClass } : {}),
@@ -490,7 +496,7 @@ export function validateViewCategoryAction(
 
     case 'cells.set_filter': {
       if (typeof raw.kind !== 'string' || !VALID_CELL_KIND_FILTERS.has(raw.kind as CellKindFilter)) {
-        return { ok: false, errors: ["cells.set_filter requires kind: 'all' | 'ff' | 'lat' | 'seq' | 'std'."] }
+        return { ok: false, errors: ["cells.set_filter requires kind: 'all' | 'comb' | 'ff' | 'lat' | 'seq' | 'clk' | 'std'."] }
       }
       return { ok: true, value: { type, kind: raw.kind as CellKindFilter, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
     }

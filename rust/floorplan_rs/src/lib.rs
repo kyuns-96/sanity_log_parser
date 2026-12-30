@@ -46,6 +46,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(net_query::summarize_net_route_chunks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(net_query::diff_net_route_chunks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_pack_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cell_pack_rs::aggregate_cell_pack_composition_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::search_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts::scan_def_components_for_cts_rs, m)?)?;

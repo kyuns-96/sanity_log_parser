@@ -14,6 +14,8 @@ import type { PaneDbSource, PaneInitialViewConfig, SecondaryPaneController, Spli
 import { PRIMARY_PANE_ID, computeSplitLayout, createSinglePaneTree, type SplitNode } from './splitLayout'
 import type { ReuseDialogTab } from './ChecklistReuseDialog'
 import { StepProgressionPanel } from './StepProgressionPanel'
+import { rememberInspectorTab, rememberLayers, rememberedInspectorTab, rememberedLayers } from './page/viewMemory'
+import type { CanvasViewState } from './canvas/types'
 import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
 import { AutoPlacementDock } from './AutoPlacementDock'
 import { normalizeDesignStep, type DesignStep } from './designSteps'
@@ -44,6 +46,8 @@ import { usePpaFloorplanBridge } from './page/usePpaFloorplanBridge'
 import { useSchematicAndTopBusState, useSchematicAndTopBusSync } from './page/useSchematicAndTopBusSync'
 import { useAutoPlacementController } from './page/useAutoPlacementController'
 import { useFloorplanCommandHost } from './page/useFloorplanCommandHost'
+import { TOP_PLAN_WORK, useUnsavedReview } from './page/useUnsavedReview'
+import { runAfterUnsavedCheck, setUnsavedWork } from '@/lib/unsavedWork'
 
 export default function FloorplanReviewPage() {
   const { atlas, projects, projectId, project, areaProjectId } = useAtlasScopedProject()
@@ -117,7 +121,7 @@ export default function FloorplanReviewPage() {
   const [publishOpen, setPublishOpen] = useState(false)
   const [reuseOpen, setReuseOpen] = useState(false)
   const [reuseInitialTab, setReuseInitialTab] = useState<ReuseDialogTab>('project')
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('layout')
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() => rememberedInspectorTab(auth.session?.user_id || ''))
   const [overrides, setOverrides] = useState<Map<string, MacroOverride>>(new Map())
   const [overallVerdict, setOverallVerdict] = useState<'PENDING' | 'PASS' | 'WARN' | 'ACTION'>('PENDING')
   const [summaryNote, setSummaryNote] = useState('')
@@ -186,7 +190,7 @@ export default function FloorplanReviewPage() {
   const {
     workspace, setWorkspace, selectedFpId, setSelectedFpId, compareFpId, setCompareFpId,
     densityDeltaOn, setDensityDeltaOn, activeDensityMap, setActiveDensityMap, compareCellPackStore,
-    selectedUploadId, setSelectedUploadId, detail, cellPackStore, cellPackLoading, cellPackStreaming,
+    selectedUploadId, setSelectedUploadId, detail, cellComposition, cellPackStore, cellPackLoading, cellPackStreaming,
     cellNamePackStore, pinPackStore, pmkPackStore, pmkPackLoading, setPmkPackRequested, pmkView, setPmkView,
     cellKindFilter, setCellKindFilter, highlightedCell, setHighlightedCell, ctsPackStore, ctsPackLoading,
     ctsView, setCtsView, ctsPanelTab, setCtsPanelTab, ctsHoveredNodeId, setCtsHoveredNodeId,
@@ -417,6 +421,8 @@ export default function FloorplanReviewPage() {
     reviewPins,
     datapaths,
     userBounds: boundsCtrl.userBounds,
+    userBlockages: boundsCtrl.userBlockages,
+    onReviewSaved: () => markShownReviewSaved(),
     loadWorkspace,
     setNotice,
     setReuseInitialTab,
@@ -472,8 +478,17 @@ export default function FloorplanReviewPage() {
   }, [canWrite, handleSaveBlockTargetLvt, primaryProjectKey, selectedBlockId])
 
   const userId = auth.session?.user_id || ''
+  const [initialLayers] = useState(() => rememberedLayers(userId))
+  useEffect(() => rememberInspectorTab(userId, inspectorTab), [userId, inspectorTab])
+  const { isCurrentTabWindow } = tabsCtrl
+  const syncCanvasViewState = checklistCtrl.handleCanvasViewStateChange
+  const handleCanvasViewStateChange = useCallback((view: CanvasViewState) => {
+    syncCanvasViewState(view)
+    // A checklist or custom tab keeps its own layers; only the free viewer's become the user's.
+    if (isCurrentTabWindow()) rememberLayers(userId, view)
+  }, [syncCanvasViewState, isCurrentTabWindow, userId])
   // The URL owns the open block, so every switch goes through it. Only openHome leaves the viewer.
-  const openScope = useCallback((nextProjectId: string, blockId?: string) => {
+  const openScopeNow = useCallback((nextProjectId: string, blockId?: string) => {
     const nextProject = projects.find(p => p.id === nextProjectId)
     const nextBlock = nextProject && (blockId
       ? nextProject.blocks.find(b => b.area_id === blockId || b.id === blockId)
@@ -486,9 +501,12 @@ export default function FloorplanReviewPage() {
     initialUrlStepRef.current = null
     void atlas.selectScope({ projectId: nextProject.id, blockId: nextBlock.id, versionId: '' }).catch(() => undefined)
   }, [atlas.selectScope, projects, setCompareFpId, setSelectedFpId, setSelectedUploadId, userId])
-  const openHome = useCallback(() => {
+  // These three return false while the unsaved-changes dialog is open; the switch follows the answer.
+  const openScope = useCallback((nextProjectId: string, blockId?: string) =>
+    runAfterUnsavedCheck(() => openScopeNow(nextProjectId, blockId)), [openScopeNow])
+  const openHome = useCallback(() => runAfterUnsavedCheck(() => {
     void atlas.selectScope({ projectId, blockId: '', versionId: '' }).catch(() => undefined)
-  }, [atlas.selectScope, projectId])
+  }), [atlas.selectScope, projectId])
 
   const syncUrlStep = useCallback((nextStep: DesignStep | null) => {
     if (typeof window === 'undefined') return
@@ -496,10 +514,11 @@ export default function FloorplanReviewPage() {
     url.searchParams.delete('step')
     if (nextStep) url.searchParams.set('eco', nextStep)
     else url.searchParams.delete('eco')
-    window.history.replaceState(null, '', url.pathname + url.search)
-  }, [])
+    // Through the router, so it can put this address back when a switch is cancelled.
+    atlas.replaceRoute(url.pathname + url.search)
+  }, [atlas.replaceRoute])
 
-  const selectSnapshot = useCallback((nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => {
+  const selectSnapshotNow = useCallback((nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => {
     setSelectedFpId(nextId)
     setSelectedUploadId('')
     initialUrlStepRef.current = nextStep
@@ -508,6 +527,9 @@ export default function FloorplanReviewPage() {
       void atlas.selectScope({ projectId: project.id, blockId: selectedBlock.id, versionId: nativeVerId })
     }
   }, [atlas, project, selectedBlock, setSelectedFpId, setSelectedUploadId, syncUrlStep])
+  const selectSnapshot = useCallback((nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) =>
+    runAfterUnsavedCheck(() => selectSnapshotNow(nextId, nextStep, nativeVerId), nextId === selectedFpId ? [] : undefined),
+  [selectSnapshotNow, selectedFpId])
 
   useEffect(() => {
     if (activeStep) syncUrlStep(activeStep)
@@ -545,13 +567,13 @@ export default function FloorplanReviewPage() {
     primaryViewApplyTick,
     compareApplyNonceRef,
     promotedPrimaryFpIdRef,
-    openScope,
+    openScope: openScopeNow,
     setSelectedFpId,
     setCompareFpId,
     setSelectedUploadId,
     initialScopeVersionRef,
     workspace,
-    selectSnapshot,
+    selectSnapshot: selectSnapshotNow,
     setPrimaryViewApplyTick,
     paneOrderById,
     primaryContextText,
@@ -661,12 +683,37 @@ export default function FloorplanReviewPage() {
         checklist_views: flushed.checklistViews,
         custom_views: flushed.customViews,
       })
+      markReviewSaved()
       setNotice('Floorplan 리뷰 내용을 저장했습니다.')
       await loadWorkspace()
+    } catch (err) {
+      setError(extractErrorMessage(err, '리뷰를 저장하지 못했습니다.'))
+      throw err
     } finally {
       setSavingReview(false)
     }
   }
+
+  const { reviewDirty, movesDirty, markReviewSaved, markShownReviewSaved } = useUnsavedReview({
+    content: [
+      overallVerdict, summaryNote, checklistVerdicts, reviewPins, datapaths, ahbSramList,
+      boundsCtrl.userBounds, boundsCtrl.userBlockages,
+    ],
+    checklistViews: tabsCtrl.checklistViews,
+    customViews: tabsCtrl.customViews,
+    overrides,
+    loadSeq: detailLoadSeq,
+    versionLabel: [selectedBlock?.name, detail?.fp_version.fp_ver].filter(Boolean).join(' '),
+    scope: atlas.scope,
+    canWrite,
+    save: handleSaveReview,
+  })
+  // The planner reports its own plan while open. Once it closes, that plan has been saved or given up.
+  useLayoutEffect(() => {
+    if (!tabsCtrl.showTopPlannerWorkspace) setUnsavedWork(TOP_PLAN_WORK, null)
+  }, [tabsCtrl.showTopPlannerWorkspace])
+  const changeTopReviewMode = (mode: 'planner' | 'viewer') =>
+    runAfterUnsavedCheck(() => tabsCtrl.setTopReviewMode(mode), mode === 'viewer' ? [TOP_PLAN_WORK] : [])
 
   const handleSaveChecklistTemplate = async (items: ChecklistTemplateItem[]) => {
     if (!workspace) return
@@ -762,6 +809,7 @@ export default function FloorplanReviewPage() {
     selectedFpId,
     primaryContextText,
     detail,
+    cellComposition,
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
@@ -928,7 +976,8 @@ export default function FloorplanReviewPage() {
     setOnlyChangedTcl: autoPlaceCtrl.setOnlyChangedTcl,
     setShowStepProgression: tabsCtrl.setShowStepProgression,
     setInspectorWidthOverride: tabsCtrl.setInspectorWidthOverride,
-    setTopReviewMode: tabsCtrl.setTopReviewMode,
+    setTopReviewMode: changeTopReviewMode,
+    unsavedChanges: { review: reviewDirty, movedMacros: movesDirty ? overrides.size : 0 },
     setSelectedUploadId,
     openReuseDialog: presetsCtrl.openReuseDialog,
     setReuseOpen,
@@ -1108,6 +1157,7 @@ export default function FloorplanReviewPage() {
           processName={project.process}
           baseScene={activeIsTop ? (detail?.scene || null) : null}
           baseFpVersionId={activeIsTop ? (selectedFpId || null) : null}
+          scope={atlas.scope}
           authRequest={auth.request}
           canWrite={canWrite}
           initialBlankSpec={tabsCtrl.blankTopSpec}
@@ -1275,7 +1325,8 @@ export default function FloorplanReviewPage() {
           isStageBackgroundLoading={isStageBackgroundLoading}
           dbLoadingLabel={dbLoadingLabel}
           handlePaneCameraChange={splitCtrl.handlePaneCameraChange}
-          handleCanvasViewStateChange={checklistCtrl.handleCanvasViewStateChange}
+          handleCanvasViewStateChange={handleCanvasViewStateChange}
+          initialLayers={initialLayers}
           viewerTabItems={tabsCtrl.viewerTabItems}
           activeViewerTabId={tabsCtrl.activeViewerTabId}
           pendingViewerTabId={tabsCtrl.pendingViewerTabId}
@@ -1474,9 +1525,11 @@ export default function FloorplanReviewPage() {
           handleRemoveCustomView={checklistCtrl.handleRemoveCustomView}
           handleUpdateCustomViewCaption={checklistCtrl.handleUpdateCustomViewCaption}
           handleSaveReview={handleSaveReview}
+          reviewDirty={reviewDirty}
           openPublishDialog={openPublishDialog}
           detailLoadSeq={detailLoadSeq}
           onTopBusResolvedColors={schematicState.handleTopBusResolvedColors}
+          cellComposition={cellComposition}
           ppaContext={ppaCtrl.ppaContext}
           onHighlightPpaFindings={ppaCtrl.handleHighlightPpaFindings}
           onOpenPpaSplitCompare={ppaCtrl.handleOpenPpaSplitCompare}
@@ -1517,6 +1570,7 @@ export default function FloorplanReviewPage() {
         userBlockages={boundsCtrl.userBlockages}
         boundAnalyses={boundsCtrl.boundAnalyses}
         showUserBoundViolations={boundsCtrl.showUserBoundViolations}
+        onReviewSaved={markShownReviewSaved}
         overrides={overrides}
         datapaths={datapaths}
         reviewPins={reviewPins}

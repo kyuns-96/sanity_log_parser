@@ -7,9 +7,10 @@ import { fetchNetRouteDiffBinary, fetchNetRouteInfo } from '../netRoutePack'
 import { fetchConnectivityFlylines } from '../flylinePack'
 import { fetchFloorplanSchematicCone } from '../schematicTraceApi'
 import { fetchGoldenPoolSummary } from '../autoPlacementApi'
+import { fetchVersionCellComposition } from '../floorplanApi'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
-import { runFloorplanQuery } from './queryRunnerSync'
+import { formatCellCompositionQueryResult, runFloorplanQuery } from './queryRunnerSync'
 
 /* -------------------------------------------------------------------------- */
 /* Unified EDA Queries: get_cells / get_nets / get_pins (Sync + Async)        */
@@ -907,8 +908,37 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'query.schematic_cone') return runSchematicConeQueryAsync(host, query, signal)
   if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
   if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
+  if (query.type === 'query.cell_composition') return runCellCompositionQueryAsync(host, query, signal)
   if (query.type === 'query.auto_place_golden_pool') return runGoldenPoolQueryAsync(host, query)
   return runFloorplanQuery(host, query)
+}
+
+async function runCellCompositionQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.cell_composition' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  const fpId = pane?.fpId || host.selectedFpId
+  if (!pane?.scene || !fpId || !host.authRequest) {
+    return runFloorplanQuery(host, query)
+  }
+  try {
+    const comp = await fetchVersionCellComposition(
+      host.authRequest,
+      fpId,
+      {
+        ...(query.pattern ? { pattern: query.pattern } : {}),
+        ...(query.sortBy ? { sortBy: query.sortBy } : {}),
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        ...(query.maxDepth !== undefined ? { maxDepth: query.maxDepth } : {}),
+      },
+      signal,
+    )
+    return formatCellCompositionQueryResult(comp, query, pane.paneId, pane.cellPackStore)
+  } catch {
+    return runFloorplanQuery(host, query)
+  }
 }
 
 async function runGoldenPoolQueryAsync(

@@ -8,20 +8,32 @@ VWP 원천 수집 코드는 이 디렉터리, 회사 입력 어댑터는 `integr
 
 사용자용 `bin/sanity`의 `submit/status/retry`, bridge 접수·OA 수신 작업자와 증분 SQL을 구현했습니다. PATH 설치·엄격한 설정·인증된 mount/ACL·세 회사 어댑터와 실행 순서는 [제출 실행 안내](SUBMISSION.md)를 따릅니다. 아래 schema 1 `collect`는 snapshot 준비용 개발자 명령이며 새 작업자를 대신하지 않습니다.
 
-Python 3.10 이상과 표준 라이브러리만 사용하며 공통 계약은 `common/`에 있습니다. 실제 sanity 실행기와 내부 AI 연결은 아직 없으며,
+Sanity 원천 수집기(`vwp.main`, `bin/sanity`)는 Python 3.10 이상과 표준 라이브러리만 사용하며 공통 계약은 `common/`에 있습니다. 실제 sanity 실행기와 내부 AI 연결은 아직 없으며,
 이미 종료된 실행의 설정과 report를 수집합니다.
 
-이 단계에는 DB 계정이 필요하지 않습니다. 결과 snapshot은 VWP 내부의 `vwp_bridge/` 입력입니다.
-VWP↔OA 통신은 PostgreSQL 4개 테이블만 사용하며, 이 폴더의 report나 snapshot을 OA로 복사하지 않습니다.
-브리지는 별도 `requirements.txt`의 PostgreSQL 드라이버가 필요합니다. [전체 실행 안내](../README.md)를 참조합니다.
+Sanity 수집 단계에는 DB 계정이 필요하지 않습니다. 결과 snapshot은 VWP 내부의 `vwp_bridge/` 입력입니다.
+Sanity의 VWP↔OA 통신은 PostgreSQL 4개 테이블(`sanity_*`)만 사용하며, 이 폴더의 report나 snapshot을 OA로 복사하지 않습니다.
+브리지는 별도 `vwp_bridge/requirements.txt`의 PostgreSQL 드라이버가 필요합니다. [전체 실행 안내](../README.md)를 참조합니다.
+
+한편 아래 Area/Power, Floorplan, Timing, Circuit 업로더는 Python 3.11+ 환경에서 `vwp/requirements.txt`(`httpx`, `simplejson`), `pydantic`, 그리고 번들 Rust 네이티브 커널 `common/floorplan/_floorplan_rs.abi3.so`를 사용하며, 사용자 PC에는 여전히 DB 계정을 배포하지 않고 중앙 `vwp_bridge.area_power` HTTP API를 통해 `di_area_power_*`(`di_area_power_csv`, `di_area_power_tracking_record`) 및 `di_design_artifact`에 적재합니다.
 
 ## Area/Power PC 업로드는 별도 입력 경로
 
-수치 CSV는 `python -m vwp.area_power --config /approved/pc/upload.json` 또는 같은 Python 환경의 `bin/area-power --config ...`로 중앙 VWP에 올린다. Python 3.11+와 이 역할의 `requirements.txt`만 필요하다. 필수 `csv`·`metadata` 경로와 선택 `report_export` 전체 argv 배열은 [설정 예제](area_power/upload.example.json)·[실행 안내](../docs/area_power/README.md#csv-업로드)를 따른다. 상대 경로·exporter cwd는 config 디렉터리 기준이며 설정과 기존 명시적 입력 옵션은 혼용하지 않는다.
+수치 CSV는 `python -m vwp.area_power --config /approved/pc/upload.json` 또는 같은 Python 환경의 `bin/area-power --config ...`로 중앙 VWP에 올린다. Python 3.11+와 이 역할의 `requirements.txt`(`httpx`, `simplejson`)가 필요하다. 필수 `csv`·`metadata` 경로와 선택 `report_export` 전체 argv 배열, 그리고 카탈로그 자동 조회/버전 등록용 선택 `"catalog"` 객체(`"register_version": true` 포함)는 [설정 예제](area_power/upload.example.json)·[실행 안내](../docs/area_power/README.md#csv-업로드)를 따른다. 상대 경로·exporter cwd는 config 디렉터리 기준이며 `--config`와 기존 명시적 입력 옵션은 혼용하지 않는다.
 
-이는 Sanity 제출과 별개의 Area CSV 업로드 API다. `AREA_POWER_SERVER_URL` 또는 `--url`로 사내 중앙 VWP 주소만 지정하며 업로드/상태 조회에 추가 인증은 없다. 기존 launcher의 `--token`·`--actor`와 `AREA_POWER_UPLOAD_TOKEN`·`AREA_POWER_ACTOR` 설정은 제거한다. 클라이언트가 사용자 신원을 주장하지 않고 DB에는 기술적 수신 서비스 `vwp_server`를 기록한다. 사내 도달성을 신뢰하므로 인증된 사용자별 업로드 추적은 제공하지 않는다. DB·모델 계정은 PC에 주지 않으며 OA 로그인·SSO·프로젝트 권한은 바꾸지 않는다. 실제 사내 접속 경로는 운영자가 제공한다.
+CLI에서 직접 `--resolve`(등록된 Area/Power 카탈로그 UUID 읽기 전용 조회) 또는 `--register-version`(선택 `--previous-net-ver`/`--previous-revision`/`--previous-layout`/`--previous-eco-num`/`--previous-source-namespace`/`--previous-version` 계보 연결 포함)을 단독 또는 업로드와 함께 사용할 수 있다. 평문 CSV 파일은 업로드 전에 자동으로 gzip 스트리밍 압축해 전송한다.
 
-사내 AI는 비공개 PC 설정·실제 dashboard metadata UUID/실행 문맥·확인된 exporter argv(필요 시 승인된 기존 wrapper)만 준비한다. proprietary API·인자·라이선스는 미검증이다. 새 회사 코드나 공통 CLI/API/DB/SSO의 수정 권한을 주지 않는다. 한 CSV 한 corner·81컬럼/power 20필드·POST마다 새 행이며, 결과 불명 때 접수 확인 없이 자동/수동 재전송하지 않는다.
+이는 Sanity 제출과 별개의 Area/Power 업로드 API(`vwp_bridge.area_power`)다. `AREA_POWER_SERVER_URL` 또는 `--url`로 사내 중앙 VWP 주소만 지정하며 업로드/상태 조회에 추가 인증은 없다. 기존 launcher의 `--token`·`--actor`와 `AREA_POWER_UPLOAD_TOKEN`·`AREA_POWER_ACTOR` 설정은 제거한다. 클라이언트가 사용자 신원을 주장하지 않고 DB에는 기술적 수신 서비스 `vwp_server`를 기록한다. 사내 도달성을 신뢰하므로 인증된 사용자별 업로드 추적은 제공하지 않는다. DB·모델 계정은 PC에 주지 않으며 OA 로그인·SSO·프로젝트 권한은 바꾸지 않는다. 실제 사내 접속 경로는 운영자가 제공한다.
+
+사내 AI는 비공개 PC 설정·실제 dashboard metadata UUID/실행 문맥·확인된 exporter argv(필요 시 승인된 기존 wrapper)만 준비한다. proprietary API·인자·라이선스는 미검증이다. 새 회사 코드나 공통 CLI/API/DB/SSO의 수정 권한을 주지 않는다. 한 CSV 한 corner 기준이며, **85컬럼 전체(`drv_D0P5`·`drv_D0P7`·`*_llp` Vth/Drive 확장)** / **81컬럼 레거시 전체** / **61·57컬럼 Area 전용** / **26컬럼 Power 전용** 포맷과 서버 측 무손실 컬럼 바이너리 팩(`DAAP1`) 저장을 지원한다. POST마다 새 행이며 결과 불명 때 접수 확인 없이 자동/수동 재전송하지 않는다.
+
+## Floorplan · Timing · Circuit 로컬 추출 및 업로드
+
+아래 세 경로도 원본 EDA 파일을 VWP 로컬에서 파싱·익명화·압축한 뒤 `AREA_POWER_SERVER_URL`(또는 `--url`/`--bridge-url`)로 중앙 `vwp_bridge.area_power`에 업로드한다. 사용자 PC에 DB 계정을 배포하지 않으며, Rust 네이티브 커널(`common/floorplan/_floorplan_rs.abi3.so`)은 외부 설계 AI 관리 읽기 전용 산출물이다.
+
+- **Floorplan (`python -m vwp.floorplan`):** DEF/LEF·CTS·Routing·Scan·Netlist를 로컬에서만 스트리밍 파싱해 익명 SVG·`FloorplanScene`·표준/CAS 팩(`DAFP*`)과 `DAFPDLT1` 역델타를 업로드한다(원본 DEF/LEF 전송 절대 금지). 상세 팩 구성·사내 어댑터 계약·CLI 옵션은 [FLOORPLAN_INTEGRATION.md](FLOORPLAN_INTEGRATION.md)를 따른다.
+- **Timing / STA (`bin/timing` 또는 `python -m vwp.timing`):** PrimeTime MCMM(`vwp/timing/export_atlas_sta.tcl` → `--sta-dir`) 및 네이티브/정규화 QoR·타이밍 리포트를 Rust 병렬 스트리밍 파싱해 `DATIM2` CAS/`DAFPDLT1`(및 `DATIM1`) 팩으로 업로드한다. 상세 절차와 옵션은 [timing/STA_EXPORT_GUIDE.md](timing/STA_EXPORT_GUIDE.md)를 따른다.
+- **Circuit Netlist / SDC (`python -m vwp.circuit`):** 게이트 레벨 Verilog(`--netlist`) 또는 물리 DEF(`--def`), SDC(`--sdc`), 선택 LEF/Liberty(`--lef`/`--lib`)를 로컬 파싱해 `DAFPNETL` / `DAFPSDC1` 팩을 생성하고 `--bridge-url`로 CAS/`DAFPDLT1` 증분 업로드하거나 `--out-dir`에 로컬 저장한다.
 
 ## Sanity 수집 예제
 

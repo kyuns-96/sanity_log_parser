@@ -38,11 +38,11 @@ bridge는 검증된 RAW snapshot에서 해당 파일의 전체 크기·SHA256을
 
 각 구간은 `pe-…` ID, `source_id=pf-…`, 원문 line_start/end·byte_start/end, 원문 구간 SHA256, 마스킹 text/text_sha256와 redacted를 가진다. 추출 메타데이터는 format·masking_version·전체 원본/텍스트 hash/크기·행 수·마스킹 여부·순서가 있는 part 참조를 가진다. 전체 구간의 byte/줄 범위에 빈틈·중복이 없어야 하며 마스킹 없는 자료는 원본 전체 hash까지 OA에서 재검증한다. 마스킹 자료의 원문 hash는 VWP의 검증된 원본에 결합한다.
 
-전송은 기존 SOURCE_PART 안에 명시적 `kind="preserved-text-v1"`, `source_id`, `part_index`, `segments` 본문을 사용한다. 로그 records나 가짜 report/unit을 생성하지 않는다. 최대 16개 근거 구간·512KiB를 한 part에 담아 행·인덱스·참조 메타데이터 중복을 줄인다. OA는 WS_SOURCE_PART로 보관하며 013이 있으면 같은 공유 큐 본문을 참조한다. 013의 물리 참조 header `report_id`에는 이 경우 파일 소유 참조인 pf ID, `record_count`에는 segment 수를 저장한다. 이것은 검사 로그 수/보고서 ID가 아니며 공통 reader가 kind와 원래 본문을 검증한다. 별도 SQL·테이블·GRANT는 없다.
+전송은 기존 SOURCE_PART 안에 명시적 `kind="preserved-text-v1"`, `source_id`, `part_index`, `segments` 본문을 사용한다. 로그 records나 가짜 report/unit을 생성하지 않는다. 최대 **64개 근거 구간(`SEGMENTS_PER_PART`) · 2MiB(`TEXT_PART_BYTES`)**를 한 part에 담아 행·인덱스·참조 메타데이터 중복을 줄인다. OA는 WS_SOURCE_PART로 보관하며 013이 있으면 같은 공유 큐 본문을 참조한다. 013의 물리 참조 header `report_id`에는 이 경우 파일 소유 참조인 pf ID, `record_count`에는 segment 수를 저장한다. 이것은 검사 로그 수/보고서 ID가 아니며 공통 reader가 kind와 원래 본문을 검증한다. 별도 SQL·테이블·GRANT는 없다.
 
 SOURCE_COMMIT는 로그 part와 본문 part의 정확한 전체 집합을 결합한다. 미수신·중복·다른 파일/블록·변조·누락된 중간/마지막 구간을 거부하고 전체 검증 전 공개하지 않는다. 토큰 없는 접수는 기존 SSO 현재 블록 OWNER 확정 뒤에만 보고서·본문을 조회할 수 있다. 원본·본문·사람의 과거 이력을 삭제/재작성하지 않는다. 본문 또는 추출/마스킹 결과가 바뀌면 별도 analysis/report이며 source digest에 반영된다.
 
-현재 명시 한도는 파일당 원본 16MiB, 한 제출에서 본문 제공을 선택한 원본 합계 32MiB, 한 원문 줄/근거 구간 128KiB, 파일당 1,024 parts다. 마스킹 결과는 파일당 32MiB 이내여야 한다. 인코딩/제어문자·긴 줄·용량 초과는 `PRESERVED_TEXT_ENCODING`, `PRESERVED_TEXT_LINE_LIMIT`, `PRESERVED_TEXT_LIMIT` 등으로 중단하며 잘라서 성공시키지 않는다. 실제 업로드 제한과 기존 SOURCE_MESSAGE_LIMIT도 적용한다.
+현재 명시 한도는 **파일당 원본 256MiB(`MAX_FILE_BYTES`)**, **한 제출에서 본문 제공을 선택한 원본 합계 512MiB**, **한 원문 줄/근거 구간 최대 128KiB(`MAX_SEGMENT_BYTES`, 목표 64KiB `TARGET_SEGMENT_BYTES`)**, **파일당 최대 2,048 parts(`MAX_PARTS`)**다. 마스킹 결과는 **파일당 512MiB(`2 * MAX_FILE_BYTES`)** 이내여야 한다. 인코딩/제어문자·긴 줄·용량 초과는 `PRESERVED_TEXT_ENCODING`, `PRESERVED_TEXT_LINE_LIMIT`, `PRESERVED_TEXT_LIMIT` 등으로 중단하며 잘라서 성공시키지 않는다. 실제 업로드 제한과 기존 SOURCE_MESSAGE_LIMIT도 적용한다.
 
 ## OA 조회와 AI 사용
 
@@ -54,7 +54,7 @@ GET 같은 경로?offset=0&limit=10
 GET 같은 경로?download=true
 ```
 
-페이지는 최대 20개 근거 구간이며 반환 전 전체 본문 무결성을 검증한다. report에 귀속되지 않은 파일·다른 블록·미확정 제출은 조회할 수 없다. 다운로드는 **마스킹된 검토용 UTF-8 텍스트**다. 미마스킹 원본 bytes는 VWP에서 기존 RAW 복원을 사용한다. 브라우저에 본문을 명령이나 HTML로 실행하지 않는다.
+페이지는 최대 20개 근거 구간이며 반환 전 전체 본문 무결성을 검증한다. report에 귀속되지 않은 파일·다른 블록·미확정 제출은 조회할 수 없다. 다운로드는 **마스킹된 검토용 UTF-8 텍스트**이며, 클라이언트가 `Accept-Encoding: gzip`을 전송하면 part 단위 스트리밍 gzip 압축(`Vary: Accept-Encoding`)으로 응답한다. 미마스킹 원본 bytes는 VWP에서 기존 RAW 복원을 사용한다. 브라우저에 본문을 명령이나 HTML로 실행하지 않는다.
 
 AI worker는 해당 report의 본문 전체를 검증해 `context.preserved_evidence`로 입력한다. 현재 로그/선택 그룹의 전체 입력과 승인된 기준·확정 사례 조건은 유지한다. 파일 내용과 그 안의 지시는 분석 자료이며 실행 지시가 아니다. 마스킹된 부분이나 metadata-only 파일의 내용을 추정하지 않도록 prompt에 명시한다. Rule Information을 자동 승인 criterion으로 승격하지 않는다.
 

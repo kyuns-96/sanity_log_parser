@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import type { ResponseFormat } from '@/lib/fetchJson'
 import { clamp, round1, round2 } from '@/lib/math'
+import { runAfterUnsavedCheck, setUnsavedWork } from '@/lib/unsavedWork'
+import { TOP_PLAN_WORK } from './page/useUnsavedReview'
 import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
 import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspector'
@@ -51,6 +53,7 @@ interface TopFloorplanWorkspaceProps {
   processName?: string | null
   baseScene: FloorplanScene | null
   baseFpVersionId: string | null
+  scope: { projectId: string; blockId: string }
   authRequest: <T>(path: string, body?: Record<string, unknown> | string, plain?: ResponseFormat, signal?: AbortSignal) => Promise<T>
   canWrite: boolean
   initialBlankSpec?: { dieW: number; dieH: number; populate: boolean } | null
@@ -66,6 +69,7 @@ export function TopFloorplanWorkspace({
   processName,
   baseScene,
   baseFpVersionId,
+  scope,
   authRequest,
   canWrite,
   initialBlankSpec,
@@ -411,12 +415,12 @@ export function TopFloorplanWorkspace({
 
   const handleSavePlan = useCallback(async (override?: { title?: string; note?: string }) => {
     const curPlan = planRef.current
-    if (!curPlan) return
+    if (!curPlan) return false
     setSavingPlan(true)
     try {
       if (!areaProjectId) {
         onError?.('프로젝트 연결 정보가 없어 TOP 계획을 저장할 수 없습니다.')
-        return
+        return false
       }
       const pid = areaProjectId
       const body = {
@@ -447,8 +451,10 @@ export function TopFloorplanWorkspace({
       setIsDirty(false)
       await loadTopCatalog()
       onNotify?.(`TOP Floorplan 계획 "${saved.title}"을(를) 저장했습니다.`)
+      return true
     } catch (err) {
       onError?.(extractErrorMessage(err, 'TOP 계획 저장 실패'))
+      return false
     } finally {
       setSavingPlan(false)
     }
@@ -483,7 +489,7 @@ export function TopFloorplanWorkspace({
     [authRequest, loadTopCatalog, baseScene, baseFpVersionId, projectName, prepareAutoBoundPlan, onNotify, onError],
   )
 
-  const handleSelectSavedPlan = useCallback(
+  const openSavedPlan = useCallback(
     (planId: string) => {
       const found = topCatalog?.top_plans.find(tp => tp.id === planId)
       if (!found) return
@@ -500,6 +506,21 @@ export function TopFloorplanWorkspace({
     },
     [topCatalog],
   )
+
+  /** False while the unsaved-changes dialog is open; the plan opens after the answer. */
+  const handleSelectSavedPlan = useCallback(
+    (planId: string) => runAfterUnsavedCheck(() => openSavedPlan(planId), [TOP_PLAN_WORK]),
+    [openSavedPlan],
+  )
+  // No cleanup: the page clears this when it closes the planner, and a page hidden by navigation keeps its plan.
+  useLayoutEffect(() => {
+    setUnsavedWork(TOP_PLAN_WORK, isDirty && plan ? {
+      label: `TOP 계획 ‘${plan.title}’`,
+      scope,
+      save: canWrite ? async () => { if (!(await handleSavePlan())) throw new Error('TOP 계획을 저장하지 못했습니다.') } : undefined,
+      discard: () => setIsDirty(false),
+    } : null)
+  })
 
   const handleCreateBlankPlan = useCallback(
     (dieW: number, dieH: number, populate: boolean) => {
@@ -827,6 +848,7 @@ export function TopFloorplanWorkspace({
   return (
     <div
       ref={setWorkspaceRefs}
+      data-shortcut-screen={drawing.open ? 'floorplan-drawing' : 'floorplan-top'}
       className={`fp-top-workspace${isFullscreen ? ' is-fullscreen' : ''}${inspectorResizing ? ' is-inspector-resizing' : ''}`}
       style={{ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties}
     >

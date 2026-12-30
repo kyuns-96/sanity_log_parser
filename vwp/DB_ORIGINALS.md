@@ -20,7 +20,8 @@ flowchart LR
 - 선택형 [011 무손실 압축](../db/PAYLOAD_STORAGE.md)은 같은 VWP private에 근거·OUTBOX 압축 본문 컬럼을 추가하고 큰 원본 조각의 DB 압축을 허용한다. 원본 조각·명세·원문 hash와 byte 동일 복원은 유지한다. 보관 기한 변경이나 원본 삭제가 아니며 실제 기존 공간 회수는 별도 DBA 절차다.
 - 선택형 [012 묶음 저장](../db/EVIDENCE_PAGES.md)은 새 V2 분석의 근거를 최대 256건씩 같은 DB에 보관해 반복 행/인덱스를 줄인다. 원본 RAW·개별 로그 ID·원문·전체 fields와 OA 전송은 유지한다. 기존 EVIDENCE 행을 자동 변환하지 않으며 012 호환 reader가 필요하다.
 - 선택형 [013 전체 저장](../db/TOTAL_STORAGE.md)은 마스킹된 SOURCE_PART 본문을 기존 공유 큐에 한 번 보존하고 VWP/OA가 검증된 FK 참조로 사용한다. 원본 파일과 private 원문은 이 공유본으로 대체하지 않는다. 참조된 큐 행은 ACK 후에도 유지하며 양쪽 호환 reader가 필요하다.
-- 조각은 최대 **1MiB**이고 byte SHA256로 식별한다. 동일 byte 조각은 재사용한다. 파일 전체의 크기·SHA256와 명세를 대조한 뒤에만 파일을 등록하고, 모든 파일이 맞아야 제출 상태를 `VWP_UPLOADED`로 전환한다. 파일 전체를 bytea 한 필드에 넣지 않는다.
+- 선택형 [014 압축 RAW 청크](../db/014_compressed_raw_chunks.sql)은 `sanity_vwp_data`의 기존 `payload_bytes`(`STORAGE EXTERNAL`)에 `RAW_CHUNK`를 `zlib-raw-chunk-v1` 형식으로 압축 저장한다(새 테이블·컬럼·인덱스·GRANT 없음; 기존 비압축 청크와 혼합 읽기 호환). 선택형 [015 조회 성능 인덱스](../db/015_sanity_read_performance.sql)는 `sanity_oa_data`에 읽기 전용 성능 인덱스를 추가한다(테이블 재작성·새 테이블·GRANT 없음).
+- 조각은 010 계약의 **1B..1MiB** 범위 안에서 줄 경계 기준 **CDC(Content-Defined Chunking)**로 분할한다(최소 `64 KiB`, `256 MiB` 초과 대용량 파일은 최소 `512 KiB`, 최대 `1 MiB`, 파일당 최대 `MAX_FILE_CHUNKS = 16,384`개). 각 조각은 원본 byte SHA-256(`rawc.<sha256>`)으로 식별해 동일 조각을 재사용한다. 파일 전체의 크기·SHA256와 명세를 대조한 뒤에만 파일을 등록하고, 모든 파일이 맞아야 제출 상태를 `VWP_UPLOADED`로 전환한다. 파일 전체를 bytea 한 필드에 넣지 않는다.
 - 중간 전송의 조각만 저장된 상태는 파일 완료가 아니다. 끊긴 업로드를 재시도해도 잘못된 조각이 정상 원본을 덮어쓰지 않는다. 참조되지 않은 조각은 이후 동일 원본에서 재사용할 수 있으며 앱이 자동 삭제하지 않는다. 전체 파일 내부 offset 재개는 제공하지 않는다.
 - 원문은 인코딩·개행·NULL/비 UTF-8 byte를 변환하지 않는다. 빈 파일·누락 파일·예상 밖 파일의 기존 의미를 유지한다. 파일을 JSON/base64로 통째 저장하지 않는다.
 - 상태 조회는 원본 등록 상태와 기존 `SUBMISSION`의 현재 DB 상태를 읽는다. receipt 파일이 없거나 컨테이너가 재생성돼도 최종 OA 응답과 현재 처리 상태를 조회할 수 있다.
@@ -29,7 +30,7 @@ flowchart LR
 ## DB와 배포 순서
 
 1. 양 서버의 새 공통 코드는 기존 008/009와 호환된다. 이전 설정으로 배포/검토한 뒤 DBA가 [010_raw_sources.sql](../db/010_raw_sources.sql)을 009 이후 검토·적용한다. 앱이 DDL을 실행하지 않는다.
-2. 포털 설치는 기존 `plan.json`의 **55단계를 그대로 유지**하고 `raw-plan.json`의 010 단계 **56~59**를 명시적으로 선택한다. 빈 초기 DB의 전체 경로는 59단계다. 009까지 완료된 DB에는 나머지 4개 단일 문장만 준비한다. 기존 포털 도구의 0행/쓰기 중지·catalog 대조 조건은 유지한다. 데이터가 있는 DB는 DBA의 원본 migration 경로를 사용한다.
+2. 포털 설치는 기존 `plan.json`의 **55단계를 그대로 유지**하고 `raw-plan.json`의 010 단계 **56~59**를 명시적으로 선택한다. 빈 초기 DB의 010 포함 경로는 59단계이며, 후속 선택형 저장 최적화 포털 계획은 `payload-plan.json`(011, 60단계) · `pages-plan.json`(012, 62단계) · `shared-plan.json`(013, **66단계**)으로 확장된다. 009까지 완료된 DB에는 나머지 4개 단일 문장만 준비한다. 기존 포털 도구의 0행/쓰기 중지·catalog 대조 조건은 유지한다. 데이터가 있는 DB는 DBA의 원본 migration 경로를 사용한다.
 3. 토큰 없는 배포는 [서버 schema 4 예제](../vwp_bridge/submission.https.example.json)와 CLI schema 3을 사용한다. `submission_auth=internal_network`와 실제 VWP 출발 IP의 `allowed_client_networks`를 지정한다. 원본 저장은 `storage=postgresql`이며 `archive_root/upload_root`는 없다. 기존 서버 schema 3/CLI schema 2는 Bearer 호환 경로다. 상세 접수·OA OWNER 확정은 [HTTPS 안내](HTTPS_SUBMISSION.md)를 따른다.
 4. 기존과 같이 API·`submission_worker`·OA `submission_receiver`를 별도 관리 프로세스로 실행한다. DB migration이 없거나 private 권한 계약이 맞지 않으면 실패하며 filesystem으로 fallback하지 않는다.
 
@@ -51,7 +52,7 @@ python3 db/portal/runbook.py verify --snapshot /private/after-010.json \
 
 `temp_root=null`이면 시스템 임시 공간을 사용한다. 선택한 임시 디렉터리는 존재하는 절대 경로여야 하며 parser가 복원하는 제출 전체를 담을 수 있어야 한다. 실행 전 여유 공간을 확인하고 부족하면 `SUBMISSION_TEMP_LIMIT`로 중단한다. DB 원본/진행 기록은 보존되므로 공간을 준비한 뒤 같은 제출을 재개한다. 저장된 자료를 잘라서 분석하지 않는다.
 
-`compose.https.yaml`은 설정/서버 TLS만 읽기 전용으로 마운트한다. API는 원본용 영속 volume이 없고 worker의 `/tmp`는 기본 **512MiB tmpfs**다. 합성 시험 크기가 운영 원본 크기의 보장이 되는 것은 아니므로 실제 제출에 맞춰 `VWP_SUBMISSION_TMP_SIZE` 또는 승인된 임시 디스크 배치를 정한다. Docker의 read-only root·UID/GID 10001·capability 제한은 유지한다.
+`compose.https.yaml`은 설정/서버 TLS만 읽기 전용으로 마운트한다. API는 원본용 영속 volume이 없고 worker의 `/tmp`는 기본 **1024MiB (`1024m`) tmpfs**(`VWP_SUBMISSION_TMP_SIZE:-1024m`)다. 합성 시험 크기가 운영 원본 크기의 보장이 되는 것은 아니므로 실제 제출에 맞춰 `VWP_SUBMISSION_TMP_SIZE` 또는 승인된 임시 디스크 배치를 정한다. Docker의 read-only root·UID/GID 10001·capability 제한은 유지한다.
 
 ```bash
 docker compose --env-file vwp_bridge/docker/.env \

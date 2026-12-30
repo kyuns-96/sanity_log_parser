@@ -1,5 +1,13 @@
 # Sanity Reviewer — 요구사항 및 구현 설계
 
+> [!NOTE]
+> **문서 범위 및 기준 시점 안내 (2026-12-30 확인):** 이 문서는 초기 **Sanity Reviewer(2026-10 ~ 2026-11-02)** 요구사항 및 설계 기록을 보존하며 기존 앵커(`#ai-clustering`, `#dashboard-domain-spec`, `#human-judgment-learning`, `#large-report-review-flow`, `#production-access-management` 등)를 유지한다. 이후 확정된 정책과 Design Atlas 확장 영역의 최신 규격은 각 전용 문서를 기준으로 따른다:
+> - 운영 Read RBAC(2026-12-10)·프로젝트 `MEMBER` 권한: [oa/ACCESS_MANAGEMENT.md](oa/ACCESS_MANAGEMENT.md)
+> - AI 참고 근거 opt-in 등록(2026-11-02)·배치/병렬·듀얼 사이트 AI 워커: [oa/AI_EVIDENCE.md](oa/AI_EVIDENCE.md), [oa/AI_RUNTIME.md](oa/AI_RUNTIME.md), [oa/BATCHED_CLUSTERING.md](oa/BATCHED_CLUSTERING.md), [vwp_bridge/AI_WORKER.md](vwp_bridge/AI_WORKER.md)
+> - Area/Power 추적·비교·Triage: [docs/area_power/README.md](docs/area_power/README.md)
+> - Floorplan·TOP Planning·AI 커맨드·Artifact DB: [docs/floorplan/FLOORPLAN_AI_COMMANDS.md](docs/floorplan/FLOORPLAN_AI_COMMANDS.md), [db/design_artifact/README.md](db/design_artifact/README.md)
+> - Timing/STA·Rust 가속 커널: [vwp/timing/STA_EXPORT_GUIDE.md](vwp/timing/STA_EXPORT_GUIDE.md), [rust/floorplan_rs/README.md](rust/floorplan_rs/README.md)
+
 ## 1. 현재 기준과 범위
 
 **2026-11-02 권한 통합 결정:** 운영 SSO의 업무 권한은 프로젝트별 `MEMBER` 한 종류로 통일한다. 승인된 프로젝트의 모든 등록 블록을 조회·검토·수정할 수 있으며 새로 추가된 블록도 포함한다. 기존 TOP·OWNER 배정은 불변 이력을 보존하면서 해당 프로젝트 멤버로 해석하고, 회수는 그 사용자의 프로젝트 배정 전체에 적용한다. 아래 과거 TOP 조회/OWNER 블록 수정 구분은 이 결정으로 대체한다. 관리자·비활성 계정·미승인/다른 프로젝트 접근 차단, 제출자 신원·원본·이력 보호와 회사 수정 허용 범위는 유지한다. 화면의 전체 담당자 명단을 제거하고 행위자 이력만 보존한다. [운영 권한 계약](oa/ACCESS_MANAGEMENT.md)을 따른다. 프로젝트 이름은 변경하지 않는다.

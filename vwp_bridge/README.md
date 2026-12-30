@@ -17,17 +17,21 @@ VWP 서버의 비공개 `.env`에 `SANITY_DB_HOST/PORT/NAME/USER_NAME/PASSWORD`�
 TLS 설정을 입력합니다. 사용자/비밀번호는 VWP의 제한된 계정이며 OA 계정은 필요하지 않습니다.
 기존 `SANITY_VWP_DSN`이 비어 있지 않으면 연결 필드보다 우선합니다.
 
-사용자가 psycopg2 접속을 확인했으며 기본 `SANITY_DB_ACCESS=postgresql`로 동작합니다.
+사용자가 psycopg2 접속을 확인했으며 Sanity 경로는 기본 `SANITY_DB_ACCESS=postgresql`로 동작합니다.
+(`vwp_bridge/requirements.txt`에는 아래 `vwp_bridge.area_power`용 `psycopg[binary]`(v3) 드라이버도 함께 포함됩니다.)
 기존 `.env`의 `dbaas_http`는 직접 변경해야 합니다. 연결/권한 확인은
 `.venv/bin/python -m common.sanity_db check --side vwp`로 합니다.
 명시적 HTTP 모드에서 분석 저장은 `DBAAS_SQL_CONTRACT_REQUIRED`로 중단하며 직접 접속으로 자동 우회하지 않습니다.
 
 ```bash
 .venv/bin/python vwp_bridge/main.py analyze --input /tmp/sanity-source/run.json
+.venv/bin/python vwp_bridge/main.py analyze --input /tmp/sanity-source/run.json --workers 4
 .venv/bin/python vwp_bridge/main.py respond --request-id REQUEST_UUID
 .venv/bin/python vwp_bridge/main.py respond --request-id REQUEST_UUID --reject
 .venv/bin/python vwp_bridge/main.py work --interval 2
 ```
+
+`vwp_bridge.main analyze`는 `--workers`로 unit 병렬 파싱 프로세스 수를 지정할 수 있으며, `vwp_bridge.submission_worker`는 `--workers`(`VWP_SUBMISSION_WORKERS`)와 `--parse-workers`(`VWP_PARSE_WORKERS`)로 동시 제출 처리 및 unit 파싱 병렬도를 제어합니다.
 
 분석 전후 파일 크기·해시·상대 경로와 실제 파일 목록을 검사합니다.
 누락·미지원·형식 오류도 예상 단위에 남기며 불완전 결과를 DB에 등록합니다.
@@ -86,14 +90,28 @@ OA가 생성한 특정 요청 UUID에 `respond`를 실행하거나 `work`로 다
 분석 번들과 분류 입력/결과에서 발견한 자격증명은 전달을 중단합니다. 범용 DLP를 구현한 것은 아닙니다.
 원본 snapshot은 현장 보존 정책에 따라 별도로 유지합니다.
 
-## 전체 AI 작업자 이전 — 2026-10-30
+## Area/Power · Floorplan · Circuit · Timing 통합 수집 서버 (`vwp_bridge.area_power`)
 
-OA의 전체 입력 준비·사례 검색·분류/판정·검증/저장 작업자를 VWP에서 실행한다. 같은 DB 계정의 기존 명시적 단일 계정 모드를 사용하고 별도 추론 중계 큐나 DDL은 만들지 않는다. 진입점은 `python -m oa.ai_worker --site vwp`다. [전용 배포·프로필·진행 카드·안전 복구 안내](AI_WORKER.md)를 따른다. 아래 `vwp_bridge.main work`는 기존 legacy 경로다.
+Sanity 제출 서버(`vwp_bridge.submission_api`)와 별개로, Area/Power CSV(`DAAP1`), Floorplan 표준 7종·CAS 팩(`DAFP*`/`DAFPNET1`/`DAFPNETL`/`DAFPOPT1`), Circuit(`DAFPNETL`/`DAFPSDC1`), Timing(`DATIM2`/`DATIM1`) 및 VWP 로컬 계산 `DAFPDLT1` 역델타를 수신·저장하고 백그라운드 `ProcessingWorker`로 추적·분석 작업을 처리하는 통합 FastAPI 서비스입니다(`di_area_power_*` 및 `di_design_artifact` 저장, `psycopg[binary]` v3 사용).
+
+```bash
+# 통합 수집 HTTP 서버 + ProcessingWorker 실행
+.venv/bin/python -m vwp_bridge.area_power --host 127.0.0.1 --port 8000 --workers 4
+
+# 아카이브된 Floorplan 팩 및 미참조 CAS 청크 GC 유지보수
+.venv/bin/python -m vwp_bridge.area_power.floorplan_ingest --prune-archived
+```
+
+- `--host`(기본 `127.0.0.1`), `--port`(기본 `8000`), `--workers` 또는 환경변수 `AREA_POWER_WORKERS`(자동 또는 지정, 최대 `4`)를 지원합니다. 상세 설정과 경계는 [Area/Power 안내](../docs/area_power/README.md)를 따릅니다.
+
+## 전체 AI 작업자 사이트별 분리 실행 — 2026-12-15 갱신
+
+OA 모델과 VWP 모델의 사내 엔드포인트가 다르므로 Sanity AI 작업자(`oa.ai_worker`)는 선택한 모델 연결의 `execution_site`에 따라 **OA 모델 → OA 서버의 `python -m oa.ai_worker --site oa`**, **VWP 모델 → VWP 서버의 `python -m oa.ai_worker --site vwp`**로 분리 실행합니다. 두 사이트의 작업자는 같은 DB 계약과 `ai.scheduler.runtime` 전역 호출 슬롯을 공유하며 서로 다른 사이트의 작업은 가져가지 않습니다. VWP 측 전용 배포·프로필·진행 카드·안전 복구 절차는 [AI 작업자 안내](AI_WORKER.md)를 따릅니다. 아래 `vwp_bridge.main work`는 기존 legacy 경로입니다.
 
 ## 기존 VWP AI 작업자
 
 `work`는 DB의 분류 요청과 원문 요청을 polling하며 `--once`로 한 번만 실행할 수 있습니다.
-비공개 `.env`의 OpenAI 호환 URL/token/model과 명시적인 API 방식으로 연결합니다. 설정은 [루트 안내](../README.md#6-vwp-ai-분류-루프)를 따릅니다.
+비공개 `.env`의 OpenAI 호환 URL/token/model과 명시적인 API 방식으로 연결합니다. 실행·작업자 구성은 [루트 안내](../README.md#3-화면과-작업자-실행)를 따릅니다.
 AI는 최대 64개 표본으로 선언형 규칙만 제안하고 프로그램이 PASS 포함 전체 기록을 처리합니다.
 분류 결과는 최대 128건/약 512KiB씩 저장·전송하고 체크포인트에서 재개합니다. AI 호출 중 lease는 갱신하되 긴 DB 트랜잭션은 열지 않습니다.
 불확실한 API 결과를 자동 재호출하거나 CLI/합성 결과로 대체하지 않습니다. 확정은 OA의 사람이 합니다.

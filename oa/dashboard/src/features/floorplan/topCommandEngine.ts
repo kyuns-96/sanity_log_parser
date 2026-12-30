@@ -1,3 +1,4 @@
+import { UNSAVED_SWITCH_NOTICE } from '@/lib/unsavedWork'
 import { applyMacroOrientOp, orientBoxInPlace, type MacroOrientOp, type Orient } from './floorplanApi'
 import {
   computeSubblockUtil,
@@ -95,9 +96,10 @@ export interface TopCommandHost {
   redo: () => void
   swapSubblockToRealDb: (instName: string, blockId: string, blockName: string, fpVersionId: string) => Promise<void>
   switchSubblockToBlackbox: (instName: string) => void
-  savePlan: (override?: { title?: string; note?: string }) => Promise<void>
+  savePlan: (override?: { title?: string; note?: string }) => Promise<boolean>
   deletePlan: (planId: string) => Promise<void>
-  selectSavedPlan: (planId: string) => void
+  /** Returns false when the user is being asked about unsaved changes first. */
+  selectSavedPlan: (planId: string) => boolean
   createBlankPlan: (dieW: number, dieH: number, populate: boolean) => void
   resetFromBaseDef: () => void
   exportVisio?: (opts?: Partial<TopVisioExportOptions> & { openDialog?: boolean }) => Promise<void> | void
@@ -715,7 +717,10 @@ export async function executeTopActions(
             break
           }
           flushWorkingPlan()
-          host.selectSavedPlan(found.id)
+          if (!host.selectSavedPlan(found.id)) {
+            skipped.push({ type: action.type, label, detail: UNSAVED_SWITCH_NOTICE })
+            break
+          }
           workingPlan = { ...found, subblocks: [...found.subblocks], bus_links: [...found.bus_links] }
           applied.push({ type: action.type, label, detail: found.title })
           break
@@ -1461,7 +1466,9 @@ export async function executeConfirmedTopTier2Action(
     if (!host.getUiState().canWrite) {
       return { ok: false, detail: '읽기 전용 권한에서는 TOP 계획을 저장할 수 없습니다.' }
     }
-    await host.savePlan({ title: action.title, note: action.note })
+    if (!(await host.savePlan({ title: action.title, note: action.note }))) {
+      return { ok: false, detail: 'TOP 계획을 저장하지 못했습니다.' }
+    }
     return { ok: true, detail: `TOP 계획 "${action.title || host.getPlan()?.title || 'TOP Plan'}" 저장 완료` }
   }
   if (action.type === 'top.delete_plan') {

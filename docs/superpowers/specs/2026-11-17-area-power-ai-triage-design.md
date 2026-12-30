@@ -2,6 +2,11 @@
 
 2026-11-17 · 설계 담당 작성 · 상태: 사용자 승인(2026-11-17, "그대로 진행"). 독립 검토 1회 반영
 
+> [!NOTE]
+> **역사적 1단계 설계 기록 (구현 완료 · 현행 경로/정책 매핑):** 아래 본문은 2026-11-17 1단계 합의 원문을 보존합니다. 이후 2단계 자동 추적·리팩터링·권한 개편을 거치며 현행 코드와 정책은 다음과 같이 갱신되었습니다(최신 안내: [docs/area_power/README.md](../../area_power/README.md)).
+> - **모듈 경로:** `area_power/common/` → `common/area_power/` (`triage`는 `common/area_power/triage/{__init__.py,selection.py,cards.py}` 패키지로 분할), `area_power/oa/` → `oa/area_power/`, `area_power/vwp_server/` → `vwp_bridge/area_power/`
+> - **후속 변경:** 2026-12-10 Read RBAC 정책으로 조회·수정 모두 배정된 프로젝트(`MEMBER`) 권한이 필요하며, 비교 표 기본 보기는 `단일 표`(`single`)입니다. AI 이상치 사람 피드백(`human_review`)과 2단계 자동 추적·메일도 구현 완료되었습니다.
+
 표시: **[사용자]** 는 사용자가 대화에서 정한 것, **[제안]** 은 설계 담당이 채운 것으로 사용자가 고칠 수 있다.
 
 이 문서는 수동 실행을 도입한 1단계의 설계 기록이다. 2026-11-23에 합의한 업로드 자동 분석과 블록·TOP 메일의 기준은 [2단계 NET_VER별 자동 추적 설계](2026-11-23-area-power-net-ver-tracking-design.md)에 있다.

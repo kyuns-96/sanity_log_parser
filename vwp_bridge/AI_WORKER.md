@@ -2,20 +2,23 @@
 
 > 2026-12-15 업데이트: OA 모델과 VWP 모델의 사내 AI 엔드포인트가 다르므로 Sanity 로그 분류·그룹 판정 작업은 선택한 연결의 `execution_site`에 따라 **OA 모델 → OA 서버의 `oa.ai_worker --site oa`**, **VWP 모델 → VWP 서버의 `oa.ai_worker --site vwp`**로 각각 분리 라우팅·실행된다. OA 컨테이너(`docker/Dockerfile-prod`, `oa/docker/Dockerfile-prod`)는 기본적으로 `OA_AI_WORKER=auto`로 OA AI 워커를 함께 감독하며, VWP 컨테이너(`vwp_bridge/docker/Dockerfile-ai-worker`)는 `--site vwp`로 VWP 모델 작업만 처리한다. 두 워커는 `ai.scheduler.runtime`의 전역 슬롯 한도를 공유하며 서로 다른 사이트의 작업은 가져가지 않는다.
 
-2026-10-30 사용자 결정: OA 서버의 자원 부족을 피하기 위해 **AI 작업자 전체를 VWP 서버로 이동**한다. 같은 DB 계정으로 양쪽 데이터에 이미 접근 가능한 기존 배포를 사용한다. 신규 SQL migration이나 OA→VWP HTTP 중계 서버는 없다. 코드의 `oa` 패키지는 작업·권한·결과의 논리적 소유자를 뜻하며 물리적 실행 서버는 VWP다.
+2026-10-30에 VWP 서버에서 `oa.ai_worker`를 실행하는 경로를 도입했고, **2026-12-15 이후 현재 운영은 위와 같이 OA/VWP 사이트별 분리 라우팅**을 사용한다. 신규 SQL migration이나 OA→VWP HTTP 중계 서버는 없으며, 두 사이트 모두 같은 PostgreSQL 계약을 사용한다. 코드의 `oa` 패키지는 작업·권한·결과의 논리적 소유자를 뜻하며 물리적 실행 위치는 `--site oa` / `--site vwp`로 구분한다.
 
 ```mermaid
 flowchart LR
     U[OA 웹 · SSO 사용자] -->|작은 작업 요청| D[(기존 PostgreSQL)]
-    D --> W[VWP의 oa.ai_worker]
-    W --> P[전체 로그 · 보존 본문 · 확정 사례 준비]
-    P --> M[VWP OpenAI 호환 API 또는 기존 OA API]
-    M --> V[전체 배정 · 근거 · 최신 권한 검증]
-    V -->|제안과 판단 이력 저장| D
+    D -->|execution_site=oa| WO[OA의 oa.ai_worker --site oa]
+    D -->|execution_site=vwp| WV[VWP의 oa.ai_worker --site vwp]
+    WO --> MO[OA OpenAI 호환 API]
+    WV --> MV[VWP OpenAI 호환 API]
+    MO --> VO[전체 배정 · 근거 · 최신 권한 검증]
+    MV --> VV[전체 배정 · 근거 · 최신 권한 검증]
+    VO -->|제안과 판단 이력 저장| D
+    VV -->|제안과 판단 이력 저장| D
     D -->|작은 진행 상태| U
 ```
 
-OA 웹의 AI 등록·현황 조회는 전체 입력 복원, 사례 검색, 토큰 계산과 배치 계획을 수행하지 않는다. VWP 작업자가 이 준비부터 호출·검증·저장까지 수행한다. 사람의 분류 확정·판정 저장과 다음 판단의 확정 사례 검색 계약은 유지한다. 작업 취소는 **늦은 응답의 적용을 차단**하며, 이미 전송된 모델 요청을 원격으로 중단하는 기능은 아니다.
+OA 웹의 AI 등록·현황 조회는 전체 입력 복원, 사례 검색, 토큰 계산과 배치 계획을 수행하지 않는다. 선택한 `execution_site`에 대응하는 `oa.ai_worker`가 이 준비부터 호출·검증·저장까지 수행한다. 사람의 분류 확정·판정 저장과 다음 판단의 확정 사례 검색 계약은 유지한다. 작업 취소는 **늦은 응답의 적용을 차단**하며, 이미 전송된 모델 요청을 원격으로 중단하는 기능은 아니다.
 
 item별 모델 전송 내용은 [AI 입력 필드 선택](../oa/AI_INPUT_FIELDS.md)을 따른다. plan unit의 `ai_fields`·`include_raw`·`include_details`는 전체 원본을 저장한 채 AI 요청만 줄인다. 선언이 없는 기존 item은 전체 입력을 유지한다.
 
@@ -23,7 +26,7 @@ item별 모델 전송 내용은 [AI 입력 필드 선택](../oa/AI_INPUT_FIELDS.
 
 ## 1. 실행 환경
 
-OA와 VWP 작업자에 같은 소스 버전을 배치한다. 기존 OA `oa.ai_worker` 관리 프로세스는 중지하고 VWP에서 하나의 작업자를 시작한다. `oa.main work`, 제출 파서 작업자, OA 수신 작업자는 별개 프로세스이므로 이번 이동 대상에 포함하지 않는다.
+OA와 VWP 작업자에 같은 소스 버전을 배치한다. **OA 모델을 사용하는 환경에서는 OA 서버의 `oa.ai_worker --site oa`(컨테이너 기본 `OA_AI_WORKER=auto` 감독)를 유지한 채**, VWP 서버에서 VWP 모델 전용 `oa.ai_worker --site vwp` 작업자를 별도로 실행한다(구형 `--site` 미지정 단일 작업자에서 전환할 때만 구형 프로세스를 중지·교체하며, OA 모델이 활성인 환경에서 OA의 `--site oa` 작업자를 중지하지 않는다). `oa.main work`, 제출 파서 작업자, OA 수신 작업자는 별개 프로세스이므로 이 작업자들과 구분한다.
 
 VWP에서 기존 [작업자 환경 예제](ai-worker.env.example)를 참고해 비공개 설정을 주입한다. 환경 예제에는 실제 값이 없다.
 

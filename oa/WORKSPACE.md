@@ -15,26 +15,36 @@ report 입력은 [제출 실행 안내](../vwp/SUBMISSION.md)를 따른다. 구�
 
 ## 운영 SSO workbench
 
-운영 진입점은 `/?page=workbench`, API prefix는 `/api/workbench`다. 기존 SSO 세션과 현재 승인된 프로젝트/블록 권한을 사용하며 합성 계정·`WS_USER`·`owners/tops`에 권한을 복제하지 않는다. OWNER는 해당 블록의 PoR·분류·판정·근거를 변경하고 TOP은 조회한다. 관리자 역할만으로 report 접근 권한을 얻지 않는다.
+운영 진입점은 `/?page=workbench`, API prefix는 `/api/workbench`다. 기존 SSO 세션과 현재 승인된 프로젝트 권한을 사용하며 합성 계정·`WS_USER`·`owners/tops`에 권한을 복제하지 않는다. 2026-12-10 엄격 Read RBAC 기준에 따라 운영 SSO는 통합 프로젝트 **`MEMBER`**가 해당 프로젝트 내 모든 등록 블록의 PoR·분류·판정·근거를 조회·변경한다(기존 TOP/OWNER 배정은 모두 `MEMBER`로 해석하며, TOP 조회 전용 역할은 아래 독립 합성 `/workspace` 테스트 계정에만 적용한다). 관리자 역할만으로 report 접근 권한을 얻지 않는다.
 
 운영 V2 수신은 같은 SSO 계정 매핑과 현재 권한으로 검증한 version/report를 반영한다. 초기 PoR은 미지정이며 report 수신이 자동 지정하지 않는다. 원본 파일은 VWP에 남고 OA에서 수신한 전체 로그를 페이지로 조회한다. 실제 회사 입력/신원·승인·파서 어댑터와 배포는 사내 검증 대상이다.
 
 1. 로그인 후 블록·버전·ECO·sanity item을 선택하고 **검토 시작**을 연다.
 2. **AI로 그룹 만들기**가 전체 report와 선정된 확정 사례를 사용하는 작업을 등록한다. 모델이 만든 각 그룹의 구성·이름·분류 근거를 사람이 수정·확정한다.
 3. 확정 그룹에서 AI 판정 작업을 요청한다. 모델은 해당 그룹 전체와 승인된 점검 기준·선정 공유 지식을 검토해 직접 근거를 인용한다. 사람은 제안을 채택하거나 판정·근거를 정정·저장한다. 선택형 규칙 예외에는 대상 규칙·사유·성립 조건을 남긴다.
-4. 다음 report의 AI 요청은 모든 프로젝트·블록·revision·ECO의 현재 유효한 사람 확정 지식을 기본 후보로 검색한다. `reusable`·`compatible_versions` 체크는 필요하지 않으며 출처·조건 차이를 모델이 비교한다. 사용자의 원문 조회 권한은 유지한다.
+4. 다음 report의 AI 요청은 [AI 참고 근거 계약](AI_EVIDENCE.md)에 따라 **사용자가 명시적으로 AI 참고 등록을 켠** 현재 유효한 사람 확정 지식을 모든 프로젝트·블록·revision·ECO에서 후보로 검색한다. `reusable`·`compatible_versions` 체크는 필요하지 않으며 출처·조건 차이를 모델이 비교한다. 사용자의 원문 조회 권한은 유지한다.
 
-| 운영 report 경로 아래 suffix | 동작 |
+| 운영 경로 suffix | 동작 |
 |---|---|
-| `GET /workbench` | 현재 분류·그룹 검토 현황과 OA AI capability/job |
-| `GET/POST /clustering/ai` | 작업 상태 조회 / 기대 분류 개정·UUID로 등록(202) |
-| `GET/POST /groups/{group_id}/review/ai` | 그룹 AI 상태 조회 / 판정·분류 기대 개정·UUID로 등록(202) |
-| `POST /clustering`, `/clustering/operations`, `/groups/{group_id}/rationale` | 사람의 구성·분류 근거 편집과 확정 |
-| `GET/POST /groups/{group_id}/review` | AI 제안/사람 판정 조회와 사람의 별도 확정 |
+| `GET /workbench`, `/workbench/bootstrap` | 현재 분류·그룹 검토 현황, OA AI capability/job 및 초기 화면 일괄 로드 |
+| `GET /groups/{group_id}/detail`, `/groups/{group_id}/anatomy` | 선택 그룹 상세·근거·이력 및 패턴·계층 구조 분석 |
+| `GET /clustering/local-pack`, `GET /diff` | 대용량 로컬 팩 조회 및 기준 보고서 대비 NEW/CARRIED_OVER diff |
+| `GET/POST /clustering/ai` | 분류 AI 작업 상태 조회 / 기대 분류 개정·UUID로 등록(202) |
+| `POST /clustering/quick-triage`, `/clustering/profile-ai` | 결정적 빠른 분류(`quick-triage`) 및 프로파일 기반 AI 분류(`profile-ai`) |
+| `POST /clustering`, `/clustering/operations`, `/clustering/move-matching`, `/groups/{group_id}/rationale` | 사람의 구성·분류 근거 편집, 조건 일치 일괄 이동 및 분류 확정 |
+| `GET/POST /groups/{group_id}/evidence/{CLUSTER\|REVIEW}`, `POST /evidence/bulk` | 그룹별·일괄 AI 참고 근거 등록/해제 |
+| `GET/POST /groups/{group_id}/review`, `/groups/{group_id}/review/ai` | 그룹 AI 제안/사람 판정 조회·확정 및 단건 그룹 AI 작업 등록(202) |
+| `POST /groups/review/{ai-batch,bulk-adopt,bulk-save,carry-over}` | 다중 그룹 AI 일괄 요청(202), AI 제안 일괄 채택, 일괄 판정 저장, 기준 보고서 판정 승계 |
+| `POST /groups/{group_id}/quick-analyze`, `GET /export` | 선택 그룹 즉시 AI 분석 및 검토 결과 내보내기 |
+| `GET /preserved/{source_id}` | plan 4 보존 본문 조회 |
+| `GET /blocks/{block}/intake`, `GET/POST /blocks/{block}/intake/{sid}` | VWP 제출 접수 대기 목록·상세 조회 및 MEMBER 범위 확정 |
+| `GET/POST /blocks/{block}/versions/{version}[/reports/{report}]/delete-preview`, `/delete` | 버전·보고서 물리 삭제 범위 미리보기 및 확정 삭제 |
+| `GET /ai/jobs`, `POST /ai/jobs/{job_id}/{cancel,resume,retry-unknown,delete}` | 내 AI 작업 현황 조회·취소·재개·미확인 배치 복구·실행 기록 삭제 |
+| `GET /circuit/{status,search}`, `POST /circuit/{cone,ai-analyze}` | 버전/보고서 스코프 회로 Cone 상태·검색·슬라이싱 및 AI 회로 분석 |
 
-report 경로는 `/api/workbench/blocks/{block}/versions/{version}/reports/{report}`다. 변경 요청은 기존 SSO 쿠키와 `X-Sanity-Request: 1`을 사용하며 Origin/현재 권한 검사를 유지한다. 운영에는 합성 로그인·참고 엔진 proposal/task·보고서 전체 판정 endpoint를 노출하지 않는다. PoR은 `/api/workbench/blocks/{block}/por`에서 조회·명시적으로 지정한다.
+보고서 기준 경로는 `/api/workbench/blocks/{block}/versions/{version}/reports/{report}`이며, `ai/jobs/*`와 `intake`/`por`/`versions/{version}/delete*`는 `/api/workbench` 또는 블록/버전 스코프 아래에 위치한다(`circuit/*`는 버전 스코프와 보고서 스코프 별칭 모두 제공). 변경 요청은 기존 SSO 쿠키와 `X-Sanity-Request: 1`을 사용하며 Origin/현재 권한 검사를 유지한다. 운영에는 합성 로그인·참고 엔진 proposal/task·보고서 전체 판정 endpoint를 노출하지 않는다. PoR은 `/api/workbench/blocks/{block}/por`에서 조회·명시적으로 지정한다.
 
-모델 호출은 OA의 별도 관리 프로세스 `oa.ai_worker`가 수행하고 네트워크 동안 DB 트랜잭션을 열어 두지 않는다. 현재는 전체 report/그룹이 모델 입출력 한도에 들어가는 첫 순환이며 초과·잘림을 명시적으로 실패시킨다. 아래 대량 참고 엔진의 분할/재개는 실제 OA 모델의 COMMON-05 분할·통합 구현이 아니다. 사례 검색은 단어/한글 n-gram 기반이고 실제 의미 판단 품질·개선은 사내 독립 평가가 필요하다.
+모델 호출은 듀얼 사이트 `oa.ai_worker`(`--site oa`는 OA 직접 연결용, `--site vwp`는 VWP 연결용)가 수행하고 네트워크 동안 DB 트랜잭션을 열어 두지 않는다. 단일 호출 외에도 COMMON-05의 선택형 [전체 로그 배치 분류·그룹 판정·보존 본문 분석](BATCHED_CLUSTERING.md)과 전역 슬롯 기반 [롤링 병렬 배치](PARALLEL_BATCHES.md)가 공통 코드로 구현되어 있으며, 한도 초과·잘림은 명시적으로 실패시킨다. 아래 대량 참고 엔진의 분할/재개는 독립 합성 `/workspace`의 결정적 참고 엔진이며 운영 OA AI 배치와 구분한다. 사례 검색은 `lexical-shared-confirmed-knowledge-v4` 기반이고 실제 의미 판단 품질·개선(COMMON-06)은 사내 독립 평가가 필요하다.
 
 <a id="사용-흐름"></a>
 ## 독립 합성 환경의 사용 흐름
@@ -79,11 +89,11 @@ PoR은 블록의 NET_VER·REVISION·PRE/POST 버전을 참조하며 ECO나 검�
 검색·도구/결과 필터·25건 페이지는 선택한 항목 안에서만 적용한다. 항목을 바꾸면 검색/필터/페이지를 초기화하며,
 선택 항목은 URL의 `item`에 기록해 새로고침 후 복원한다. 원본 report와 PoR은 변경하지 않는다.
 알 수 없는 item ID는 그대로 표시하며, ID가 없는 과거 자료는 `항목 미분류`로 분리한다. 도구명으로 item을 추정하지 않는다.
-공통 테마는 승인된 Shadcn Studio 시안을 기반으로 밝은 회색 바탕과 차콜 포인트 `#272b35`를 사용한다.
+공통 테마는 `global-shell.css`의 캔버스 `#f5f8fd`와 파란색 포인트 `#2563d4`(light/dark 지원)를 사용한다.
 로그인·권한 신청·관리자·프로젝트·블록·버전/PoR·검사 대장도 같은 컴포넌트와 테마를 공유한다.
-검토 화면은 프로젝트·보고서 맥락 / 그룹 / 로그 표·선택 원문 / 근거·판정의 네 영역이며 모바일에서는 세로로 연결한다.
+검토 화면은 데스크톱 전용(2026-12-07 정책: **`1920×1080` 단일 해상도 검증**, 모바일 미검증)으로 프로젝트·보고서 맥락 / 그룹 / 로그 표·선택 원문 / 근거·판정의 네 영역을 배치한다.
 그룹 순번은 현재 분류 개정 내 원래 순서를 사용해 검색·필터·페이지 이동 후에도 유지한다. 분류가 편집되면 순서는 바뀔 수 있다.
-원본 도구 결과, AI 제안, 사람의 확정 판정은 모바일에서도 독립적으로 표시한다.
+원본 도구 결과, AI 제안, 사람의 확정 판정은 항상 독립적으로 표시한다.
 운영 SSO와 API 경로·권한·DB 저장·AI 작업 계약은 화면 개편 전과 같다.
 
 ## 구현 범위와 저장 계약
@@ -94,16 +104,15 @@ PoR은 블록의 NET_VER·REVISION·PRE/POST 버전을 참조하며 ECO나 검�
 - [sanity_ai_jobs.py](sanity_ai_jobs.py), [ai_worker.py](ai_worker.py), [sanity_ai_model.py](sanity_ai_model.py): 영속 OA AI 작업·전체 입력 호출·검증 결과 반영.
 - [sanity_ai_cases.py](sanity_ai_cases.py), [sanity_ai_contracts.py](../common/sanity_ai_contracts.py): 현재 확정 사례 검색/유효성 확인과 직접 근거 판정 V2.
 - [workspace_app.py](../devtools/workspace_app.py): 명시적인 독립 테스트 실행 진입점. 회사 `.env`를 읽지 않는다.
-- [Workspace.tsx](dashboard/src/Workspace.tsx): 하나의 로그인 상태로 프로젝트/버전/검사/이력을 연결한 화면.
+- [Workspace.tsx](dashboard/src/features/workspace/Workspace.tsx): 하나의 로그인 상태로 프로젝트/버전/검사/이력을 연결한 화면.
 - [005_workspace.sql](../db/005_workspace.sql): 기존 OA 테이블의 관리 레코드 확장. 네 테이블을 유지한다.
 - [006_workspace_reviews.sql](../db/006_workspace_reviews.sql): 독립 사용자 판정·불변 사례/제안과 참조 FK.
 - [sanity_workspace_review.py](sanity_workspace_review.py), [sanity_review_advice.py](../common/sanity_review_advice.py): 사례 저장·개정/참조 검사와 확정 조건 적용.
-- [WorkspaceReview.tsx](dashboard/src/WorkspaceReview.tsx): 사용자 판정·조건 확정·제안/사례/이력 화면.
+- [WorkspaceReview.tsx](dashboard/src/features/workspace/WorkspaceReview.tsx): 사용자 판정·조건 확정·제안/사례/이력 화면.
 - [007_workspace_pipeline.sql](../db/007_workspace_pipeline.sql): 분류 개정과 그룹 판정을 원본/버전/확정 분류 event에 연결.
 - [008_submissions.sql](../db/008_submissions.sql), [submission_receiver.py](submission_receiver.py), [sanity_workspace_sources.py](sanity_workspace_sources.py): V2 source staging/전체 검증·PRE 참조/재검사·최신/이력·전체 로그 페이지와 접수 응답. 원본 파일은 VWP에 보관한다.
 - [sanity_workspace_clustering.py](sanity_workspace_clustering.py), [sanity_workspace_group_review.py](sanity_workspace_group_review.py): 두 단계의 저장·참조·재검토 검사.
-- [WorkspacePipeline.tsx](dashboard/src/WorkspacePipeline.tsx): 분리·병합·분류 확정과 그룹 판정 화면.
-- [WorkspaceWorkbench.tsx](dashboard/src/WorkspaceWorkbench.tsx), [sanity_workspace_pipeline.py](sanity_workspace_pipeline.py): 순차 작업 화면·페이지 조회·서버 편집·재개 가능한 분류 작업.
+- [WorkspaceWorkbench.tsx](dashboard/src/features/workspace/WorkspaceWorkbench.tsx), [sanity_workspace_pipeline.py](sanity_workspace_pipeline.py): 순차 작업 화면·페이지 조회·서버 편집·재개 가능한 분류 작업(이전 `WorkspacePipeline.tsx`는 `WorkspaceWorkbench.tsx`와 형제 컴포넌트인 `WorkbenchGroupTree.tsx`, `GroupRationale.tsx`, `GroupTriageMatrix.tsx` 등으로 통합됨).
 - [sanity_large_samples.py](../devtools/sanity_large_samples.py), [seed_large_workspace.py](../tools/seed_large_workspace.py): 도구별 단일 report의 로그 10,000건/100,000건을 실제 공개 참고 parser로 추출한 합성 자료. 기존 자료를 덮어쓰지 않는다.
 
 신규 `WS_CONFIG/USER/SESSION/PROJECT/BLOCK/VERSION/POR/POR_EVENT/REPORT`는 OA 전용 관리 레코드다.
@@ -185,7 +194,7 @@ PoR 변경은 검사 원문·판정·다른 블록의 PoR을 수정하지 않는
 아래 독립 합성 참고 엔진의 자원 보호 예산은 report JSON 128MiB, 로그/그룹 각각 1,000,000개, 분류 사례 1,000건·사례 로그 합계 1,000,000개·사례 원본 JSON 합계 128MiB다. 바이트 예산이 먼저 제한할 수 있다.
 report/사례 바이트와 사례 전체 건수는 큰 payload를 가져오기 전에 DB에서 검사한다. 그룹 판정 사례는 최대 100,000건이며 화면에는 최근/참고 사례 50건을 구분해 표시한다.
 모든 입력을 처리할 수 없는 경우 한도 오류로 중단하며 일부만 처리해 확정하지 않는다. 한 초안의 참조 사례도 최대 100건이다.
-서버 편집 명령 요청은 최대 16MiB, 다른 분류 요청은 4MiB이며 기존 판정/PoR 요청은 16KiB 한도를 유지한다. 주 화면은 전체 구성 전송 대신 ID를 명시한 서버 편집 명령을 사용한다.
+서버 편집 명령 요청(`/clustering/operations`)은 최대 16MiB, 다른 `/clustering*` 요청은 4MiB다. 그 외 요청 본문 한도는 독립 합성 `/workspace/api`의 기존 판정/PoR 요청이 16KiB이며, 운영 `oa/dashboard_api.py`의 `/api/workbench/*`는 기본 64KiB(단 `/rationale`, 일괄 판정·근거 `/review/ai-batch`·`/review/bulk-adopt`·`/review/carry-over`·`/evidence/bulk`, `/quick-analyze`, `/circuit/{cone,ai-analyze}`는 256KiB)를 적용한다. 주 화면은 전체 구성 전송 대신 ID를 명시한 서버 편집 명령을 사용한다.
 이 예산 안의 모든 크기에 대한 시간/메모리 보장을 뜻하지 않는다.
 OA 응답은 페이지로 제한하지만 서버는 요청마다 해당 report JSON과 현재 구성을 읽어 전체 검증한다. 서버 메모리·조회 비용은 원본 크기에 비례한다. 원본을 일정 메모리로 스트리밍 처리하는 구현이나 동시 10명의 대형 report 부하 보장은 아니다. 더 큰 원문·긴 로그·동시 요청의 운영 예산은 실제 서버에서 측정하고 공통 코드 변경이 필요하면 외부 설계 AI가 검토한다.
 
@@ -322,7 +331,7 @@ AI는 초안만 저장한다. 기존 확정을 새 초안으로 대체하면 과
 검토 중에는 블록/버전 선택·PoR 요약·항목 목록의 중복 표시를 줄이고 보고서 맥락·두 단계·그룹/로그 두 영역을 제공한다.
 **검사 대장으로** 돌아가면 기존 버전/PoR 기능을 다시 사용할 수 있다. 설정·출처·원본 검색·이력은 접힌 상태에서 시작한다.
 키보드는 로그 손잡이에서 Space/Enter → ↑/↓로 그룹 선택 → Enter 이동, Escape 취소다. 선택 로그 이동 버튼도 사용할 수 있다.
-모바일은 손잡이에서 터치 드래그하며 화면 위/아래 가장자리와 그룹 목록 안쪽에서 자동 스크롤한다. 나머지 로그 영역은 일반 스크롤을 유지한다.
+사내 데스크톱 전용 시스템(2026-12-07 정책)으로 UI 검증은 데스크톱 **`1920×1080` 단일 해상도**에서만 수행하며 모바일 viewport·터치 시나리오는 검증 대상에 포함하지 않는다.
 같은 그룹/대상 밖 드롭·취소는 쓰지 않는다. 읽기 전용/과거 구성/AI·참고 작업 진행 중에는 손잡이를 제공하지 않는다.
 저장 응답이 유실된 동일 조작은 같은 UUID로 재시도하고, 개정 충돌은 최신 상태를 불러온다. 소속 변경은 기존 `MOVE` API이며 원본/PoR을 수정하지 않는다.
 
@@ -337,8 +346,8 @@ task는 요청 UUID/command·고정 원본/기준 해시·기대 분류 개정·
 | API | 반환/쓰기 범위 |
 |---|---|
 | `GET /workbench` | 원문/records/전체 소속/과거 snapshot을 제외한 현재 metadata·진행·전체 요약 |
-| `GET /clustering/groups` | `expected_revision`, offset/limit, search, status, rationale_status로 그룹 요약 조회. 기본 25개, 최대 100개 |
-| `GET /clustering/records` | `expected_revision`, 선택 group_id, 검색/페이지의 원본 근거. 기본 50건, 최대 100건 |
+| `GET /clustering/groups` | `expected_revision`, offset/limit, search, status, rationale_status로 그룹 요약 조회. 합성은 기본 25개·최대 100개; 운영 `/api/workbench/*`는 최대 **200개**(`limit <= 200`)와 `sort`(`COUNT`) 및 `UNREVIEWED`·`PENDING` 상태 필터 지원 |
+| `GET /clustering/records` | `expected_revision`, 선택 group_id, 검색/페이지의 원본 근거. 기본 50건, 최대 100건; 운영 `/api/workbench/*`는 추가 필터(`code`, `mode`, `severity`, `check_status`, `diff_status`, `baseline_report_id`, `hierarchy_prefix`, `pattern_key`) 지원 |
 | 위 두 GET의 `event_id` | 같은 report의 불변 과거 분류를 읽기 전용 페이지로 조회 |
 | `GET /groups/{group_id}/rationale` | `expected_revision` 또는 과거 `event_id`, 현재 근거·대표 원본·참고 사례와 이력 페이지(offset/limit, 기본 10, 최대 25). 그룹 밖 대표 ID는 원문 연결하지 않음 |
 | `POST /groups/{group_id}/rationale` | `SAVE`(본문/대표 ID/참고 그룹 + 수정 이유, `reviewed` 선택) 또는 `ACCEPT`(기존 근거 명시적 재채택). 새 분류 개정 생성, UUID 재전달 안전 |
@@ -353,8 +362,8 @@ task는 요청 UUID/command·고정 원본/기준 해시·기대 분류 개정·
 그룹 snapshot의 label·record_count와 모든 판정/참조 정보는 유지하며 실제 구성원은 고정된 분류 개정의 페이지에서 조회한다.
 기존 전체 snapshot 응답 API는 호환성을 위해 유지하되 새 화면의 초기 조회에는 사용하지 않는다.
 
-이 분할 처리는 **현재 OA의 결정적 참고 엔진**이다. 사내 OA/VWP 모델의 대량 호출·사례 검색·실행/저장은 아직 연결되지 않았다.
-현장의 문맥/토큰/호출 제한에 맞춘 SDK 작업 연결은 [사내 분류 인계](../vwp_bridge/CLUSTERING_INTEGRATION.md)와 외부 설계 AI 검토를 거친다.
+위 task 분할 처리(`/clustering/tasks`, `/tasks/step`)는 **독립 합성 `/workspace`의 결정적 참고 엔진**이다. 운영 OA/VWP 모델의 대량 전체 로그 분할·그룹 판정·보존 본문 통합과 롤링 병렬 실행은 별도 공통 코드([배치 계약](BATCHED_CLUSTERING.md), [병렬 배치](PARALLEL_BATCHES.md), `oa.ai_worker --site oa|vwp`)로 구현되어 있으며, 실제 사내 모델 품질·처리는 현장 평가 대상이다.
+VWP 회사 어댑터 연동 규약은 [사내 분류 인계](../vwp_bridge/CLUSTERING_INTEGRATION.md)를 따른다.
 
 대용량 합성 자료는 기존 1,000개와 별도로 추가한다. 각 파일에 로그 10,000건 또는 100,000건을 포함하며 공개 참고 parser의 전체 건수·원문 위치를 검사한다. 합성 생성기의 100,000건 선택지는 검증 자료의 크기이며 업무 입력의 상한이 아니다.
 실제 사내 report 형식/모델 정확도 검증으로 표시하지 않는다. 이미 같은 ID가 있으면 원문을 덮어쓰지 않고 동일성을 검사한다.
@@ -420,7 +429,7 @@ API 경로는 `/workspace/api/blocks/{block}/versions/{version}/reports/{report}
 
 예외는 판정의 기본 `reason`과 별도로 저장하고 현재 판정·이력·AI 인용/참고 사례에 표시한다. 일반 판정은 `exception=null`이다. 과거 키가 없는 행은 예외 여부가 기록되지 않은 상태이며 도구 FAIL→사람 PASS나 기존 `reusable` 값에서 예외를 추정하지 않는다. API의 exception 객체는 정확히 `rule`, `reason`, `conditions` 세 문자열만 허용한다. 필드 누락·추가·잘못된 자료형·공백·길이 초과는 거부한다. 보류 또는 `reusable=true`와 예외를 함께 저장하는 요청은 `INVALID_EXCEPTION`이다. 구조 오류는 API 입력 검사에서 `INVALID_REQUEST`로 거부할 수 있다.
 
-운영 `POST /api/workbench/blocks/{block}/versions/{version}/reports/{report}/groups/{group}/review`는 기존 기대 판정/분류 개정·UUID·선택 AI 제안 ID와 함께 다음처럼 저장한다. 아래는 합성 예시이며 실제 사내 규칙이나 예외 승인이 아니다.
+운영 `POST /api/workbench/blocks/{block}/versions/{version}/reports/{report}/groups/{group}/review`는 기존 기대 판정/분류 개정·UUID·선택 AI 제안 ID·선택 `register_evidence`(기본 `false`, UI PASS/FAIL 저장 체크박스로 선택 가능)와 함께 다음처럼 저장한다. 아래는 합성 예시이며 실제 사내 규칙이나 예외 승인이 아니다.
 
 ```json
 {
@@ -534,7 +543,7 @@ Cygnus GPU에 로그 4개씩 가진 분류 원본/후속 보고서 2개를 추�
 ```bash
 .venv/bin/python tools/seed_drag_qa.py --config /path/to/private-8003-qa-runtime.json
 cd oa/dashboard
-npx playwright test --config playwright.drag.config.ts
+npm run test:drag
 ```
 
 `qa-log-drag-single`, `qa-log-drag-cancel` 두 report에 각 120건을 추가한다. 기존 report가 다르면 교체를 거부하며, 테스트는 이 QA report의 분류만 새 개정으로 시작한다. 실제 단일 이동·저장/새로고침·원본/PoR 불변과 같은 그룹/외부/취소 시 write 0회·TOP 읽기 전용 경계를 확인한다.

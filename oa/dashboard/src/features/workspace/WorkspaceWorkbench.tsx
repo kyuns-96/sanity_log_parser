@@ -1,3 +1,4 @@
+import { isTypingTarget, shortcutKey } from '@/lib/shortcuts'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Check, CircuitBoard, FileDown, GripVertical, LoaderCircle, Pencil, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -345,9 +346,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     if (!data?.current) return
     function onKeyDown(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey || editor) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) return
-      const key = e.key.toLowerCase()
+      if (isTypingTarget(e)) return
+      const key = shortcutKey(e)
       if (key === 'm') {
         e.preventDefault()
         setViewMode(prev => prev === 'detail' ? 'matrix' : 'detail')
