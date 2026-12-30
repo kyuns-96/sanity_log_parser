@@ -110,6 +110,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Timing CSV / report_timing parsers + DATIM1 v1 & DATIM2 CDC/CAS encoders
     m.add_function(wrap_pyfunction!(timing_rs::parse_timing_endpoints_csv_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::parse_native_report_timing_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(timing_rs::parse_atlas_sta_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::encode_timing_pack_v1_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::build_timing_pack_v2_cdc_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::validate_timing_pack_headers_batch_rs, m)?)?;

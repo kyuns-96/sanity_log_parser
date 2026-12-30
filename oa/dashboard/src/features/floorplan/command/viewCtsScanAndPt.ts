@@ -429,6 +429,14 @@ export async function executeViewCtsScanAndPtAction(
         reportText: action.reportText,
         importMode: action.importMode,
         stageIndex: action.stageIndex,
+        scenario: action.scenario,
+        mode: action.mode,
+        checkType: action.checkType,
+        cause: action.cause,
+        topN: action.topN,
+        heatmap: action.heatmap,
+        showBundles: action.showBundles,
+        showClockPaths: action.showClockPaths,
       })
       record(res.ok, res.detail)
       return

@@ -762,19 +762,20 @@ def ingest_timing_pack(
             for p in raw_parts:
                 sh = str(p["sha256"]).lower()
                 cinfo = cas_map[sh]
-                resolved_parts.append(
-                    {
-                        "part_no": int(p["part_no"]),
-                        "artifact_id": str(cinfo["id"]),
-                        "sha256": sh,
-                        "byte_length": int(p["byte_length"]),
-                        "endpoint_count": int(p.get("endpoint_count") or 0),
-                        "trace_count": int(p.get("trace_count") or 0),
-                        "scenario": str(p.get("scenario") or ""),
-                        "check_type": str(p.get("check_type") or ""),
-                        "path_group": str(p.get("path_group") or ""),
-                    }
-                )
+                rp_item: dict[str, Any] = {
+                    "part_no": int(p["part_no"]),
+                    "artifact_id": str(cinfo["id"]),
+                    "sha256": sh,
+                    "byte_length": int(p["byte_length"]),
+                    "endpoint_count": int(p.get("endpoint_count") or 0),
+                    "trace_count": int(p.get("trace_count") or 0),
+                    "scenario": str(p.get("scenario") or ""),
+                    "check_type": str(p.get("check_type") or ""),
+                    "path_group": str(p.get("path_group") or ""),
+                }
+                if p.get("is_envelope") or (rp_item["scenario"] == "__ALL_WORST__" and rp_item["path_group"] == "__ENVELOPE__"):
+                    rp_item["is_envelope"] = True
+                resolved_parts.append(rp_item)
 
         art_meta: dict[str, Any] = {
             "format": "DATIM2" if is_v2 else "DATIM1",
@@ -842,6 +843,8 @@ def ingest_timing_pack(
         }
         if resolved_parts is not None:
             pack_ref["part_count"] = len(resolved_parts)
+            pack_ref["envelope_part_count"] = int(meta.get("envelope_part_count") or sum(1 for p in resolved_parts if p.get("is_envelope")))
+            pack_ref["envelope_endpoint_count"] = int(meta.get("envelope_endpoint_count") or sum(p["endpoint_count"] for p in resolved_parts if p.get("is_envelope")))
             pack_ref["parts"] = resolved_parts
 
         qor_dicts = [r.model_dump(mode="python") for r in body.qor_rows] if body.qor_rows is not None else None

@@ -130,7 +130,7 @@ export function TimingUploadDialog({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
-  const cliCmd = `bin/timing --project "${projectName}" --block "${blockName}" --net-ver ${netVer} --revision ${rev} --layout ${layout} --eco-num ${ecoNum} --register-version --tool ${tool} --time-unit ${unit} --qor-report ${scenario}=qor.rpt --timing-report ${scenario}=setup.rpt`
+  const cliCmd = `# 1) PrimeTime 세션 50개 추출 (vwp/timing/export_atlas_sta.tcl)\n#    ATLAS_SESSION_LIST=./sessions.tsv ATLAS_OUT_DIR=./atlas_sta_out pt_shell -f vwp/timing/export_atlas_sta.tcl\n# 2) Rust 병렬 파싱 + DATIM2 CAS 증분 업로드 (Launch/Data/Capture 100%)\nbin/timing --project "${projectName}" --block "${blockName}" --net-ver ${netVer} --revision ${rev} --layout ${layout} --eco-num ${ecoNum} --register-version --tool ${tool} --time-unit ${unit} --sta-dir ./atlas_sta_out`
 
   function copyCli() {
     void copyTextToClipboard(cliCmd).then(ok => {

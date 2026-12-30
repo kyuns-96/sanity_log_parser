@@ -4,11 +4,17 @@ import {
   ChevronRight,
   ClipboardPaste,
   Crosshair,
+  Database,
+  ExternalLink,
   Eye,
   EyeOff,
+  Flame,
+  GitFork,
+  Layers,
   Paintbrush,
   Route,
   Scan,
+  Star,
   Trash2,
   X,
 } from 'lucide-react'
@@ -30,6 +36,8 @@ import {
   shortPtName,
   type ResolvedPtTimingPath,
 } from '../ptTiming'
+import { STA_ROOT_CAUSE_LABELS, type StaHeatmapMetric, type StaRootCause } from '../staFloorplanAnalysis'
+import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import type { BistVisualGroup, CellLabelMode, CellLegendItem } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import { formatArea, formatUm } from './helpers'
@@ -60,6 +68,7 @@ export interface FloatingCtsAndPtPanelsProps {
   visiblePtPaths: ResolvedPtTimingPath[]
   ptResolvedCount: number
   ptViolatedCount: number
+  staCtrl?: FloorplanStaController
   ptDefaultRight: number
   ptLegendZIndex: number
   ptPanelOpen: boolean
@@ -131,6 +140,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
   visiblePtPaths,
   ptResolvedCount,
   ptViolatedCount,
+  staCtrl,
   ptDefaultRight,
   ptLegendZIndex,
   ptPanelOpen,
@@ -363,7 +373,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
           )
         })()}
 
-        {resolvedPtPaths.length > 0 && (
+        {(resolvedPtPaths.length > 0 || staCtrl?.active || (ptPanelOpen && staCtrl?.matched)) && (
           <FloatingLegendPanel
             storageKey="design_atlas.fp.pt_timing.v1"
             className="fp-pt-panel"
@@ -371,7 +381,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             title={
               <span className="fp-pt-panel-title">
                 <Route size={13} aria-hidden="true" />
-                PT Timing
+                {staCtrl?.active ? 'STA · PT Timing' : 'PT Timing'}
               </span>
             }
             count={`${visiblePtPaths.length}/${resolvedPtPaths.length}`}
@@ -380,10 +390,10 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             topInset={subbarHeight}
             defaultTop={12}
             defaultRight={ptDefaultRight}
-            defaultMaxWidth={368}
-            defaultMaxHeightRatio={0.62}
-            minWidth={268}
-            minHeight={150}
+            defaultMaxWidth={396}
+            defaultMaxHeightRatio={0.68}
+            minWidth={286}
+            minHeight={160}
             zIndex={ptLegendZIndex}
             onFocus={() => focusLegend('pt')}
             collapsed={!ptPanelOpen}
@@ -394,6 +404,149 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
             onInteractingChange={handleLegendInteracting}
           >
+            {staCtrl?.matched && (
+              <div className="fp-sta-db-box">
+                <div className="fp-sta-db-head">
+                  <span className="fp-sta-db-badge" title={`DB STA 자동 연결 (${staCtrl.matchKind})`}>
+                    <Database size={11} aria-hidden="true" />
+                    DB STA · {staCtrl.scenarioCount}시나리오
+                  </span>
+                  <span className="fp-sta-db-kpi">
+                    {staCtrl.setupWnsPs !== null && <>S <b>{staCtrl.setupWnsPs.toFixed(0)}ps</b>({staCtrl.setupNvp})</>}
+                    {staCtrl.holdWnsPs !== null && <> · H <b>{staCtrl.holdWnsPs.toFixed(0)}ps</b>({staCtrl.holdNvp})</>}
+                  </span>
+                  {staCtrl.onOpenTimingPage && (
+                    <button
+                      type="button"
+                      className="fp-pt-mini-btn"
+                      title="Timing · STA 상세 페이지로 이동"
+                      onClick={staCtrl.onOpenTimingPage}
+                    >
+                      <ExternalLink size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {!staCtrl.active ? (
+                  <button
+                    type="button"
+                    className="fp-pt-ctrl-btn is-primary fp-sta-load-btn"
+                    disabled={staCtrl.loading}
+                    onClick={() => void staCtrl.loadFromDb({ openPanel: true })}
+                  >
+                    <Database size={12} aria-hidden="true" />
+                    {staCtrl.loading ? 'DATIM2 로드 중…' : 'DB STA 위반 경로 불러오기 (ALL_WORST)'}
+                  </button>
+                ) : (
+                  <div className="fp-sta-filters">
+                    <div className="fp-sta-row">
+                      {staCtrl.availableVersions.length > 1 && (
+                        <select
+                          className="fp-sta-select"
+                          aria-label="STA 버전 선택"
+                          value={staCtrl.selectedSummaryId}
+                          onChange={e => void staCtrl.selectVersion(e.target.value)}
+                        >
+                          {staCtrl.availableVersions.filter(v => v.has_pack).map(v => (
+                            <option key={v.id} value={v.id}>{v.version_label}</option>
+                          ))}
+                        </select>
+                      )}
+                      <select
+                        className="fp-sta-select"
+                        aria-label="STA 시나리오"
+                        value={staCtrl.scenario}
+                        onChange={e => staCtrl.setScenario(e.target.value)}
+                      >
+                        {staCtrl.hasEnvelope && <option value="__ALL_WORST__">★ ALL_WORST (전체 최악)</option>}
+                        <option value="ALL">전체 시나리오 ({staCtrl.scenarios.length})</option>
+                        {staCtrl.scenarios.map(sc => (
+                          <option key={sc} value={sc}>{sc}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="fp-sta-row">
+                      {staCtrl.modes.length > 1 && (
+                        <select
+                          className="fp-sta-select is-sm"
+                          aria-label="Mode 필터"
+                          value={staCtrl.modeFilter}
+                          onChange={e => staCtrl.setModeFilter(e.target.value)}
+                        >
+                          <option value="ALL">전 Mode</option>
+                          {staCtrl.modes.map(m => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      )}
+                      <div className="fp-label-seg" role="group" aria-label="Setup/Hold 필터">
+                        {(['all', 'setup', 'hold'] as const).map(ck => (
+                          <button
+                            key={ck}
+                            type="button"
+                            className={staCtrl.checkFilter === ck ? 'is-on' : undefined}
+                            onClick={() => staCtrl.setCheckFilter(ck)}
+                          >
+                            {ck === 'all' ? 'All' : ck === 'setup' ? 'Setup' : 'Hold'}
+                          </button>
+                        ))}
+                      </div>
+                      <select
+                        className="fp-sta-select is-sm"
+                        aria-label="원인 필터"
+                        value={staCtrl.causeFilter}
+                        onChange={e => staCtrl.setCauseFilter(e.target.value as StaRootCause)}
+                      >
+                        {(Object.keys(STA_ROOT_CAUSE_LABELS) as StaRootCause[]).map(c => (
+                          <option key={c} value={c}>
+                            {STA_ROOT_CAUSE_LABELS[c]} ({staCtrl.causeCounts[c] ?? 0})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="fp-sta-row fp-sta-overlays-row">
+                      <select
+                        className="fp-sta-select is-sm"
+                        aria-label="STA 히트맵"
+                        value={staCtrl.heatmapMetric}
+                        onChange={e => staCtrl.setHeatmapMetric(e.target.value as StaHeatmapMetric)}
+                      >
+                        <option value="off">히트맵 끔</option>
+                        <option value="wns">히트맵: WNS</option>
+                        <option value="tns">히트맵: TNS</option>
+                        <option value="nvp">히트맵: NVP</option>
+                      </select>
+                      <button
+                        type="button"
+                        className={`fp-pt-ctrl-btn${staCtrl.showBundles ? ' is-primary' : ''}`}
+                        title="매크로/영역 간 Critical Path 번들 화살표 표시"
+                        onClick={() => staCtrl.setShowBundles(!staCtrl.showBundles)}
+                      >
+                        <Layers size={11} aria-hidden="true" />번들
+                      </button>
+                      <button
+                        type="button"
+                        className={`fp-pt-ctrl-btn${staCtrl.showClockPaths ? ' is-primary' : ''}`}
+                        title="Launch Clock(파랑) · Capture Clock(청록) · Common Point(금색) 오버레이"
+                        onClick={() => staCtrl.setShowClockPaths(!staCtrl.showClockPaths)}
+                      >
+                        <GitFork size={11} aria-hidden="true" />Clock L/C
+                      </button>
+                      <select
+                        className="fp-sta-select is-xs"
+                        aria-label="표시 경로 상한"
+                        value={staCtrl.topN}
+                        onChange={e => staCtrl.setTopN(Number(e.target.value))}
+                      >
+                        {[20, 40, 80, 150].map(n => <option key={n} value={n}>Top {n}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                )}
+                {staCtrl.error && <div className="fp-sta-err">{staCtrl.error}</div>}
+              </div>
+            )}
+
             <div className="fp-pt-panel-controls">
               <button
                 type="button"
@@ -567,11 +720,20 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       {distUm !== null ? (
                         <span>
                           거리 <b>{formatUm(distUm)} µm</b>
+                          {rp.detourRatio !== null && rp.detourRatio >= 1.4 && ` (${rp.detourRatio}×)`}
                           {rp.sameLocation && ' (동일 계층)'}
                         </span>
                       ) : (
                         <span className="is-warn">현재 블록에서 좌표를 찾지 못함</span>
                       )}
+                      {(() => {
+                        const rc = staCtrl?.rootCauseMap.get(rp.path.id)
+                        return rc ? (
+                          <span className={`fp-sta-cause-chip is-${rc.cause}`} title={rc.reason}>
+                            <Flame size={10} aria-hidden="true" />{rc.reason}
+                          </span>
+                        ) : null
+                      })()}
                       {rp.path.arrivalTime !== null && (
                         <span>Arr <b>{formatPtTime(rp.path.arrivalTime, rp.path.timeUnit)}</b></span>
                       )}
@@ -608,11 +770,13 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       <div className="fp-pt-stages">
                         {rp.stages.map((rs, si) => {
                           const hasCoord = rs.resolved.x !== null && rs.resolved.y !== null
+                          const sec = rs.stage.section
+                          const secTag = sec === 'launch_clock' ? 'LC' : sec === 'capture_clock' ? 'CC' : sec === 'data' ? 'D' : ''
                           return (
                             <button
                               key={`${rp.path.id}-st-${si}`}
                               type="button"
-                              className={`fp-pt-stage-row${hasCoord ? ' is-clickable' : ''}`}
+                              className={`fp-pt-stage-row${hasCoord ? ' is-clickable' : ''}${sec ? ` is-sec-${sec}` : ''}${rs.stage.isCommonPoint ? ' is-common' : ''}`}
                               disabled={!hasCoord}
                               title={`${rs.stage.point}${rs.stage.cellType ? ` (${rs.stage.cellType})` : ''}${hasCoord ? ` · (${formatUm(rs.resolved.x!)}, ${formatUm(rs.resolved.y!)}) µm — 클릭하여 이동` : ''}`}
                               onClick={() => {
@@ -621,10 +785,14 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                                 }
                               }}
                             >
-                              <span className="fp-pt-stage-pt">{shortPtName(rs.stage.point, 26)}</span>
-                              <span className="fp-pt-stage-num">{rs.stage.incr !== null ? rs.stage.incr.toFixed(3) : '—'}</span>
+                              <span className="fp-pt-stage-pt">
+                                {secTag && <em className={`fp-pt-sec-pill is-${sec}`}>{secTag}</em>}
+                                {rs.stage.isCommonPoint && <Star size={10} className="fp-pt-cp-star" aria-label="Common Point" />}
+                                {shortPtName(rs.stage.point, 24)}
+                              </span>
+                              <span className="fp-pt-stage-num">{rs.stage.incr !== null ? rs.stage.incr.toFixed(1) : '—'}</span>
                               <span className="fp-pt-stage-num is-arr">
-                                {rs.stage.arrival !== null ? rs.stage.arrival.toFixed(3) : '—'}
+                                {rs.stage.arrival !== null ? rs.stage.arrival.toFixed(1) : '—'}
                                 {rs.stage.edge ? ` ${rs.stage.edge}` : ''}
                               </span>
                             </button>

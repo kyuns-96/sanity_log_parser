@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { formatProjectOptionLabel, useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
+import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Toast } from '@/components/ui/toast'
-import { createMultiArtifactSliceFetcher } from '../floorplan/packSliceClient'
-import { decodeDatim2PackFromParts, decodeDatimPack } from './timingBinaryPack'
+import { fetchDatimPackOnDemand, hasEnvelopeParts, makeDatimTransport } from './timingBinaryPack'
 import { TimingQorMatrix } from './TimingQorMatrix'
 import { TimingEndpointsAndTrace } from './TimingEndpointsAndTrace'
 import { TimingTrendCompare } from './TimingTrendCompare'
@@ -28,6 +28,7 @@ type TimingTab = 'qor' | 'endpoints' | 'trend'
 export default function TimingPage() {
   const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
+  const navigate = useDashboardNavigation()
 
   const [workspace, setWorkspace] = useState<TimingWorkspaceResponse | null>(null)
   const [selectedBlockId, setSelectedBlockId] = useState('')
@@ -39,10 +40,12 @@ export default function TimingPage() {
   const [error, setError] = useState('')
 
   const [epJumpFilter, setEpJumpFilter] = useState<{ scenario?: string; checkType?: TimingCheckType | 'all'; pathGroup?: string }>({})
+  const [loadedScope, setLoadedScope] = useState<'envelope' | 'all' | string>('envelope')
   const [specDialogOpen, setSpecDialogOpen] = useState(false)
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
 
-  // Client-side decoded DATIM1 cache keyed by artifact_id (zero OA server re-fetch!)
+  // Per-part ArrayBuffer cache + decoded view cache keyed by (artifact_id + scope)
+  const partBufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map())
   const packCacheRef = useRef<Map<string, DecodedTimingPack>>(new Map())
   const [currentPack, setCurrentPack] = useState<DecodedTimingPack | null>(null)
   const [baselinePack, setBaselinePack] = useState<DecodedTimingPack | null>(null)
@@ -115,52 +118,30 @@ export default function TimingPage() {
     return () => { cancelled = true }
   }, [selectedVersionId, auth.request])
 
-  const loadPackByRef = useCallback(async (packRef: TimingPackRef): Promise<DecodedTimingPack> => {
-    const cached = packCacheRef.current.get(packRef.artifact_id)
+  const loadPackByRef = useCallback(async (
+    packRef: TimingPackRef,
+    scope: 'envelope' | 'all' | string = 'envelope',
+  ): Promise<DecodedTimingPack> => {
+    const effScope = scope === 'envelope' && !hasEnvelopeParts(packRef) ? 'all' : scope
+    const cacheKey = `${packRef.artifact_id}::${effScope}`
+    const cached = packCacheRef.current.get(cacheKey)
     if (cached) return cached
-    let decoded: DecodedTimingPack
-    if (packRef.format === 'DATIM2' && packRef.parts && packRef.parts.length > 0) {
-      const parts = packRef.parts
-      let partBuffers: ArrayBuffer[] | null = null
-      try {
-        const fetchMulti = createMultiArtifactSliceFetcher(auth.request)
-        const sliceRes = await fetchMulti(
-          parts.map(p => ({ artifactId: p.artifact_id, slices: [[0, p.byte_length]] as const })),
-        )
-        partBuffers = sliceRes.map((arr, idx) => {
-          const u8 = arr[0]
-          if (!u8) throw new Error(`Missing DATIM2 chunk ${idx}`)
-          const copy = new Uint8Array(u8.byteLength)
-          copy.set(u8)
-          return copy.buffer
-        })
-      } catch {
-        partBuffers = await Promise.all(
-          parts.map(async p => {
-            const blob = await auth.request<Blob>(
-              `/api/timing/artifacts/${encodeURIComponent(p.artifact_id)}/content`,
-              undefined,
-              'blob',
-            )
-            return blob.arrayBuffer()
-          }),
-        )
-      }
-      decoded = await decodeDatim2PackFromParts(partBuffers)
-    } else {
-      const blob = await auth.request<Blob>(
-        `/api/timing/artifacts/${encodeURIComponent(packRef.artifact_id)}/content`,
-        undefined,
-        'blob',
-      )
-      const buf = await blob.arrayBuffer()
-      decoded = await decodeDatimPack(buf)
-    }
-    packCacheRef.current.set(packRef.artifact_id, decoded)
+    const decoded = await fetchDatimPackOnDemand(
+      makeDatimTransport(auth.request),
+      packRef,
+      { scope: effScope },
+      partBufferCacheRef.current,
+    )
+    packCacheRef.current.set(cacheKey, decoded)
     return decoded
   }, [auth.request])
 
-  // Load current version's DATIM1/DATIM2 pack when endpoints or trend tab is active
+  // Reset scope to fast `__ALL_WORST__` envelope whenever switching version
+  useEffect(() => {
+    setLoadedScope('envelope')
+  }, [selectedVersionId])
+
+  // Load current version's DATIM2 pack on demand (envelope first, scenario chunks on click)
   useEffect(() => {
     const packRef = detail?.timing_pack
     if (!packRef?.artifact_id) {
@@ -169,15 +150,16 @@ export default function TimingPage() {
       return
     }
     if (activeTab === 'qor') return
+    const targetScope = activeTab === 'trend' ? (hasEnvelopeParts(packRef) ? 'envelope' : 'all') : loadedScope
     let cancelled = false
     setPackLoading(true)
     setPackError('')
-    void loadPackByRef(packRef)
+    void loadPackByRef(packRef, targetScope)
       .then(p => { if (!cancelled) setCurrentPack(p) })
       .catch(e => { if (!cancelled) setPackError(e instanceof Error ? e.message : 'DATIM 해제 실패') })
       .finally(() => { if (!cancelled) setPackLoading(false) })
     return () => { cancelled = true }
-  }, [detail?.timing_pack, activeTab, loadPackByRef])
+  }, [detail?.timing_pack, activeTab, loadedScope, loadPackByRef])
 
   // Load baseline version's DATIM1/DATIM2 pack on trend tab for client-side ECO diff
   useEffect(() => {
@@ -192,7 +174,8 @@ export default function TimingPage() {
       return
     }
     let cancelled = false
-    void loadPackByRef(basePackRef)
+    const targetScope = hasEnvelopeParts(basePackRef) ? 'envelope' : 'all'
+    void loadPackByRef(basePackRef, targetScope)
       .then(p => { if (!cancelled) setBaselinePack(p) })
       .catch(() => { if (!cancelled) setBaselinePack(null) })
     return () => { cancelled = true }
@@ -246,6 +229,34 @@ export default function TimingPage() {
         path_group: ep.path_group,
       }),
     })
+  }
+
+  function openInFloorplan(opts?: { scenario?: string; checkType?: TimingCheckType | 'all'; endpoint?: string }) {
+    if (!projectId) return
+    const url = new URL(window.location.origin + '/')
+    url.searchParams.set('page', 'floorplan')
+    url.searchParams.set('project', projectId)
+    const targetBlock = project?.blocks?.find(b => b.area_id === selectedBlockId || b.id === selectedBlockId)
+    if (targetBlock?.id || selectedBlockId) {
+      url.searchParams.set('block', targetBlock?.id || selectedBlockId)
+    }
+    if (detail?.native_version_id || detail?.version_id) {
+      url.searchParams.set('version', detail.native_version_id || detail.version_id || '')
+    }
+    if (detail?.eco_num || detail?.design_stage) {
+      url.searchParams.set('eco', detail.eco_num || detail.design_stage || '')
+    }
+    url.searchParams.set('sta_open', '1')
+    if (opts?.scenario && opts.scenario !== 'ALL' && opts.scenario !== '__ALL_WORST__') {
+      url.searchParams.set('sta_scenario', opts.scenario)
+    }
+    if (opts?.checkType && opts.checkType !== 'all') {
+      url.searchParams.set('sta_check', opts.checkType)
+    }
+    if (opts?.endpoint) {
+      url.searchParams.set('sta_ep', opts.endpoint)
+    }
+    void navigate(url.pathname + url.search, auth.session?.user_id).catch(e => setError(String(e)))
   }
 
   const kpi = detail?.kpi
@@ -384,8 +395,10 @@ export default function TimingPage() {
               detail={detail}
               onSelectScenarioGroup={(sc, ct, pg) => {
                 setEpJumpFilter({ scenario: sc, checkType: ct, pathGroup: pg })
+                setLoadedScope(sc === 'ALL' ? (hasEnvelopeParts(detail.timing_pack) ? 'envelope' : 'all') : sc)
                 setActiveTab('endpoints')
               }}
+              onOpenFloorplan={opts => openInFloorplan(opts)}
             />
           )}
 
@@ -394,10 +407,15 @@ export default function TimingPage() {
               pack={currentPack}
               loading={packLoading}
               error={packError}
+              availableScenarios={detail.timing_pack?.scenarios || detail.kpi.scenarios || []}
+              hasEnvelope={hasEnvelopeParts(detail.timing_pack)}
+              loadedScope={loadedScope}
+              onSelectScenarioScope={setLoadedScope}
               initialScenario={epJumpFilter.scenario}
               initialCheckType={epJumpFilter.checkType}
               initialPathGroup={epJumpFilter.pathGroup}
               onLookupSdc={handleLookupSdc}
+              onOpenInFloorplan={ep => openInFloorplan({ scenario: ep.scenario, checkType: ep.check_type, endpoint: ep.endpoint })}
             />
           )}
 

@@ -59,7 +59,7 @@ fn is_valid_pt_pin_str(s: &str) -> bool {
 
 fn validate_finite_endpoints_and_traces(
     endpoints: &[EpTuple],
-    traces: &[TraceTuple],
+    traces: &[RsTrace],
 ) -> Result<(), String> {
     const MAX_ABS_PS: f64 = 1.0e15;
     for ep in endpoints {
@@ -71,17 +71,17 @@ fn validate_finite_endpoints_and_traces(
     }
     for (_, stages) in traces {
         for st in stages {
-            for v in [st.2, st.3, st.4, st.5, st.6] {
+            for v in [st.cell_delay_ps, st.net_delay_ps, st.arrival_ps, st.tran_ps, st.cap_ff] {
                 if !v.is_finite() || v.abs() > MAX_ABS_PS {
                     return Err("Timing trace stage contains non-finite or out-of-range numeric value.".to_string());
                 }
             }
-            if let Some(x) = st.10 {
+            if let Some(x) = st.x_um {
                 if !x.is_finite() || x.abs() > 1.0e12 {
                     return Err("Timing trace coordinate x_um is non-finite or out of range.".to_string());
                 }
             }
-            if let Some(y) = st.11 {
+            if let Some(y) = st.y_um {
                 if !y.is_finite() || y.abs() > 1.0e12 {
                     return Err("Timing trace coordinate y_um is non-finite or out of range.".to_string());
                 }
@@ -180,25 +180,27 @@ pub type EpTuple = (
     u32,
 );
 
-/// Stage tuple:
-/// (pin, cell_ref, cell_delay_ps, net_delay_ps, arrival_ps, tran_ps, cap_ff, fanout, is_clock_path, is_rising, x_um, y_um)
-pub type StageTuple = (
-    String,
-    String,
-    f64,
-    f64,
-    f64,
-    f64,
-    f64,
-    u32,
-    bool,
-    bool,
-    Option<f64>,
-    Option<f64>,
-);
+/// Stage struct with 3-section clock/data support (bits 0..4 of DATIM1 stage flags).
+#[derive(Clone, Debug)]
+pub struct RsStage {
+    pub pin: String,
+    pub cell_ref: String,
+    pub cell_delay_ps: f64,
+    pub net_delay_ps: f64,
+    pub arrival_ps: f64,
+    pub tran_ps: f64,
+    pub cap_ff: f64,
+    pub fanout: u32,
+    pub is_clock_path: bool,
+    pub is_rising: bool,
+    pub x_um: Option<f64>,
+    pub y_um: Option<f64>,
+    pub is_capture_clock: bool,
+    pub is_common_point: bool,
+}
 
 /// Trace tuple: `(endpoint_index, stages)`
-pub type TraceTuple = (usize, Vec<StageTuple>);
+pub type RsTrace = (usize, Vec<RsStage>);
 
 fn intern_str(table: &mut Vec<String>, map: &mut FxHashMap<String, u64>, val: &str) -> u64 {
     if let Some(&id) = map.get(val) {
@@ -212,7 +214,7 @@ fn intern_str(table: &mut Vec<String>, map: &mut FxHashMap<String, u64>, val: &s
 
 fn encode_datim1_subpack(
     eps: &[&EpTuple],
-    traces: &[(usize, &[StageTuple])],
+    traces: &[(usize, &[RsStage])],
     compress_level: u32,
 ) -> Result<(Vec<u8>, usize), String> {
     let mut scenarios = Vec::new();
@@ -288,20 +290,22 @@ fn encode_datim1_subpack(
         tr_ep_indices.push(ep_i as u64);
         tr_counts.push(stages.len() as u64);
         for st in stages {
-            st_pins.push(st.0.as_bytes());
-            st_refs.push(if st.1.is_empty() { 0 } else { intern_str(&mut cell_refs, &mut ref_map, &st.1) + 1 });
-            let has_xy = st.10.is_some() && st.11.is_some();
-            let fl = (if st.8 { 1u8 } else { 0 })
+            st_pins.push(st.pin.as_bytes());
+            st_refs.push(if st.cell_ref.is_empty() { 0 } else { intern_str(&mut cell_refs, &mut ref_map, &st.cell_ref) + 1 });
+            let has_xy = st.x_um.is_some() && st.y_um.is_some();
+            let fl = (if st.is_clock_path { 1u8 } else { 0 })
                 | (if has_xy { 2u8 } else { 0 })
-                | (if st.9 { 4u8 } else { 0 });
+                | (if st.is_rising { 4u8 } else { 0 })
+                | (if st.is_capture_clock { 8u8 } else { 0 })
+                | (if st.is_common_point { 16u8 } else { 0 });
             st_flags.push(fl);
-            st_cdly.push(ps_to_i(st.2));
-            st_ndly.push(ps_to_i(st.3));
-            st_arr.push(ps_to_i(st.4));
-            st_tran.push(ps_to_i(st.5).max(0) as u64);
-            st_cap.push(ff_to_i(st.6));
-            st_fo.push(st.7 as u64);
-            if let (Some(x), Some(y)) = (st.10, st.11) {
+            st_cdly.push(ps_to_i(st.cell_delay_ps));
+            st_ndly.push(ps_to_i(st.net_delay_ps));
+            st_arr.push(ps_to_i(st.arrival_ps));
+            st_tran.push(ps_to_i(st.tran_ps).max(0) as u64);
+            st_cap.push(ff_to_i(st.cap_ff));
+            st_fo.push(st.fanout as u64);
+            if let (Some(x), Some(y)) = (st.x_um, st.y_um) {
                 st_xs.push(um_to_nm(x));
                 st_ys.push(um_to_nm(y));
             }
@@ -448,16 +452,83 @@ fn ep_to_py_tuple<'py>(py: Python<'py>, e: EpTuple) -> PyResult<Bound<'py, PyTup
     PyTuple::new(py, items)
 }
 
+fn extract_traces_py(obj: &Bound<'_, PyList>) -> PyResult<Vec<RsTrace>> {
+    let mut out = Vec::with_capacity(obj.len());
+    for item in obj.iter() {
+        let ep_idx = item.get_item(0)?.extract::<usize>()?;
+        let st_seq = item.get_item(1)?;
+        let st_len = st_seq.len()?;
+        let mut stages = Vec::with_capacity(st_len);
+        for i in 0..st_len {
+            let s = st_seq.get_item(i)?;
+            let slen = s.len()?;
+            stages.push(RsStage {
+                pin: s.get_item(0)?.extract::<String>()?,
+                cell_ref: s.get_item(1)?.extract::<String>()?,
+                cell_delay_ps: s.get_item(2)?.extract::<f64>()?,
+                net_delay_ps: s.get_item(3)?.extract::<f64>()?,
+                arrival_ps: s.get_item(4)?.extract::<f64>()?,
+                tran_ps: s.get_item(5)?.extract::<f64>()?,
+                cap_ff: s.get_item(6)?.extract::<f64>()?,
+                fanout: s.get_item(7)?.extract::<u32>()?,
+                is_clock_path: s.get_item(8)?.extract::<bool>()?,
+                is_rising: s.get_item(9)?.extract::<bool>()?,
+                x_um: s.get_item(10)?.extract::<Option<f64>>()?,
+                y_um: s.get_item(11)?.extract::<Option<f64>>()?,
+                is_capture_clock: if slen > 12 { s.get_item(12)?.extract::<bool>()? } else { false },
+                is_common_point: if slen > 13 { s.get_item(13)?.extract::<bool>()? } else { false },
+            });
+        }
+        out.push((ep_idx, stages));
+    }
+    Ok(out)
+}
+
+fn stage_to_py_tuple<'py>(py: Python<'py>, s: RsStage) -> PyResult<Bound<'py, PyTuple>> {
+    let items: [PyObject; 14] = [
+        s.pin.into_pyobject(py)?.into_any().unbind(),
+        s.cell_ref.into_pyobject(py)?.into_any().unbind(),
+        s.cell_delay_ps.into_pyobject(py)?.into_any().unbind(),
+        s.net_delay_ps.into_pyobject(py)?.into_any().unbind(),
+        s.arrival_ps.into_pyobject(py)?.into_any().unbind(),
+        s.tran_ps.into_pyobject(py)?.into_any().unbind(),
+        s.cap_ff.into_pyobject(py)?.into_any().unbind(),
+        s.fanout.into_pyobject(py)?.into_any().unbind(),
+        s.is_clock_path.into_pyobject(py)?.to_owned().into_any().unbind(),
+        s.is_rising.into_pyobject(py)?.to_owned().into_any().unbind(),
+        s.x_um.into_pyobject(py)?.into_any().unbind(),
+        s.y_um.into_pyobject(py)?.into_any().unbind(),
+        s.is_capture_clock.into_pyobject(py)?.to_owned().into_any().unbind(),
+        s.is_common_point.into_pyobject(py)?.to_owned().into_any().unbind(),
+    ];
+    PyTuple::new(py, items)
+}
+
+fn trace_to_py_tuple<'py>(py: Python<'py>, t: RsTrace) -> PyResult<Bound<'py, PyTuple>> {
+    let st_list = PyList::empty(py);
+    for st in t.1 {
+        st_list.append(stage_to_py_tuple(py, st)?)?;
+    }
+    PyTuple::new(
+        py,
+        [
+            t.0.into_pyobject(py)?.into_any().unbind(),
+            st_list.into_any().unbind(),
+        ],
+    )
+}
+
 /// Fast Rust `DATIM1` v1 encoder (exact binary match with `common/timing/binary_pack.py`).
 #[pyfunction]
 #[pyo3(signature = (endpoints, traces, compress_level))]
 pub fn encode_timing_pack_v1_rs<'py>(
     py: Python<'py>,
     endpoints: &Bound<'py, PyList>,
-    traces: Vec<TraceTuple>,
+    traces: &Bound<'py, PyList>,
     compress_level: u32,
 ) -> PyResult<Py<PyBytes>> {
     let endpoints = extract_endpoints_py(endpoints)?;
+    let traces = extract_traces_py(traces)?;
     let framed = py
         .allow_threads(|| -> Result<Vec<u8>, String> {
             validate_finite_endpoints_and_traces(&endpoints, &traces)?;
@@ -477,7 +548,7 @@ pub fn encode_timing_pack_v1_rs<'py>(
                 old_to_new[old_i] = new_i;
                 sorted_eps.push(&endpoints[old_i]);
             }
-            let remapped: Vec<(usize, &[StageTuple])> = traces
+            let remapped: Vec<(usize, &[RsStage])> = traces
                 .iter()
                 .map(|(old_ep, st)| {
                     let ni = if !endpoints.is_empty() && *old_ep < old_to_new.len() {
@@ -499,16 +570,20 @@ pub fn encode_timing_pack_v1_rs<'py>(
 /// Groups endpoints by `(scenario, check_type, path_group)`, sorts canonically by `(endpoint, startpoint)`
 /// so ECO slack jitter does NOT shuffle untouched endpoints across chunks, cuts deterministic
 /// `blake2b(endpoint)` CDC chunks, and encodes each chunk as a self-contained `DATIM1` subpack!
+/// When `include_envelope=true` and `>= 2` scenarios exist, also appends compact `__ALL_WORST__`
+/// cross-scenario worst-slack envelope chunk(s) whose rows keep their real dominant scenario name.
 #[pyfunction]
-#[pyo3(signature = (endpoints, traces, compress_level, num_threads))]
+#[pyo3(signature = (endpoints, traces, compress_level, num_threads, include_envelope=false))]
 pub fn build_timing_pack_v2_cdc_rs<'py>(
     py: Python<'py>,
     endpoints: &Bound<'py, PyList>,
-    traces: Vec<TraceTuple>,
+    traces: &Bound<'py, PyList>,
     compress_level: u32,
     num_threads: usize,
+    include_envelope: bool,
 ) -> PyResult<Py<PyList>> {
     let endpoints = extract_endpoints_py(endpoints)?;
+    let traces = extract_traces_py(traces)?;
     // Each chunk output: (chunk_bytes, sha256, raw_len, ep_count, trace_count, scenario, check_type, path_group)
     type ChunkOut = (Vec<u8>, String, usize, usize, usize, String, String, String);
     let chunks: Vec<ChunkOut> = py
@@ -590,7 +665,7 @@ pub fn build_timing_pack_v2_cdc_rs<'py>(
 
             // Orphan traces (when endpoints is empty)
             if endpoints.is_empty() && !traces.is_empty() {
-                let remapped: Vec<(usize, &[StageTuple])> = traces
+                let remapped: Vec<(usize, &[RsStage])> = traces
                     .iter()
                     .map(|(ei, st)| (*ei, st.as_slice()))
                     .collect();
@@ -608,13 +683,82 @@ pub fn build_timing_pack_v2_cdc_rs<'py>(
                 )]);
             }
 
+            // Optional cross-scenario worst-slack envelope (`__ALL_WORST__`) for instant 50-scenario load.
+            // Each row inside the envelope keeps its REAL dominant scenario/path_group; only the chunk metadata
+            // tags `sc="__ALL_WORST__"`, `pg="__ENVELOPE__"` so clients can fetch envelope first & scenarios on-demand.
+            if include_envelope {
+                let distinct_scenarios: rustc_hash::FxHashSet<&str> =
+                    endpoints.iter().map(|e| e.0.as_str()).collect();
+                if distinct_scenarios.len() >= 2 {
+                    let mut best_by_key: FxHashMap<(&str, &str), usize> = FxHashMap::default();
+                    for (idx, ep) in endpoints.iter().enumerate() {
+                        let key = (ep.1.as_str(), ep.4.as_str());
+                        match best_by_key.get(&key) {
+                            Some(&prev_i) => {
+                                if ep.7 < endpoints[prev_i].7 {
+                                    best_by_key.insert(key, idx);
+                                }
+                            }
+                            None => {
+                                best_by_key.insert(key, idx);
+                            }
+                        }
+                    }
+                    let mut env_by_ct: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+                    for ((ct, _), idx) in best_by_key {
+                        env_by_ct.entry(ct.to_string()).or_default().push(idx);
+                    }
+                    let mut env_cts: Vec<String> = env_by_ct.keys().cloned().collect();
+                    env_cts.sort();
+                    for ct in env_cts {
+                        let mut idxs = env_by_ct.remove(&ct).unwrap();
+                        idxs.sort_by(|&a, &b| {
+                            endpoints[a]
+                                .7
+                                .total_cmp(&endpoints[b].7)
+                                .then_with(|| endpoints[a].4.cmp(&endpoints[b].4))
+                                .then_with(|| endpoints[a].3.cmp(&endpoints[b].3))
+                        });
+                        let mut cur: Vec<usize> = Vec::new();
+                        let mut cur_est = 0usize;
+                        for ei in idxs {
+                            let ep = &endpoints[ei];
+                            let tr_est: usize = trace_by_ep
+                                .get(&ei)
+                                .map(|ts| ts.iter().map(|&ti| traces[ti].1.len() * 48).sum())
+                                .unwrap_or(0);
+                            let est = 48 + ep.3.len() + ep.4.len() + tr_est;
+                            if !cur.is_empty() && cur_est + est > TIMING_CDC_MAX_RAW {
+                                plans.push(ChunkPlan {
+                                    sc: "__ALL_WORST__".to_string(),
+                                    ct: ct.clone(),
+                                    pg: "__ENVELOPE__".to_string(),
+                                    ep_indices: std::mem::take(&mut cur),
+                                });
+                                cur_est = 0;
+                            }
+                            cur.push(ei);
+                            cur_est += est;
+                        }
+                        if !cur.is_empty() {
+                            plans.push(ChunkPlan {
+                                sc: "__ALL_WORST__".to_string(),
+                                ct,
+                                pg: "__ENVELOPE__".to_string(),
+                                ep_indices: cur,
+                            });
+                        }
+                    }
+                }
+            }
+
             let pool = build_pool(num_threads.max(1).min(16))?;
             pool.install(|| {
                 plans
                     .par_iter()
                     .map(|pl| {
                         let mut sub_eps: Vec<&EpTuple> = Vec::with_capacity(pl.ep_indices.len());
-                        let mut sub_traces: Vec<(usize, &[StageTuple])> = Vec::new();
+                        let mut sub_traces: Vec<(usize, &[RsStage])> = Vec::new();
                         for (local_i, &orig_ei) in pl.ep_indices.iter().enumerate() {
                             sub_eps.push(&endpoints[orig_ei]);
                             if let Some(tlist) = trace_by_ep.get(&orig_ei) {
@@ -861,253 +1005,788 @@ fn extract_clocked_by(line: &str) -> String {
     String::new()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PtSection {
+    None,
+    LaunchClock,
+    Data,
+    CaptureClock,
+}
+
+#[derive(Default, Clone, Copy)]
+struct PtColumnLayout {
+    has_fanout: bool,
+    has_cap: bool,
+    has_trans: bool,
+    has_derate: bool,
+    has_delta: bool,
+    pos_fanout: usize,
+    pos_cap: usize,
+    pos_trans: usize,
+    pos_incr: usize,
+    pos_path: usize,
+}
+
+impl PtColumnLayout {
+    fn from_header(line: &str) -> Self {
+        let mut out = Self::default();
+        let bytes = line.as_bytes();
+        let n = bytes.len();
+        let mut i = 0;
+        while i < n {
+            while i < n && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let start = i;
+            while i < n && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if start == i {
+                continue;
+            }
+            let tok = &line[start..i];
+            let end_col = i;
+            if tok.eq_ignore_ascii_case("Fanout") {
+                out.has_fanout = true;
+                out.pos_fanout = end_col;
+            } else if tok.eq_ignore_ascii_case("Cap") {
+                out.has_cap = true;
+                out.pos_cap = end_col;
+            } else if tok.eq_ignore_ascii_case("Trans") || tok.eq_ignore_ascii_case("Tran") || tok.eq_ignore_ascii_case("Slew") {
+                out.has_trans = true;
+                out.pos_trans = end_col;
+            } else if tok.eq_ignore_ascii_case("Derate") {
+                out.has_derate = true;
+            } else if tok.eq_ignore_ascii_case("Delta") {
+                out.has_delta = true;
+            } else if tok.eq_ignore_ascii_case("Incr") {
+                out.pos_incr = end_col;
+            } else if tok.eq_ignore_ascii_case("Path") {
+                out.pos_path = end_col;
+            }
+        }
+        out
+    }
+}
+
+#[inline]
+fn pin_instance_prefix(pin: &str) -> &str {
+    match pin.rfind('/') {
+        Some(pos) if pos > 0 => &pin[..pos],
+        _ => pin,
+    }
+}
+
+#[inline]
+fn pin_matches_instance(pin: &str, inst: &str) -> bool {
+    if inst.is_empty() {
+        return false;
+    }
+    if pin == inst {
+        return true;
+    }
+    pin.len() > inst.len() && pin.starts_with(inst) && pin.as_bytes()[inst.len()] == b'/'
+}
+
+#[inline]
+fn is_clock_leaf_pin(pin: &str) -> bool {
+    let leaf = match pin.rfind('/') {
+        Some(pos) => &pin[pos + 1..],
+        None => pin,
+    };
+    matches!(
+        leaf.to_ascii_lowercase().as_str(),
+        "ck" | "cp" | "clk" | "clkb" | "clkn" | "clk_n" | "ckn" | "cpn" | "c" | "g" | "gn" | "e" | "en"
+    )
+}
+
+fn parse_last_two_floats(rest: &str) -> (Option<f64>, Option<f64>) {
+    let mut nums: Vec<f64> = Vec::with_capacity(4);
+    for tok in rest.split_whitespace() {
+        let b = tok.as_bytes();
+        let clean = if b.len() >= 2 && matches!(b[b.len() - 1], b'r' | b'R' | b'f' | b'F' | b'*') {
+            &b[..b.len() - 1]
+        } else {
+            b
+        };
+        if let Some(v) = parse_finite_f64_ascii(clean) {
+            nums.push(v);
+        }
+    }
+    match nums.len() {
+        0 => (None, None),
+        1 => (Some(nums[0]), Some(nums[0])),
+        n => (Some(nums[n - 2]), Some(nums[n - 1])),
+    }
+}
+
+fn parse_stage_numbers(
+    line: &str,
+    tail_offset: usize,
+    is_net: bool,
+    layout: &PtColumnLayout,
+    is_ns: bool,
+    cap_is_pf: bool,
+) -> Option<(f64, f64, f64, f64, u32, bool)> {
+    // Returns (incr_ps, arr_ps, tran_ps, cap_ff, fanout, is_rising)
+    let tail = &line[tail_offset..];
+    let bytes = tail.as_bytes();
+    let n = bytes.len();
+    let mut nums: Vec<(usize, f64, bool)> = Vec::with_capacity(8); // (end_col, val, has_dot)
+    let mut is_rising = true;
+    let mut i = 0usize;
+    while i < n {
+        while i < n && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let start = i;
+        while i < n && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if start == i {
+            continue;
+        }
+        let tok = &tail[start..i];
+        let tb = tok.as_bytes();
+        if matches!(tok, "r" | "R" | "f" | "F") {
+            is_rising = !matches!(tok, "f" | "F");
+            break;
+        }
+        // Ignore PrimeTime annotation markers like "*", "&", "<-", "H", "r^"
+        if matches!(tok, "*" | "&" | "<-" | "H" | "^" | "v") {
+            continue;
+        }
+        let mut clean = tb;
+        let mut hit_edge = false;
+        if clean.len() >= 2 && matches!(clean[clean.len() - 1], b'*' | b'&') {
+            clean = &clean[..clean.len() - 1];
+        }
+        if clean.len() >= 2 && matches!(clean[clean.len() - 1], b'r' | b'R' | b'f' | b'F') {
+            is_rising = !matches!(clean[clean.len() - 1], b'f' | b'F');
+            clean = &clean[..clean.len() - 1];
+            hit_edge = true;
+        }
+        if let Some(v) = parse_finite_f64_ascii(clean) {
+            let has_dot = clean.contains(&b'.');
+            nums.push((tail_offset + i, v, has_dot));
+            if hit_edge {
+                break;
+            }
+        } else if !nums.is_empty() {
+            break;
+        }
+    }
+    if nums.len() < 2 {
+        return None;
+    }
+    let m = nums.len();
+    let incr_v = nums[m - 2].1;
+    let arr_v = nums[m - 1].1;
+    let mut tran_v = 0.0f64;
+    let mut cap_v = 0.0f64;
+    let mut fanout_v = 0u32;
+
+    let extra = &nums[..m - 2];
+    if !extra.is_empty() {
+        if is_net {
+            if layout.has_fanout && layout.has_cap {
+                if extra.len() >= 2 {
+                    fanout_v = extra[0].1.round_ties_even().max(0.0) as u32;
+                    cap_v = extra[1].1.max(0.0);
+                } else {
+                    let (col, val, has_dot) = extra[0];
+                    if !has_dot && val >= 1.0 && col.abs_diff(layout.pos_fanout) <= col.abs_diff(layout.pos_cap) {
+                        fanout_v = val.round_ties_even().max(0.0) as u32;
+                    } else {
+                        cap_v = val.max(0.0);
+                    }
+                }
+            } else if layout.has_cap {
+                cap_v = extra[0].1.max(0.0);
+            } else if layout.has_fanout {
+                fanout_v = extra[0].1.round_ties_even().max(0.0) as u32;
+            }
+        } else if layout.has_trans {
+            if !layout.has_derate && !layout.has_delta {
+                tran_v = extra[extra.len() - 1].1.max(0.0);
+            } else if layout.pos_trans > 0 {
+                // Pick the extra column closest to header `Trans` column position
+                let best = extra
+                    .iter()
+                    .min_by_key(|(col, _, _)| col.abs_diff(layout.pos_trans))
+                    .copied();
+                if let Some((_, v, _)) = best {
+                    tran_v = v.max(0.0);
+                }
+            } else {
+                tran_v = extra[extra.len() - 1].1.max(0.0);
+            }
+        } else if extra.len() == 1 {
+            // Legacy reports where `Trans` column appeared without explicit header match
+            tran_v = extra[0].1.max(0.0);
+        }
+    }
+
+    let cap_ff = if cap_is_pf {
+        (cap_v * 1000.0 * 1000.0).round_ties_even() / 1000.0
+    } else {
+        (cap_v * 1000.0).round_ties_even() / 1000.0
+    };
+    Some((
+        to_ps(incr_v, is_ns),
+        to_ps(arr_v, is_ns),
+        to_ps(tran_v, is_ns).max(0.0),
+        cap_ff.max(0.0),
+        fanout_v,
+        is_rising,
+    ))
+}
+
+fn parse_report_timing_internal(
+    text: &str,
+    scenario: &str,
+    default_check_type: &str,
+    time_unit: &str,
+    cap_unit: &str,
+    max_traces: usize,
+) -> (Vec<EpTuple>, Vec<RsTrace>) {
+    let is_ns = time_unit.eq_ignore_ascii_case("ns");
+    let cap_is_pf = if cap_unit.is_empty() {
+        is_ns
+    } else {
+        cap_unit.eq_ignore_ascii_case("pf")
+    };
+    let mut endpoints: Vec<EpTuple> = Vec::new();
+    let mut traces: Vec<RsTrace> = Vec::new();
+
+    let mut active = false;
+    let mut cur_sc = String::new();
+    let mut cur_sp = String::new();
+    let mut cur_ep = String::new();
+    let mut cur_lclk = String::new();
+    let mut cur_cclk = String::new();
+    let mut cur_pg = String::new();
+    let mut cur_ct = String::new();
+    let mut cur_slack: Option<f64> = None;
+    let mut cur_arr = 0.0f64;
+    let mut cur_arr_set = false;
+    let mut cur_req = 0.0f64;
+    let mut cur_unc = 0.0f64;
+    let mut cur_crpr = 0.0f64;
+    let mut cur_stages: Vec<RsStage> = Vec::new();
+    let mut section = PtSection::None;
+    let mut col_layout = PtColumnLayout::default();
+    let mut expect_start_cont = false;
+    let mut expect_end_cont = false;
+    let mut seen_sp_ck = false;
+    let mut saw_clock_header = false;
+    let mut launch_edge_ps: Option<f64> = None;
+    let mut capture_edge_ps: Option<f64> = None;
+    let mut launch_net_dly_ps: Option<f64> = None;
+    let mut capture_net_dly_ps: Option<f64> = None;
+    let mut launch_ck_arr_ps: Option<f64> = None;
+    let mut capture_ck_arr_ps: Option<f64> = None;
+    let mut pending_wrapped: Option<(String, String)> = None;
+
+    let finish = |active: &mut bool,
+                  cur_sc: &mut String,
+                  cur_sp: &mut String,
+                  cur_ep: &mut String,
+                  cur_lclk: &mut String,
+                  cur_cclk: &mut String,
+                  cur_pg: &mut String,
+                  cur_ct: &mut String,
+                  cur_slack: &mut Option<f64>,
+                  cur_arr: &mut f64,
+                  cur_arr_set: &mut bool,
+                  cur_req: &mut f64,
+                  cur_unc: &mut f64,
+                  cur_crpr: &mut f64,
+                  cur_stages: &mut Vec<RsStage>,
+                  section: &mut PtSection,
+                  expect_start_cont: &mut bool,
+                  expect_end_cont: &mut bool,
+                  seen_sp_ck: &mut bool,
+                  saw_clock_header: &mut bool,
+                  launch_edge_ps: &mut Option<f64>,
+                  capture_edge_ps: &mut Option<f64>,
+                  launch_net_dly_ps: &mut Option<f64>,
+                  capture_net_dly_ps: &mut Option<f64>,
+                  launch_ck_arr_ps: &mut Option<f64>,
+                  capture_ck_arr_ps: &mut Option<f64>,
+                  pending_wrapped: &mut Option<(String, String)>,
+                  endpoints: &mut Vec<EpTuple>,
+                  traces: &mut Vec<RsTrace>| {
+        if *active && !cur_ep.is_empty() {
+            if let Some(slk) = *cur_slack {
+                // Legacy fallback: minimal report without `clock ... edge` and no Startpoint match
+                let has_data_stage = cur_stages.iter().any(|s| !s.is_clock_path);
+                if !has_data_stage && !*saw_clock_header {
+                    for s in cur_stages.iter_mut() {
+                        if !s.is_capture_clock {
+                            s.is_clock_path = false;
+                        }
+                    }
+                }
+
+                // Detect `-input_pins` reports so interconnect delay on cell input pins counts as net_delay_ps
+                let mut has_input_pin_pairs = false;
+                let mut has_net_rows = false;
+                for idx in 0..cur_stages.len() {
+                    if cur_stages[idx].is_clock_path {
+                        continue;
+                    }
+                    if cur_stages[idx].cell_ref.is_empty() {
+                        has_net_rows = true;
+                        continue;
+                    }
+                    if idx + 1 < cur_stages.len()
+                        && !cur_stages[idx + 1].is_clock_path
+                        && !cur_stages[idx + 1].cell_ref.is_empty()
+                        && pin_instance_prefix(&cur_stages[idx].pin)
+                            == pin_instance_prefix(&cur_stages[idx + 1].pin)
+                    {
+                        has_input_pin_pairs = true;
+                        if cur_stages[idx].cell_delay_ps != 0.0 && cur_stages[idx].net_delay_ps == 0.0 {
+                            cur_stages[idx].net_delay_ps = cur_stages[idx].cell_delay_ps;
+                            cur_stages[idx].cell_delay_ps = 0.0;
+                        }
+                    }
+                }
+                if has_input_pin_pairs || has_net_rows {
+                    // Endpoint sink input pin (e.g. `reg_b/D`) carries wire delay when preceded by a net/other cell
+                    if let Some(last_data_idx) = cur_stages.iter().rposition(|s| !s.is_clock_path && !s.cell_ref.is_empty()) {
+                        let is_ep = pin_matches_instance(&cur_stages[last_data_idx].pin, cur_ep);
+                        let prev_diff = last_data_idx > 0
+                            && pin_instance_prefix(&cur_stages[last_data_idx - 1].pin)
+                                != pin_instance_prefix(&cur_stages[last_data_idx].pin);
+                        if is_ep && prev_diff && cur_stages[last_data_idx].cell_delay_ps != 0.0 && cur_stages[last_data_idx].net_delay_ps == 0.0 {
+                            cur_stages[last_data_idx].net_delay_ps = cur_stages[last_data_idx].cell_delay_ps;
+                            cur_stages[last_data_idx].cell_delay_ps = 0.0;
+                        }
+                    }
+                }
+
+                // Compute Data Path totals and deduplicated cell-instance logic depth
+                let mut cell_sum = 0.0f64;
+                let mut net_sum = 0.0f64;
+                let mut distinct_cells: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
+                for st in cur_stages.iter() {
+                    if !st.is_clock_path {
+                        cell_sum += st.cell_delay_ps;
+                        net_sum += st.net_delay_ps;
+                        if !st.cell_ref.is_empty() {
+                            let inst = pin_instance_prefix(&st.pin);
+                            if !(pin_matches_instance(&st.pin, cur_ep) && distinct_cells.len() >= 1) {
+                                distinct_cells.insert(inst);
+                            }
+                        }
+                    }
+                }
+                let depth = distinct_cells.len() as u32;
+
+                // Mark CRPR common clock divergence point across Launch & Capture clock paths
+                let launch_idxs: Vec<usize> = cur_stages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.is_clock_path && !s.is_capture_clock)
+                    .map(|(i, _)| i)
+                    .collect();
+                let capture_idxs: Vec<usize> = cur_stages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.is_clock_path && s.is_capture_clock)
+                    .map(|(i, _)| i)
+                    .collect();
+                let mut common_any: Option<(usize, usize)> = None;
+                let mut common_cell: Option<(usize, usize)> = None;
+                for (&li, &ci) in launch_idxs.iter().zip(capture_idxs.iter()) {
+                    if cur_stages[li].pin == cur_stages[ci].pin {
+                        common_any = Some((li, ci));
+                        if !cur_stages[li].cell_ref.is_empty() {
+                            common_cell = Some((li, ci));
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if let Some((li, ci)) = common_cell.or(common_any) {
+                    cur_stages[li].is_common_point = true;
+                    cur_stages[ci].is_common_point = true;
+                }
+
+                // Compute clock skew = capture_latency - launch_latency
+                let launch_lat = match (*launch_ck_arr_ps, *launch_edge_ps) {
+                    (Some(ck), Some(ed)) => Some(ck - ed),
+                    _ => *launch_net_dly_ps,
+                };
+                let capture_lat = match (*capture_ck_arr_ps, *capture_edge_ps) {
+                    (Some(ck), Some(ed)) => Some(ck - ed),
+                    _ => *capture_net_dly_ps,
+                };
+                let skew_ps = match (launch_lat, capture_lat) {
+                    (Some(l), Some(c)) => ((c - l) * 1000.0).round_ties_even() / 1000.0,
+                    _ => 0.0,
+                };
+
+                let ct_raw = if cur_ct.is_empty() {
+                    if default_check_type.is_empty() { "setup" } else { default_check_type }
+                } else {
+                    cur_ct.as_str()
+                };
+                let ep_idx = endpoints.len();
+                endpoints.push((
+                    if cur_sc.is_empty() { scenario.to_string() } else { cur_sc.clone() },
+                    norm_check_type(ct_raw).to_string(),
+                    if cur_pg.is_empty() { "reg2reg".to_string() } else { cur_pg.clone() },
+                    if cur_sp.is_empty() { "(input)".to_string() } else { cur_sp.clone() },
+                    cur_ep.clone(),
+                    cur_lclk.clone(),
+                    cur_cclk.clone(),
+                    slk,
+                    *cur_arr,
+                    *cur_req,
+                    (cell_sum * 1000.0).round_ties_even() / 1000.0,
+                    (net_sum * 1000.0).round_ties_even() / 1000.0,
+                    skew_ps,
+                    *cur_unc,
+                    *cur_crpr,
+                    depth,
+                ));
+                if !cur_stages.is_empty() && traces.len() < max_traces {
+                    traces.push((ep_idx, std::mem::take(cur_stages)));
+                }
+            }
+        }
+        *active = false;
+        cur_sc.clear();
+        cur_sp.clear();
+        cur_ep.clear();
+        cur_lclk.clear();
+        cur_cclk.clear();
+        cur_pg.clear();
+        cur_ct.clear();
+        *cur_slack = None;
+        *cur_arr = 0.0;
+        *cur_arr_set = false;
+        *cur_req = 0.0;
+        *cur_unc = 0.0;
+        *cur_crpr = 0.0;
+        cur_stages.clear();
+        *section = PtSection::None;
+        *expect_start_cont = false;
+        *expect_end_cont = false;
+        *seen_sp_ck = false;
+        *saw_clock_header = false;
+        *launch_edge_ps = None;
+        *capture_edge_ps = None;
+        *launch_net_dly_ps = None;
+        *capture_net_dly_ps = None;
+        *launch_ck_arr_ps = None;
+        *capture_ck_arr_ps = None;
+        *pending_wrapped = None;
+    };
+
+    for line in text.lines() {
+        let t = line.trim_start();
+        let lead_ws = line.len() - t.len();
+        let tb = t.as_bytes();
+        if tb.len() >= 11 && eq_ignore_ascii_case(&tb[..11], b"STARTPOINT:") {
+            finish(
+                &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk, &mut cur_cclk,
+                &mut cur_pg, &mut cur_ct, &mut cur_slack, &mut cur_arr, &mut cur_arr_set, &mut cur_req,
+                &mut cur_unc, &mut cur_crpr, &mut cur_stages, &mut section, &mut expect_start_cont,
+                &mut expect_end_cont, &mut seen_sp_ck, &mut saw_clock_header, &mut launch_edge_ps,
+                &mut capture_edge_ps, &mut launch_net_dly_ps, &mut capture_net_dly_ps,
+                &mut launch_ck_arr_ps, &mut capture_ck_arr_ps, &mut pending_wrapped,
+                &mut endpoints, &mut traces,
+            );
+            active = true;
+            cur_sc = scenario.to_string();
+            let rest = t[11..].trim_start();
+            cur_sp = rest.split_whitespace().next().unwrap_or("").to_string();
+            cur_lclk = extract_clocked_by(rest);
+            expect_start_cont = cur_lclk.is_empty();
+            expect_end_cont = false;
+            continue;
+        }
+        if !active {
+            continue;
+        }
+        if expect_start_cont && tb.first() == Some(&b'(') {
+            let clk = extract_clocked_by(t);
+            if !clk.is_empty() {
+                cur_lclk = clk;
+            }
+            expect_start_cont = false;
+            continue;
+        }
+        if expect_end_cont && tb.first() == Some(&b'(') {
+            let clk = extract_clocked_by(t);
+            if !clk.is_empty() {
+                cur_cclk = clk;
+            }
+            expect_end_cont = false;
+            continue;
+        }
+        expect_start_cont = false;
+        expect_end_cont = false;
+
+        if tb.len() >= 9 && eq_ignore_ascii_case(&tb[..9], b"ENDPOINT:") {
+            let rest = t[9..].trim_start();
+            cur_ep = rest.split_whitespace().next().unwrap_or("").to_string();
+            cur_cclk = extract_clocked_by(rest);
+            expect_end_cont = cur_cclk.is_empty();
+            continue;
+        }
+        if tb.len() >= 9 && eq_ignore_ascii_case(&tb[..9], b"SCENARIO:") {
+            cur_sc = t[9..].trim_start().split_whitespace().next().unwrap_or(scenario).to_string();
+            continue;
+        }
+        if tb.len() >= 11 && eq_ignore_ascii_case(&tb[..11], b"PATH GROUP:") {
+            cur_pg = t[11..].trim_start().split_whitespace().next().unwrap_or("reg2reg").to_string();
+            continue;
+        }
+        if tb.len() >= 10 && eq_ignore_ascii_case(&tb[..10], b"PATH TYPE:") {
+            cur_ct = t[10..].trim_start().split_whitespace().next().unwrap_or("setup").to_string();
+            continue;
+        }
+        if tb.len() >= 17 && eq_ignore_ascii_case(&tb[..17], b"CLOCK UNCERTAINTY") {
+            let (first, _) = parse_last_two_floats(&t[17..]);
+            if let Some(v) = first {
+                cur_unc = to_ps(v, is_ns);
+            }
+            continue;
+        }
+        if tb.len() >= 29 && eq_ignore_ascii_case(&tb[..29], b"CLOCK RECONVERGENCE PESSIMISM") {
+            let (first, _) = parse_last_two_floats(&t[29..]);
+            if let Some(v) = first {
+                cur_crpr = to_ps(v, is_ns);
+            }
+            continue;
+        }
+        if tb.len() >= 17 && eq_ignore_ascii_case(&tb[..17], b"DATA ARRIVAL TIME") {
+            if !cur_arr_set {
+                let (_, last) = parse_last_two_floats(&t[17..]);
+                if let Some(v) = last {
+                    cur_arr = to_ps(v, is_ns);
+                    cur_arr_set = true;
+                }
+                section = PtSection::CaptureClock;
+                pending_wrapped = None;
+            }
+            continue;
+        }
+        if tb.len() >= 18 && eq_ignore_ascii_case(&tb[..18], b"DATA REQUIRED TIME") {
+            let (_, last) = parse_last_two_floats(&t[18..]);
+            if let Some(v) = last {
+                cur_req = to_ps(v, is_ns);
+            }
+            section = PtSection::None;
+            pending_wrapped = None;
+            continue;
+        }
+        if tb.len() >= 6 && eq_ignore_ascii_case(&tb[..5], b"SLACK") && tb[5].is_ascii_whitespace() {
+            if let Some(rp) = t.find(')') {
+                let inside_up = t[..rp].to_ascii_uppercase();
+                if inside_up.contains("(VIOLATED") || inside_up.contains("(MET") {
+                    let (_, last) = parse_last_two_floats(&t[rp + 1..]);
+                    if let Some(v) = last {
+                        cur_slack = Some(to_ps(v, is_ns));
+                        finish(
+                            &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk,
+                            &mut cur_cclk, &mut cur_pg, &mut cur_ct, &mut cur_slack, &mut cur_arr,
+                            &mut cur_arr_set, &mut cur_req, &mut cur_unc, &mut cur_crpr,
+                            &mut cur_stages, &mut section, &mut expect_start_cont,
+                            &mut expect_end_cont, &mut seen_sp_ck, &mut saw_clock_header,
+                            &mut launch_edge_ps, &mut capture_edge_ps, &mut launch_net_dly_ps,
+                            &mut capture_net_dly_ps, &mut launch_ck_arr_ps, &mut capture_ck_arr_ps,
+                            &mut pending_wrapped, &mut endpoints, &mut traces,
+                        );
+                    }
+                }
+            }
+            continue;
+        }
+        if line.contains("Point") && line.contains("Incr") && line.contains("Path") {
+            col_layout = PtColumnLayout::from_header(line);
+            section = PtSection::LaunchClock;
+            pending_wrapped = None;
+            continue;
+        }
+        if section == PtSection::None {
+            continue;
+        }
+
+        // Special PrimeTime summary lines inside clock/data sections
+        if tb.len() >= 6 && eq_ignore_ascii_case(&tb[..6], b"CLOCK ") {
+            let low = t.to_ascii_lowercase();
+            if low.contains("(rise edge)") || low.contains("(fall edge)") {
+                let (_, last) = parse_last_two_floats(t);
+                if let Some(v) = last {
+                    let ps = to_ps(v, is_ns);
+                    if section == PtSection::LaunchClock {
+                        launch_edge_ps = Some(ps);
+                        saw_clock_header = true;
+                    } else if section == PtSection::CaptureClock {
+                        capture_edge_ps = Some(ps);
+                    }
+                }
+                pending_wrapped = None;
+                continue;
+            }
+            if low.starts_with("clock network delay") {
+                let (incr_opt, _) = parse_last_two_floats(t);
+                if let Some(v) = incr_opt {
+                    let ps = to_ps(v, is_ns);
+                    if section == PtSection::LaunchClock {
+                        if ps != 0.0 || launch_net_dly_ps.is_none() {
+                            launch_net_dly_ps = Some(ps);
+                        }
+                        saw_clock_header = true;
+                    } else if section == PtSection::CaptureClock {
+                        if ps != 0.0 || capture_net_dly_ps.is_none() {
+                            capture_net_dly_ps = Some(ps);
+                        }
+                    }
+                }
+                pending_wrapped = None;
+                continue;
+            }
+            if low.starts_with("clock source latency") || low.starts_with("clock gating") {
+                pending_wrapped = None;
+                continue;
+            }
+        }
+        if tb.len() >= 20 && eq_ignore_ascii_case(&tb[..20], b"INPUT EXTERNAL DELAY") {
+            if section == PtSection::LaunchClock {
+                section = PtSection::Data;
+            }
+            pending_wrapped = None;
+            continue;
+        }
+        if tb.len() >= 8 && eq_ignore_ascii_case(&tb[..8], b"LIBRARY ") {
+            pending_wrapped = None;
+            continue;
+        }
+
+        // Parse stage line (either single-line `-nosplit` or 80-col wrapped continuation)
+        let mut parsed_stage: Option<(String, String, f64, f64, f64, f64, u32, bool)> = None;
+        if let Some((wp_pin, wp_ref)) = pending_wrapped.take() {
+            let is_net = wp_ref.eq_ignore_ascii_case("net");
+            if let Some((incr_ps, arr_ps, tran_ps, cap_ff, fo, rising)) =
+                parse_stage_numbers(line, lead_ws, is_net, &col_layout, is_ns, cap_is_pf)
+            {
+                parsed_stage = Some((wp_pin, wp_ref, incr_ps, arr_ps, tran_ps, cap_ff, fo, rising));
+            }
+        }
+        if parsed_stage.is_none() {
+            if let Some(lp) = t.find('(') {
+                if let Some(rp_rel) = t[lp + 1..].find(')') {
+                    let pin = t[..lp].trim();
+                    if is_valid_pt_pin_str(pin) {
+                        let ref_raw = t[lp + 1..lp + 1 + rp_rel].trim();
+                        let tail_offset = lead_ws + lp + 2 + rp_rel;
+                        let is_net = ref_raw.eq_ignore_ascii_case("net");
+                        if let Some((incr_ps, arr_ps, tran_ps, cap_ff, fo, rising)) =
+                            parse_stage_numbers(line, tail_offset, is_net, &col_layout, is_ns, cap_is_pf)
+                        {
+                            parsed_stage = Some((
+                                pin.to_string(),
+                                ref_raw.to_string(),
+                                incr_ps,
+                                arr_ps,
+                                tran_ps,
+                                cap_ff,
+                                fo,
+                                rising,
+                            ));
+                        } else if line[tail_offset..].trim().is_empty() {
+                            pending_wrapped = Some((pin.to_string(), ref_raw.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((pin, ref_raw, incr_ps, arr_ps, tran_ps, cap_ff, fo, is_rising)) = parsed_stage {
+            let is_net = ref_raw.eq_ignore_ascii_case("net");
+            // Determine LaunchClock -> Data transition
+            let (is_clk, is_cap_clk) = match section {
+                PtSection::LaunchClock => {
+                    if !cur_sp.is_empty() && pin_matches_instance(&pin, &cur_sp) {
+                        if !seen_sp_ck && is_clock_leaf_pin(&pin) {
+                            seen_sp_ck = true;
+                            launch_ck_arr_ps = Some(arr_ps);
+                            (true, false)
+                        } else {
+                            section = PtSection::Data;
+                            (false, false)
+                        }
+                    } else if seen_sp_ck {
+                        section = PtSection::Data;
+                        (false, false)
+                    } else {
+                        (true, false)
+                    }
+                }
+                PtSection::Data => (false, false),
+                PtSection::CaptureClock => {
+                    if !is_net {
+                        capture_ck_arr_ps = Some(arr_ps);
+                    }
+                    (true, true)
+                }
+                PtSection::None => continue,
+            };
+
+            cur_stages.push(RsStage {
+                pin,
+                cell_ref: if is_net { String::new() } else { ref_raw },
+                cell_delay_ps: if is_net { 0.0 } else { incr_ps },
+                net_delay_ps: if is_net { incr_ps } else { 0.0 },
+                arrival_ps: arr_ps,
+                tran_ps,
+                cap_ff,
+                fanout: fo,
+                is_clock_path: is_clk,
+                is_rising,
+                x_um: None,
+                y_um: None,
+                is_capture_clock: is_cap_clk,
+                is_common_point: false,
+            });
+        }
+    }
+
+    finish(
+        &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk, &mut cur_cclk,
+        &mut cur_pg, &mut cur_ct, &mut cur_slack, &mut cur_arr, &mut cur_arr_set, &mut cur_req,
+        &mut cur_unc, &mut cur_crpr, &mut cur_stages, &mut section, &mut expect_start_cont,
+        &mut expect_end_cont, &mut seen_sp_ck, &mut saw_clock_header, &mut launch_edge_ps,
+        &mut capture_edge_ps, &mut launch_net_dly_ps, &mut capture_net_dly_ps,
+        &mut launch_ck_arr_ps, &mut capture_ck_arr_ps, &mut pending_wrapped,
+        &mut endpoints, &mut traces,
+    );
+    (endpoints, traces)
+}
+
 /// Fast Rust parser for native PrimeTime / Tempus / Innovus `report_timing` text.
+/// Parses all 3 sections (`Launch Clock`, `Data`, `Capture Clock`), detects CRPR common clock
+/// divergence pin, computes `skew_ps`, and handles `-nets -input_pins -transition_time -capacitance`.
 #[pyfunction]
-#[pyo3(signature = (text, scenario, time_unit, max_traces))]
+#[pyo3(signature = (text, scenario, time_unit, max_traces, cap_unit="", default_check_type=""))]
 pub fn parse_native_report_timing_rs<'py>(
     py: Python<'py>,
     text: &str,
     scenario: &str,
     time_unit: &str,
     max_traces: usize,
+    cap_unit: &str,
+    default_check_type: &str,
 ) -> PyResult<(Py<PyList>, Py<PyList>)> {
     let (eps, trs) = py.allow_threads(|| {
-        let is_ns = time_unit.eq_ignore_ascii_case("ns");
-        let mut endpoints: Vec<EpTuple> = Vec::new();
-        let mut traces: Vec<TraceTuple> = Vec::new();
-
-        let mut active = false;
-        let mut cur_sc = String::new();
-        let mut cur_sp = String::new();
-        let mut cur_ep = String::new();
-        let mut cur_lclk = String::new();
-        let mut cur_cclk = String::new();
-        let mut cur_pg = String::new();
-        let mut cur_ct = String::new();
-        let mut cur_slack: Option<f64> = None;
-        let mut cur_arr = 0.0f64;
-        let mut cur_req = 0.0f64;
-        let mut cur_unc = 0.0f64;
-        let mut cur_crpr = 0.0f64;
-        let mut cur_stages: Vec<StageTuple> = Vec::new();
-        let mut in_data = false;
-
-        let finish = |active: &mut bool,
-                      cur_sc: &mut String,
-                      cur_sp: &mut String,
-                      cur_ep: &mut String,
-                      cur_lclk: &mut String,
-                      cur_cclk: &mut String,
-                      cur_pg: &mut String,
-                      cur_ct: &mut String,
-                      cur_slack: &mut Option<f64>,
-                      cur_arr: &mut f64,
-                      cur_req: &mut f64,
-                      cur_unc: &mut f64,
-                      cur_crpr: &mut f64,
-                      cur_stages: &mut Vec<StageTuple>,
-                      in_data: &mut bool,
-                      endpoints: &mut Vec<EpTuple>,
-                      traces: &mut Vec<TraceTuple>| {
-            if *active && !cur_ep.is_empty() {
-                if let Some(slk) = *cur_slack {
-                    let mut cell_sum = 0.0f64;
-                    let mut net_sum = 0.0f64;
-                    let mut depth = 0u32;
-                    for st in cur_stages.iter() {
-                        if !st.8 {
-                            cell_sum += st.2;
-                            net_sum += st.3;
-                            if !st.1.is_empty() {
-                                depth += 1;
-                            }
-                        }
-                    }
-                    let ep_idx = endpoints.len();
-                    endpoints.push((
-                        if cur_sc.is_empty() { scenario.to_string() } else { cur_sc.clone() },
-                        norm_check_type(if cur_ct.is_empty() { "setup" } else { cur_ct.as_str() }).to_string(),
-                        if cur_pg.is_empty() { "reg2reg".to_string() } else { cur_pg.clone() },
-                        if cur_sp.is_empty() { "(input)".to_string() } else { cur_sp.clone() },
-                        cur_ep.clone(),
-                        cur_lclk.clone(),
-                        cur_cclk.clone(),
-                        slk,
-                        *cur_arr,
-                        *cur_req,
-                        (cell_sum * 1000.0).round() / 1000.0,
-                        (net_sum * 1000.0).round() / 1000.0,
-                        0.0,
-                        *cur_unc,
-                        *cur_crpr,
-                        depth,
-                    ));
-                    if !cur_stages.is_empty() && traces.len() < max_traces {
-                        traces.push((ep_idx, std::mem::take(cur_stages)));
-                    }
-                }
-            }
-            *active = false;
-            cur_sc.clear();
-            cur_sp.clear();
-            cur_ep.clear();
-            cur_lclk.clear();
-            cur_cclk.clear();
-            cur_pg.clear();
-            cur_ct.clear();
-            *cur_slack = None;
-            *cur_arr = 0.0;
-            *cur_req = 0.0;
-            *cur_unc = 0.0;
-            *cur_crpr = 0.0;
-            cur_stages.clear();
-            *in_data = false;
-        };
-
-        for line in text.lines() {
-            let t = line.trim_start();
-            let tb = t.as_bytes();
-            if tb.len() >= 11 && eq_ignore_ascii_case(&tb[..11], b"STARTPOINT:") {
-                finish(
-                    &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk,
-                    &mut cur_cclk, &mut cur_pg, &mut cur_ct, &mut cur_slack, &mut cur_arr,
-                    &mut cur_req, &mut cur_unc, &mut cur_crpr, &mut cur_stages, &mut in_data,
-                    &mut endpoints, &mut traces,
-                );
-                active = true;
-                cur_sc = scenario.to_string();
-                let rest = t[11..].trim_start();
-                cur_sp = rest.split_whitespace().next().unwrap_or("").to_string();
-                cur_lclk = extract_clocked_by(rest);
-                continue;
-            }
-            if !active {
-                continue;
-            }
-            if tb.len() >= 9 && eq_ignore_ascii_case(&tb[..9], b"ENDPOINT:") {
-                let rest = t[9..].trim_start();
-                cur_ep = rest.split_whitespace().next().unwrap_or("").to_string();
-                cur_cclk = extract_clocked_by(rest);
-            } else if tb.len() >= 9 && eq_ignore_ascii_case(&tb[..9], b"SCENARIO:") {
-                cur_sc = t[9..].trim_start().split_whitespace().next().unwrap_or(scenario).to_string();
-            } else if tb.len() >= 11 && eq_ignore_ascii_case(&tb[..11], b"PATH GROUP:") {
-                cur_pg = t[11..].trim_start().split_whitespace().next().unwrap_or("reg2reg").to_string();
-            } else if tb.len() >= 10 && eq_ignore_ascii_case(&tb[..10], b"PATH TYPE:") {
-                cur_ct = t[10..].trim_start().split_whitespace().next().unwrap_or("setup").to_string();
-            } else if tb.len() >= 17 && eq_ignore_ascii_case(&tb[..17], b"CLOCK UNCERTAINTY") {
-                if let Some(tok) = t[17..].split_whitespace().next() {
-                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
-                        cur_unc = to_ps(v, is_ns);
-                    }
-                }
-            } else if tb.len() >= 29 && eq_ignore_ascii_case(&tb[..29], b"CLOCK RECONVERGENCE PESSIMISM") {
-                if let Some(tok) = t[29..].split_whitespace().next() {
-                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
-                        cur_crpr = to_ps(v, is_ns);
-                    }
-                }
-            } else if tb.len() >= 17 && eq_ignore_ascii_case(&tb[..17], b"DATA ARRIVAL TIME") {
-                if let Some(tok) = t[17..].split_whitespace().next() {
-                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
-                        cur_arr = to_ps(v, is_ns);
-                    }
-                }
-                in_data = false;
-            } else if tb.len() >= 18 && eq_ignore_ascii_case(&tb[..18], b"DATA REQUIRED TIME") {
-                if let Some(tok) = t[18..].split_whitespace().next() {
-                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
-                        cur_req = to_ps(v, is_ns);
-                    }
-                }
-            } else if tb.len() >= 6 && eq_ignore_ascii_case(&tb[..5], b"SLACK") && tb[5].is_ascii_whitespace() {
-                if let Some(rp) = t.find(')') {
-                    let inside = &t[..rp];
-                    let inside_up = inside.to_ascii_uppercase();
-                    if inside_up.contains("(VIOLATED") || inside_up.contains("(MET") {
-                        if let Some(tok) = t[rp + 1..].split_whitespace().next() {
-                            if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
-                                cur_slack = Some(to_ps(v, is_ns));
-                                finish(
-                                    &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk,
-                                    &mut cur_cclk, &mut cur_pg, &mut cur_ct, &mut cur_slack, &mut cur_arr,
-                                    &mut cur_req, &mut cur_unc, &mut cur_crpr, &mut cur_stages, &mut in_data,
-                                    &mut endpoints, &mut traces,
-                                );
-                            }
-                        }
-                    }
-                }
-            } else if line.contains("Point") && line.contains("Incr") && line.contains("Path") {
-                in_data = true;
-            } else if in_data {
-                // Stage line: `pin (cell_ref) [tran] incr path [r|f]`
-                if let Some(lp) = t.find('(') {
-                    if let Some(rp_rel) = t[lp + 1..].find(')') {
-                        let pin = t[..lp].trim();
-                        if is_valid_pt_pin_str(pin) {
-                            let ref_raw = t[lp + 1..lp + 1 + rp_rel].trim();
-                            let tail = t[lp + 2 + rp_rel..].trim();
-                            let toks: Vec<&str> = tail.split_whitespace().collect();
-                            if toks.len() >= 2 {
-                                // Check optional edge token at end
-                                let mut nums: Vec<f64> = Vec::with_capacity(4);
-                                let mut is_rising = true;
-                                for tok in &toks {
-                                    if matches!(*tok, "r" | "R" | "f" | "F") {
-                                        is_rising = !matches!(*tok, "f" | "F");
-                                        break;
-                                    }
-                                    // Handle trailing edge attached like `1.23r`
-                                    let b = tok.as_bytes();
-                                    if b.len() >= 2 && matches!(b[b.len() - 1], b'r' | b'R' | b'f' | b'F') {
-                                        if let Some(v) = parse_finite_f64_ascii(&b[..b.len() - 1]) {
-                                            nums.push(v);
-                                            is_rising = !matches!(b[b.len() - 1], b'f' | b'F');
-                                            break;
-                                        }
-                                    }
-                                    if let Some(v) = parse_finite_f64_ascii(b) {
-                                        nums.push(v);
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                if nums.len() >= 2 {
-                                    let (tran_v, incr_v, arr_v) = if nums.len() >= 3 {
-                                        (nums[0], nums[1], nums[2])
-                                    } else {
-                                        (0.0, nums[0], nums[1])
-                                    };
-                                    let is_net = ref_raw.eq_ignore_ascii_case("net");
-                                    let incr_ps = to_ps(incr_v, is_ns);
-                                    cur_stages.push((
-                                        pin.to_string(),
-                                        if is_net { String::new() } else { ref_raw.to_string() },
-                                        if is_net { 0.0 } else { incr_ps },
-                                        if is_net { incr_ps } else { 0.0 },
-                                        to_ps(arr_v, is_ns),
-                                        to_ps(tran_v, is_ns).max(0.0),
-                                        0.0,
-                                        0,
-                                        false,
-                                        is_rising,
-                                        None,
-                                        None,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        finish(
-            &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk,
-            &mut cur_cclk, &mut cur_pg, &mut cur_ct, &mut cur_slack, &mut cur_arr,
-            &mut cur_req, &mut cur_unc, &mut cur_crpr, &mut cur_stages, &mut in_data,
-            &mut endpoints, &mut traces,
-        );
-        (endpoints, traces)
+        parse_report_timing_internal(text, scenario, default_check_type, time_unit, cap_unit, max_traces)
     });
 
     let py_eps = PyList::empty(py);
@@ -1116,7 +1795,85 @@ pub fn parse_native_report_timing_rs<'py>(
     }
     let py_trs = PyList::empty(py);
     for t in trs {
-        py_trs.append(t)?;
+        py_trs.append(trace_to_py_tuple(py, t)?)?;
+    }
+    Ok((py_eps.unbind(), py_trs.unbind()))
+}
+
+/// Rayon multi-core parallel batch parser for MCMM STA reports (`.rpt` or `.rpt.gz`).
+/// Input items: list of `(scenario, default_check_type, time_unit, cap_unit, raw_or_gzip_bytes)`.
+/// Decompresses gzip and parses all ~50 scenarios in parallel, returning merged `(endpoints, traces)`.
+#[pyfunction]
+#[pyo3(signature = (items, max_traces_per_file, num_threads))]
+pub fn parse_atlas_sta_batch_rs<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyList>,
+    max_traces_per_file: usize,
+    num_threads: usize,
+) -> PyResult<(Py<PyList>, Py<PyList>)> {
+    let mut owned: Vec<(String, String, String, String, Vec<u8>)> = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        let sc = item.get_item(0)?.extract::<String>()?;
+        let ct = item.get_item(1)?.extract::<String>()?;
+        let tu = item.get_item(2)?.extract::<String>()?;
+        let cu = item.get_item(3)?.extract::<String>()?;
+        let bytes = item.get_item(4)?.extract::<Vec<u8>>()?;
+        owned.push((sc, ct, tu, cu, bytes));
+    }
+
+    let (all_eps, all_trs) = py
+        .allow_threads(|| -> Result<(Vec<EpTuple>, Vec<RsTrace>), String> {
+            let parse_one = |entry: &(String, String, String, String, Vec<u8>)| -> Result<(Vec<EpTuple>, Vec<RsTrace>), String> {
+                let raw = maybe_gunzip_bytes(&entry.4, 256 * 1024 * 1024)?;
+                let slice = if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    &raw[3..]
+                } else {
+                    &raw[..]
+                };
+                let text = String::from_utf8_lossy(slice);
+                Ok(parse_report_timing_internal(
+                    &text,
+                    &entry.0,
+                    &entry.1,
+                    &entry.2,
+                    &entry.3,
+                    max_traces_per_file,
+                ))
+            };
+            let eff = if num_threads == 0 {
+                std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+            } else {
+                num_threads.clamp(1, 32)
+            };
+            let results: Result<Vec<(Vec<EpTuple>, Vec<RsTrace>)>, String> = if eff <= 1 || owned.len() <= 1 {
+                owned.iter().map(parse_one).collect()
+            } else {
+                let pool = build_pool(eff)?;
+                pool.install(|| owned.par_iter().map(parse_one).collect())
+            };
+            let per_file = results?;
+            let total_ep: usize = per_file.iter().map(|(e, _)| e.len()).sum();
+            let total_tr: usize = per_file.iter().map(|(_, t)| t.len()).sum();
+            let mut merged_eps = Vec::with_capacity(total_ep);
+            let mut merged_trs = Vec::with_capacity(total_tr);
+            for (eps, trs) in per_file {
+                let base_ep = merged_eps.len();
+                merged_eps.extend(eps);
+                for (ei, stages) in trs {
+                    merged_trs.push((base_ep + ei, stages));
+                }
+            }
+            Ok((merged_eps, merged_trs))
+        })
+        .map_err(PyValueError::new_err)?;
+
+    let py_eps = PyList::empty(py);
+    for e in all_eps {
+        py_eps.append(ep_to_py_tuple(py, e)?)?;
+    }
+    let py_trs = PyList::empty(py);
+    for t in all_trs {
+        py_trs.append(trace_to_py_tuple(py, t)?)?;
     }
     Ok((py_eps.unbind(), py_trs.unbind()))
 }

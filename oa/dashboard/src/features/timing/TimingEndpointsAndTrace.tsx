@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Activity, FileCode2, GitBranch, Search } from 'lucide-react'
+import { Activity, ChevronDown, ChevronRight, FileCode2, GitBranch, LayoutGrid, Search, Star } from 'lucide-react'
 import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import type {
   DecodedTimingEndpoint,
   DecodedTimingPack,
+  DecodedTimingStage,
   TimingCheckType,
   TimingSdcSnippet,
 } from './types'
@@ -19,30 +20,84 @@ function shortPin(pin: string): string {
   return '…' + pin.slice(-46)
 }
 
+function StageRowItem({
+  st,
+  idx,
+  maxStageDelay,
+  sectionKind,
+}: {
+  st: DecodedTimingStage
+  idx: number
+  maxStageDelay: number
+  sectionKind: 'launch' | 'data' | 'capture'
+}) {
+  const total = Math.max(0, st.cell_delay_ps) + Math.max(0, st.net_delay_ps)
+  const cPct = Math.min(100, Math.round((Math.max(0, st.cell_delay_ps) / maxStageDelay) * 100))
+  const nPct = Math.min(100 - cPct, Math.round((Math.max(0, st.net_delay_ps) / maxStageDelay) * 100))
+  const isHot = sectionKind === 'data' && total >= maxStageDelay * 0.72
+  return (
+    <div className={`tm-stage-row is-${sectionKind}${isHot ? ' is-hot' : ''}${st.is_common_point ? ' is-common' : ''}`}>
+      <div className="tm-stage-top">
+        <span className="tm-mono tm-stage-pin" title={st.pin}>
+          {st.is_common_point && <Star size={11} className="tm-common-star" aria-label="CRPR 공통 분기점" />}
+          {idx + 1}. {shortPin(st.pin)}
+        </span>
+        <span className="tm-mono tm-stage-ref">
+          {st.cell_ref || 'net'} {st.is_rising ? 'r' : 'f'}
+        </span>
+      </div>
+      <div className="tm-stage-bar-row">
+        <div className="tm-stage-bar-track">
+          <div className="tm-split-cell" style={{ width: `${cPct}%` }} />
+          <div className="tm-split-net" style={{ width: `${nPct}%` }} />
+        </div>
+        <span className="tm-mono tm-xs">
+          C:{st.cell_delay_ps.toFixed(1)} + N:{st.net_delay_ps.toFixed(1)} · Arr {st.arrival_ps.toFixed(1)}ps
+          {st.tran_ps > 0 ? ` · Tran ${st.tran_ps.toFixed(0)}ps` : ''}
+          {st.cap_ff > 0 ? ` · Cap ${st.cap_ff.toFixed(1)}fF` : ''}
+          {st.fanout > 0 ? ` · FO ${st.fanout}` : ''}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function TimingEndpointsAndTrace({
   pack,
   loading,
   error,
+  availableScenarios,
+  hasEnvelope,
+  loadedScope,
+  onSelectScenarioScope,
   initialScenario,
   initialCheckType,
   initialPathGroup,
   onLookupSdc,
+  onOpenInFloorplan,
 }: {
   pack: DecodedTimingPack | null
   loading: boolean
   error: string
+  availableScenarios: string[]
+  hasEnvelope: boolean
+  loadedScope: 'envelope' | 'all' | string
+  onSelectScenarioScope: (scope: 'envelope' | 'all' | string) => void
   initialScenario?: string
   initialCheckType?: TimingCheckType | 'all'
   initialPathGroup?: string
   onLookupSdc: (ep: DecodedTimingEndpoint) => Promise<{ available: boolean; snippets: TimingSdcSnippet[]; reason?: string }>
+  onOpenInFloorplan?: (ep: DecodedTimingEndpoint) => void
 }) {
-  const [scenario, setScenario] = useState(initialScenario || 'ALL')
+  const [scenario, setScenario] = useState(initialScenario || (hasEnvelope ? '__ALL_WORST__' : 'ALL'))
   const [checkType, setCheckType] = useState<string>(initialCheckType || 'all')
   const [pathGroup, setPathGroup] = useState(initialPathGroup || 'ALL')
   const [violOnly, setViolOnly] = useState(true)
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null)
+  const [showLaunchClk, setShowLaunchClk] = useState(true)
+  const [showCaptureClk, setShowCaptureClk] = useState(true)
   const [sdcState, setSdcState] = useState<{
     loading: boolean
     loadedFor: number | null
@@ -59,16 +114,18 @@ export function TimingEndpointsAndTrace({
     setPage(0)
   }, [initialScenario, initialCheckType, initialPathGroup])
 
+  const scenarioOptions = availableScenarios.length > 0 ? availableScenarios : (pack?.scenarios || [])
+
   const filtered = useMemo(() => {
     if (!pack) return []
     const needle = query.trim().toLowerCase()
     return pack.endpoints.filter(ep => {
       if (violOnly && ep.slack_ps >= 0) return false
-      if (scenario !== 'ALL' && ep.scenario !== scenario) return false
+      if (scenario !== 'ALL' && scenario !== '__ALL_WORST__' && ep.scenario !== scenario) return false
       if (checkType !== 'all' && ep.check_type !== checkType) return false
       if (pathGroup !== 'ALL' && ep.path_group !== pathGroup) return false
       if (needle) {
-        const hay = `${ep.endpoint} ${ep.startpoint} ${ep.launch_clock} ${ep.capture_clock} ${ep.path_group}`.toLowerCase()
+        const hay = `${ep.endpoint} ${ep.startpoint} ${ep.launch_clock} ${ep.capture_clock} ${ep.path_group} ${ep.scenario}`.toLowerCase()
         if (!hay.includes(needle)) return false
       }
       return true
@@ -90,6 +147,21 @@ export function TimingEndpointsAndTrace({
     () => (pack && selectedEp && selectedEp.trace_index !== null ? pack.traces[selectedEp.trace_index] ?? null : null),
     [pack, selectedEp],
   )
+
+  const splitStages = useMemo(() => {
+    if (!selectedTrace) return { launch: [] as DecodedTimingStage[], data: [] as DecodedTimingStage[], capture: [] as DecodedTimingStage[], commonPin: '' }
+    const launch: DecodedTimingStage[] = []
+    const data: DecodedTimingStage[] = []
+    const capture: DecodedTimingStage[] = []
+    let commonPin = ''
+    for (const st of selectedTrace.stages) {
+      if (st.is_common_point && !commonPin) commonPin = st.pin
+      if (st.is_clock_path && st.is_capture_clock) capture.push(st)
+      else if (st.is_clock_path) launch.push(st)
+      else data.push(st)
+    }
+    return { launch, data, capture, commonPin }
+  }, [selectedTrace])
 
   useEffect(() => {
     setSdcState({ loading: false, loadedFor: null, available: false, snippets: [] })
@@ -121,8 +193,19 @@ export function TimingEndpointsAndTrace({
     }
   }
 
+  function handleScenarioDropdownChange(val: string) {
+    setScenario(val)
+    if (val === '__ALL_WORST__') {
+      onSelectScenarioScope('envelope')
+    } else if (val === 'ALL') {
+      onSelectScenarioScope('all')
+    } else {
+      onSelectScenarioScope(val)
+    }
+  }
+
   if (loading) {
-    return <div className="tm-card tm-state-box">DATIM1 바이너리 팩을 브라우저에서 해제하는 중입니다…</div>
+    return <div className="tm-card tm-state-box">DATIM2 바이너리 청크를 브라우저에서 해제하는 중입니다…</div>
   }
   if (error) {
     return <div className="tm-card tm-state-box tm-val-crit">{error}</div>
@@ -130,12 +213,11 @@ export function TimingEndpointsAndTrace({
   if (!pack) {
     return (
       <div className="tm-card tm-state-box">
-        이 버전에는 업로드된 `DATIM1` 엔드포인트/패스 팩이 없습니다. `bin/timing --endpoints-csv ...` 또는 `--timing-report ...`로 업로드하면 OA 서버 부하 없이 브라우저에서 즉시 분석할 수 있습니다.
+        이 버전에는 업로드된 `DATIM2` 엔드포인트/패스 팩이 없습니다. `bin/timing --sta-dir ...` 또는 `--timing-report ...`로 업로드하면 OA 서버 부하 없이 브라우저에서 즉시 분석할 수 있습니다.
       </div>
     )
   }
 
-  // Optional 2D die geometry coordinates for trace flyline preview
   const xyStages = selectedTrace?.stages.filter(s => s.x_um !== null && s.y_um !== null) || []
   let xyBox: { minX: number; minY: number; w: number; h: number } | null = null
   if (xyStages.length >= 2) {
@@ -156,9 +238,12 @@ export function TimingEndpointsAndTrace({
       <div className="tm-card tm-ep-list-card">
         <div className="tm-card-head">
           <div>
-            <h3>위반 엔드포인트 · 패스 탐색 ({filtered.length.toLocaleString()} / {pack.endpoints.length.toLocaleString()}건)</h3>
+            <h3>
+              위반 엔드포인트 · 패스 탐색 ({filtered.length.toLocaleString()} / {pack.endpoints.length.toLocaleString()}건)
+              {pack.isEnvelope && <Badge variant="secondary" className="tm-env-badge">전 시나리오 최악 Envelope</Badge>}
+            </h3>
             <p className="tm-muted">
-              브라우저 로컬 해제 완료 ({(pack.compressedBytes / 1024).toFixed(1)} KB → {(pack.uncompressedBytes / 1024).toFixed(1)} KB, {pack.decodeMs} ms · OA 서버 CPU 0%)
+              On-Demand 브라우저 해제 ({(pack.compressedBytes / 1024).toFixed(1)} KB → {(pack.uncompressedBytes / 1024).toFixed(1)} KB, {pack.decodeMs} ms · 범위: {loadedScope === 'envelope' ? 'ALL_WORST' : loadedScope})
             </p>
           </div>
           <label className="tm-check-pill">
@@ -173,13 +258,19 @@ export function TimingEndpointsAndTrace({
             <Input
               value={query}
               onChange={e => setQuery(e.target.value)}
-              placeholder="Endpoint / Startpoint / Clock 경로 검색…"
+              placeholder="Endpoint / Startpoint / Clock / 시나리오 검색…"
               aria-label="엔드포인트 검색"
             />
           </div>
-          <select className="tm-select" value={scenario} onChange={e => setScenario(e.target.value)} aria-label="시나리오">
-            <option value="ALL">전체 시나리오</option>
-            {pack.scenarios.map(s => <option key={s} value={s}>{s}</option>)}
+          <select
+            className="tm-select"
+            value={scenario}
+            onChange={e => handleScenarioDropdownChange(e.target.value)}
+            aria-label="시나리오"
+          >
+            {hasEnvelope && <option value="__ALL_WORST__">★ 전 시나리오 최악 (ALL_WORST)</option>}
+            <option value="ALL">전체 시나리오 모두 로드 ({scenarioOptions.length})</option>
+            {scenarioOptions.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
           <select className="tm-select" value={checkType} onChange={e => setCheckType(e.target.value)} aria-label="체크 타입">
             <option value="all">Setup + Hold</option>
@@ -261,7 +352,7 @@ export function TimingEndpointsAndTrace({
 
       <aside className="tm-card tm-trace-pane">
         {!selectedEp ? (
-          <div className="tm-state-box">왼쪽 테이블에서 패스를 선택하면 Stage Breakdown과 SDC 연계를 확인할 수 있습니다.</div>
+          <div className="tm-state-box">왼쪽 테이블에서 패스를 선택하면 Launch Clock · Data · Capture Clock 전체 경로와 SDC 연계를 확인할 수 있습니다.</div>
         ) : (
           <>
             <div className="tm-card-head">
@@ -269,14 +360,24 @@ export function TimingEndpointsAndTrace({
                 <h3><GitBranch size={16} /> Critical Path 상세 분석</h3>
                 <p className="tm-mono tm-xs tm-muted">{selectedEp.scenario} · {selectedEp.check_type.toUpperCase()} · {selectedEp.path_group}</p>
               </div>
-              <Badge variant={selectedEp.slack_ps < 0 ? 'destructive' : 'secondary'}>
-                Slack {selectedEp.slack_ps > 0 ? '+' : ''}{selectedEp.slack_ps.toFixed(1)} ps
-              </Badge>
+              <div className="tm-trace-head-acts">
+                {onOpenInFloorplan && (
+                  <Button variant="outline" size="sm" onClick={() => onOpenInFloorplan(selectedEp)}>
+                    <LayoutGrid size={13} /> Floorplan에서 보기
+                  </Button>
+                )}
+                <Badge variant={selectedEp.slack_ps < 0 ? 'destructive' : 'secondary'}>
+                  Slack {selectedEp.slack_ps > 0 ? '+' : ''}{selectedEp.slack_ps.toFixed(1)} ps
+                </Badge>
+              </div>
             </div>
 
             <div className="tm-path-endpoints">
               <div><span className="tm-ep-lbl">Startpoint</span><code className="tm-code-block">{selectedEp.startpoint}</code></div>
               <div><span className="tm-ep-lbl">Endpoint</span><code className="tm-code-block">{selectedEp.endpoint}</code></div>
+              {splitStages.commonPin && (
+                <div><span className="tm-ep-lbl">CRPR Common</span><code className="tm-code-block is-common">{splitStages.commonPin}</code></div>
+              )}
             </div>
 
             <div className="tm-pill-grid">
@@ -322,34 +423,61 @@ export function TimingEndpointsAndTrace({
               </div>
             )}
 
-            <div className="tm-section-title">Stage-by-Stage Delay Breakdown</div>
+            <div className="tm-section-title">Stage-by-Stage Delay Breakdown (Launch · Data · Capture)</div>
             {!selectedTrace ? (
-              <p className="tm-muted">이 엔드포인트에는 상세 Stage Trace가 포함되지 않았습니다 (Top-K worst 패스에 포함).</p>
+              <p className="tm-muted">이 엔드포인트에는 상세 Stage Trace가 포함되지 않았습니다.</p>
             ) : (
-              <div className="tm-stage-list">
-                {selectedTrace.stages.map((st, idx) => {
-                  const total = Math.max(0, st.cell_delay_ps) + Math.max(0, st.net_delay_ps)
-                  const cPct = Math.min(100, Math.round((Math.max(0, st.cell_delay_ps) / maxStageDelay) * 100))
-                  const nPct = Math.min(100 - cPct, Math.round((Math.max(0, st.net_delay_ps) / maxStageDelay) * 100))
-                  const isHot = total >= maxStageDelay * 0.72
-                  return (
-                    <div key={idx} className={`tm-stage-row${isHot ? ' is-hot' : ''}`}>
-                      <div className="tm-stage-top">
-                        <span className="tm-mono tm-stage-pin" title={st.pin}>{idx + 1}. {shortPin(st.pin)}</span>
-                        <span className="tm-mono tm-stage-ref">{st.cell_ref || 'net'}</span>
+              <div className="tm-stage-sections">
+                {splitStages.launch.length > 0 && (
+                  <div className="tm-stage-group">
+                    <button
+                      type="button"
+                      className="tm-stage-group-hdr is-launch"
+                      onClick={() => setShowLaunchClk(v => !v)}
+                    >
+                      {showLaunchClk ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>Launch Clock Path ({splitStages.launch.length} stages)</span>
+                    </button>
+                    {showLaunchClk && (
+                      <div className="tm-stage-list">
+                        {splitStages.launch.map((st, idx) => (
+                          <StageRowItem key={`lc-${idx}`} st={st} idx={idx} maxStageDelay={maxStageDelay} sectionKind="launch" />
+                        ))}
                       </div>
-                      <div className="tm-stage-bar-row">
-                        <div className="tm-stage-bar-track">
-                          <div className="tm-split-cell" style={{ width: `${cPct}%` }} />
-                          <div className="tm-split-net" style={{ width: `${nPct}%` }} />
-                        </div>
-                        <span className="tm-mono tm-xs">
-                          C:{st.cell_delay_ps.toFixed(1)} + N:{st.net_delay_ps.toFixed(1)} ps · Tran {st.tran_ps.toFixed(0)}ps · FO {st.fanout}
-                        </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="tm-stage-group">
+                  <div className="tm-stage-group-hdr is-data">
+                    <span>Data Path ({splitStages.data.length} stages)</span>
+                  </div>
+                  <div className="tm-stage-list">
+                    {splitStages.data.map((st, idx) => (
+                      <StageRowItem key={`dt-${idx}`} st={st} idx={idx} maxStageDelay={maxStageDelay} sectionKind="data" />
+                    ))}
+                  </div>
+                </div>
+
+                {splitStages.capture.length > 0 && (
+                  <div className="tm-stage-group">
+                    <button
+                      type="button"
+                      className="tm-stage-group-hdr is-capture"
+                      onClick={() => setShowCaptureClk(v => !v)}
+                    >
+                      {showCaptureClk ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>Capture Clock Path ({splitStages.capture.length} stages)</span>
+                    </button>
+                    {showCaptureClk && (
+                      <div className="tm-stage-list">
+                        {splitStages.capture.map((st, idx) => (
+                          <StageRowItem key={`cc-${idx}`} st={st} idx={idx} maxStageDelay={maxStageDelay} sectionKind="capture" />
+                        ))}
                       </div>
-                    </div>
-                  )
-                })}
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

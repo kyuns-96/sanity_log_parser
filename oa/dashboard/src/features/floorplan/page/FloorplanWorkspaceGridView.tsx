@@ -2,6 +2,7 @@ import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Poin
 import { DropdownMenu } from 'radix-ui'
 import { ArrowLeftRight, ChevronDown, Columns2, GitBranch, Link2, LoaderCircle, Maximize2, Minimize2, Rows2, Scan, Terminal, Unlink2, X } from 'lucide-react'
 import { FloorplanCanvas, type CanvasCameraSnapshot, type CanvasHandle, type CanvasTool, type CanvasViewState, type StageContextMenuTarget, type ViewerTabItem } from '../FloorplanCanvas'
+import type { FloorplanStaScope } from '../canvas/useFloorplanStaDb'
 import { FloatingLegendPanel } from '../FloatingLegendPanel'
 import { FloorplanAiCommandBar } from '../FloorplanAiCommandBar'
 import type { FloorplanCommandHost } from '../floorplanCommandEngine'
@@ -266,6 +267,8 @@ export interface FloorplanWorkspaceGridViewProps {
   primarySchematicHandleRef: import("react").RefObject<SchematicTraceHandle | null>
   schematicTraceOverlay: SchematicPhysicalOverlayState | null
   handleOpenSchematicSplit: (sourcePaneId: string, axis?: SplitAxis, opts?: { target?: string; direction?: 'fanin' | 'fanout' | 'both'; depth?: number }) => void
+  staScope?: FloorplanStaScope | null
+  onOpenTimingPage?: () => void
   splitLayout: { leaves: import("../splitLayout").SplitLeafRect[]; dividers: import("../splitLayout").SplitDividerRect[]; }
   handleSplitRatioChange: (branchId: string, nextRatio: number) => void
   setSplitResizing: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -578,6 +581,8 @@ export function FloorplanWorkspaceGridView({
   primarySchematicHandleRef,
   schematicTraceOverlay,
   handleOpenSchematicSplit,
+  staScope,
+  onOpenTimingPage,
   splitLayout,
   handleSplitRatioChange,
   setSplitResizing,
@@ -958,6 +963,8 @@ export function FloorplanWorkspaceGridView({
                     connectivityPackSummary={detail.connectivity_pack ?? null}
                     schematicTraceOverlay={schematicTraceOverlay?.fpId === detail.fp_version.id ? schematicTraceOverlay : null}
                     onOpenSchematicSplit={target => handleOpenSchematicSplit(PRIMARY_PANE_ID, 'row', target ? { target } : undefined)}
+                    staScope={staScope}
+                    onOpenTimingPage={onOpenTimingPage}
                     compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
                     authRequest={auth.request}
                     ctsView={ctsView}

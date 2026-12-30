@@ -43,6 +43,7 @@ import { createHoveredCellStore, useFloorplanCellHover } from './canvas/useFloor
 import { useFloorplanViewerTabStrip } from './canvas/useFloorplanViewerTabStrip'
 import { useFloorplanUtilProbeState } from './canvas/useFloorplanUtilProbeState'
 import { useFloorplanPtTimingPaths } from './canvas/useFloorplanPtTimingPaths'
+import type { FloorplanStaScope } from './canvas/useFloorplanStaDb'
 import { useFloorplanCtsLongestPath } from './canvas/useFloorplanCtsLongestPath'
 import { useFloorplanDataChainAndLayers } from './canvas/useFloorplanDataChainAndLayers'
 import { useFloorplanGpuCameraAndHeatmaps } from './canvas/useFloorplanGpuCameraAndHeatmaps'
@@ -104,6 +105,8 @@ interface FloorplanCanvasProps {
   connectivityPackSummary?: ConnectivityPackSummary | null
   schematicTraceOverlay?: import('./schematicTraceApi').SchematicPhysicalOverlayState | null
   onOpenSchematicSplit?: (target?: string) => void
+  staScope?: FloorplanStaScope | null
+  onOpenTimingPage?: () => void
   compareHasNetRoutePack?: boolean
   authRequest?: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   ctsView?: CtsViewState
@@ -238,7 +241,7 @@ export function FloorplanCanvas({
   onToggleScanDock, onSelectScanCluster, onSelectScanElement, onSelectScanHop,
   routingPackStore = null, routingPackSummary = null, onRequestRoutingPack,
   fpVersionId = null, compareFpVersionId = null, netRoutePackSummary = null, connectivityPackSummary = null,
-  schematicTraceOverlay = null, onOpenSchematicSplit, compareHasNetRoutePack = false, authRequest,
+  schematicTraceOverlay = null, onOpenSchematicSplit, staScope = null, onOpenTimingPage, compareHasNetRoutePack = false, authRequest,
   ctsView, onCtsViewChange, ctsDockOpen = false, ctsDockTab = 'sinks', onToggleCtsDock, onOpenCtsDockTab,
   ctsHoveredNodeId = null, ctsHoveredSinkIdx = null, onCtsHoverSink,
   bottomDock = null, renderViewerPresetPanel, viewerPresetCount = 0,
@@ -573,16 +576,17 @@ export function FloorplanCanvas({
     controlledUtilProbeResults, onUtilProbesChange, controlledSelectedUtilProbeId, onSelectUtilProbeProp,
   })
 
-  // 4. PrimeTime Timing Paths
+  // 4. PrimeTime Timing Paths + DB STA (DATIM2) Integration
   const {
     ptPaths, hiddenPtPathIds, selectedPtPathId, setSelectedPtPathId, hoveredPtPathId, setHoveredPtPathId,
     hoveredPtOnCanvas, setHoveredPtOnCanvas, ptShowWaypoints, setPtShowWaypoints,
     ptPanelOpen, setPtPanelOpen, ptImportOpen, setPtImportOpen, expandedPtStagesId, setExpandedPtStagesId,
-    resolvedPtPaths, visiblePtPaths, ptResolvedCount, ptViolatedCount,
+    resolvedPtPaths, visiblePtPaths, ptResolvedCount, ptViolatedCount, staCtrl,
     handleApplyPtPaths, clearAllPtPaths, removePtPath, togglePtPathVisibility, fitPtPaths, focusPtCoord,
   } = useFloorplanPtTimingPaths({
     isOffscreenCapture, scene, effectiveMacros: sandbox.effectiveMacros,
-    cellPackStore, cellNamePackStore, ctsPackStore, dw, dh, baseW, baseH, centerX, centerY, setView, setFrontLegend,
+    cellPackStore, cellNamePackStore, ctsPackStore, staScope, authRequest, onOpenTimingPage,
+    dw, dh, baseW, baseH, centerX, centerY, setView, setFrontLegend,
   })
 
   // 5. CTS Longest Path & WebGL2 CTS Overlay
@@ -748,7 +752,7 @@ export function FloorplanCanvas({
     vtFilterMode, vtSplitLlp, vtFocusClass, effectiveTargetLvtPct, targetLvtPct: targetLvtPct ?? null,
     driveFocusBucket, driveMinPct, driveRelativeScale, driveExcludeClock, driveShowHotspots,
     hasVtData, hasDriveData, routingLayerId, routingMinPct, modLegendOpen, ctsLegendOpen,
-    ptPanelOpen, ptShowWaypoints, ptPathsCount: ptPaths.length, resolvedPtPaths, visiblePtPaths,
+    ptPanelOpen, ptShowWaypoints, ptPathsCount: ptPaths.length, resolvedPtPaths, visiblePtPaths, staCtrl,
     dw, dh, baseW, baseH, centerX, centerY,
     rulerSubMode, rulerAutoChop, rulerChannelsOnly, rulerSnapOn, rulerManhattan,
     utilProbeCount: utilProbes.length,
@@ -969,8 +973,18 @@ export function FloorplanCanvas({
       setDensityMap('routing_density')
     } else setDensityMap('off')
   }
-  const ptTimingOn = ptPanelOpen || visiblePtPaths.length > 0
-  const openPtTiming = () => { if (ptPaths.length === 0) setPtImportOpen(true); else togglePtPanel() }
+  const ptTimingOn = ptPanelOpen || visiblePtPaths.length > 0 || staCtrl.active
+  const openPtTiming = () => {
+    if (ptPaths.length === 0 && !staCtrl.active) {
+      if (staCtrl.matched) {
+        void staCtrl.loadFromDb({ openPanel: true })
+      } else {
+        setPtImportOpen(true)
+      }
+    } else {
+      togglePtPanel()
+    }
+  }
   const canToggleCts = Boolean(ctsPackStore && ctsView && onCtsViewChange)
   const densityDeltaAvailable = Boolean(compareScene && !ctsActive && onDensityDeltaChange)
   const modLegendZIndex = floatingPanelZIndex?.mod ?? (frontLegend === 'mod' ? 14 : 13)
@@ -1080,7 +1094,7 @@ export function FloorplanCanvas({
           hoveredPin={hoveredPin} onPinHover={onPinHover} allowReviewTools={allowReviewTools}
           datapaths={datapaths} groupFlowOverlay={groupFlowOverlay} pinHighlightMarkers={pinHighlightMarkers}
           reviewPins={reviewPins} visiblePtPaths={visiblePtPaths} hoveredPtPathId={hoveredPtPathId}
-          selectedPtPathId={selectedPtPathId} ptShowWaypoints={ptShowWaypoints} ptPanelOpen={ptPanelOpen}
+          selectedPtPathId={selectedPtPathId} ptShowWaypoints={ptShowWaypoints} ptPanelOpen={ptPanelOpen} staCtrl={staCtrl}
           onPtPathHover={onPtPathHover} setSelectedPtPathId={setSelectedPtPathId}
           setPtPanelOpen={setPtPanelOpen} setFrontLegend={setFrontLegend}
           highlightedCell={highlightedCell} highlightedCellResolution={highlightedCellResolution}
@@ -1204,7 +1218,7 @@ export function FloorplanCanvas({
           ctsDefaultRight={ctsDefaultRight} ctsLegendZIndex={ctsLegendZIndex}
           ctsLegendOpen={ctsLegendOpen} toggleCtsLegend={toggleCtsLegend}
           resolvedPtPaths={resolvedPtPaths} visiblePtPaths={visiblePtPaths}
-          ptResolvedCount={ptResolvedCount} ptViolatedCount={ptViolatedCount}
+          ptResolvedCount={ptResolvedCount} ptViolatedCount={ptViolatedCount} staCtrl={staCtrl}
           ptDefaultRight={ptDefaultRight} ptLegendZIndex={ptLegendZIndex}
           ptPanelOpen={ptPanelOpen} togglePtPanel={togglePtPanel} setPtImportOpen={setPtImportOpen}
           ptShowWaypoints={ptShowWaypoints} setPtShowWaypoints={setPtShowWaypoints}

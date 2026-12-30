@@ -28,6 +28,7 @@ import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasT
 import { downloadCapturedSnapshot } from './canvasCapture'
 import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
+import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import type { FlowStepMode } from '../mermaidDataPath'
 import { DensityHudOverlay } from './DensityHudOverlay'
@@ -314,6 +315,7 @@ export interface FloorplanStageOverlaysProps {
   visiblePtPaths: ResolvedPtTimingPath[]
   ptResolvedCount: number
   ptViolatedCount: number
+  staCtrl?: FloorplanStaController
   ptDefaultRight: number
   ptLegendZIndex: number
   ptPanelOpen: boolean
@@ -702,6 +704,7 @@ export function FloorplanStageOverlays({
   visiblePtPaths,
   ptResolvedCount,
   ptViolatedCount,
+  staCtrl,
   ptDefaultRight,
   ptLegendZIndex,
   ptPanelOpen,
@@ -1598,6 +1601,7 @@ export function FloorplanStageOverlays({
           visiblePtPaths={visiblePtPaths}
           ptResolvedCount={ptResolvedCount}
           ptViolatedCount={ptViolatedCount}
+          staCtrl={staCtrl}
           ptDefaultRight={ptDefaultRight}
           ptLegendZIndex={ptLegendZIndex}
           ptPanelOpen={ptPanelOpen}

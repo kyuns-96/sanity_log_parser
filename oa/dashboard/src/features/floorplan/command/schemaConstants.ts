@@ -98,7 +98,11 @@ export const VALID_PRESET_MODES = new Set<ViewerPresetApplyMode>(['current', 'ne
 export const VALID_PT_ACTIONS = new Set([
   'fit_all', 'select', 'toggle_waypoints', 'color_hierarchies', 'open_panel', 'close_panel',
   'open_import', 'import_text', 'toggle_path', 'remove_path', 'clear_all', 'focus_stage',
+  'load_db', 'set_sta_filter', 'set_sta_overlay',
 ])
+export const VALID_STA_CHECK_FILTERS = new Set(['all', 'setup', 'hold'])
+export const VALID_STA_CAUSES = new Set(['all', 'detour', 'long_flight', 'logic_depth', 'clock_skew', 'drv_slew', 'cell_dominated'])
+export const VALID_STA_HEATMAP_METRICS = new Set(['off', 'wns', 'tns', 'nvp'])
 export const VALID_BOUND_TYPES = new Set<UserBoundType>(['fence', 'guide', 'soft', 'exclusive', 'movebound', 'region'])
 export const VALID_BOUND_TOOLS = new Set<BoundSourceTool>(['fusion_compiler', 'innovus'])
 export const VALID_ALIGN_EDGES = new Set<SandboxAlignEdge>(['left', 'right', 'hcenter', 'top', 'bottom', 'vcenter'])

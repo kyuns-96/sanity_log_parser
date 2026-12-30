@@ -241,6 +241,99 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
     }
 
 
+def match_timing_for_floorplan(
+    service: Any,
+    project_id: UUID,
+    block_id: UUID,
+    *,
+    version_id: UUID | None = None,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    eco_num: str | None = None,
+    design_stage: str | None = None,
+) -> dict[str, Any]:
+    """Resolve the best matching `tm_summary` (and full detail) for an active Floorplan version."""
+    ws = get_timing_workspace(service, project_id, block_id=block_id)
+    versions = ws.get("versions") or []
+    if not versions:
+        return {
+            "matched": False,
+            "match_kind": "none",
+            "available_versions": [],
+            "detail": None,
+        }
+
+    def _norm(s: Any) -> str:
+        return str(s or "").strip().lower()
+
+    want_vid = str(version_id) if version_id else ""
+    want_nv = _norm(net_ver)
+    want_rev = _norm(revision)
+    want_lay = _norm(layout)
+    want_eco = _norm(eco_num or design_stage)
+
+    chosen: dict[str, Any] | None = None
+    match_kind = "none"
+
+    if want_vid:
+        hit = next((v for v in reversed(versions) if str(v.get("version_id") or "") == want_vid), None)
+        if hit is not None:
+            chosen, match_kind = hit, "exact_version"
+
+    if chosen is None and want_nv and want_rev and want_eco:
+        hit = next(
+            (
+                v for v in reversed(versions)
+                if _norm(v.get("net_ver")) == want_nv
+                and _norm(v.get("revision")) == want_rev
+                and (not want_lay or not v.get("layout") or _norm(v.get("layout")) == want_lay)
+                and _norm(v.get("eco_num") or v.get("design_stage")) == want_eco
+            ),
+            None,
+        )
+        if hit is not None:
+            chosen, match_kind = hit, "exact_eco"
+
+    if chosen is None and want_nv and want_rev:
+        hit = next(
+            (
+                v for v in reversed(versions)
+                if _norm(v.get("net_ver")) == want_nv and _norm(v.get("revision")) == want_rev
+            ),
+            None,
+        )
+        if hit is not None:
+            chosen, match_kind = hit, "same_revision"
+
+    if chosen is None:
+        chosen, match_kind = versions[-1], "latest_block"
+
+    detail = get_timing_version_detail(service, UUID(str(chosen["id"])))
+    available = [
+        {
+            "id": v["id"],
+            "version_id": v["version_id"],
+            "version_label": v["version_label"],
+            "net_ver": v.get("net_ver"),
+            "revision": v.get("revision"),
+            "layout": v.get("layout"),
+            "eco_num": v.get("eco_num"),
+            "design_stage": v.get("design_stage"),
+            "kpi": v.get("kpi"),
+            "has_pack": bool(v.get("timing_pack")),
+            "updated_at": v.get("updated_at"),
+        }
+        for v in versions
+    ]
+    return {
+        "matched": True,
+        "match_kind": match_kind,
+        "available_versions": available,
+        "detail": detail,
+    }
+
+
 def read_timing_artifact_binary(
     service: Any,
     artifact_id: UUID,

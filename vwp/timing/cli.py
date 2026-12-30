@@ -36,6 +36,8 @@ from common.timing import (
     build_qor_from_endpoints,
     encode_timing_pack,
     encode_timing_pack_v2,
+    infer_mode_corner_from_scenario,
+    load_atlas_sta_directory,
     parse_endpoints_csv,
     parse_native_report_qor,
     parse_native_report_timing,
@@ -66,12 +68,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--tool", default="primetime", help="STA tool name (primetime, tempus, innovus, icc2)")
     p.add_argument("--tool-version", dest="tool_version", help="Optional tool version string")
     p.add_argument("--time-unit", choices=("ps", "ns"), default="ps", help="Input time unit for reports/CSVs without explicit *_ps columns")
+    p.add_argument("--sta-dir", action="append", default=[], type=Path,
+                   help="ATLAS_STA_V1 MCMM directory exported by `export_atlas_sta.tcl` (repeatable, parallel Rust parse)")
     p.add_argument("--qor-csv", action="append", default=[], type=Path, help="Canonical timing_qor.csv[.gz] (repeatable)")
     p.add_argument("--endpoints-csv", action="append", default=[], type=Path, help="Canonical timing_endpoints.csv[.gz] (repeatable)")
     p.add_argument("--paths-jsonl", action="append", default=[], type=Path, help="Canonical timing_paths.jsonl[.gz] (repeatable)")
     p.add_argument("--qor-report", action="append", default=[], help="Native report_qor path or SCENARIO=path (repeatable)")
     p.add_argument("--timing-report", action="append", default=[], help="Native report_timing path or SCENARIO=path (repeatable)")
-    p.add_argument("--max-traces", type=int, default=500, help="Max detailed pin-by-pin traces to pack (default: 500)")
+    p.add_argument("--max-traces", type=int, default=50000, help="Max detailed pin-by-pin traces to pack per file/total (default: 50000)")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker threads for Rust extraction/encoding")
     p.add_argument("--reverse-delta", dest="reverse_delta", action=argparse.BooleanOptionalAction, default=True,
                    help="Compute DAFPDLT1 Reverse Deltas in parallel on VWP for timing_pack parts + manifest (default: enabled)")
@@ -97,6 +101,25 @@ def main(argv: list[str] | None = None) -> int:
     drv_rows: list[TimingDrvSummary] = []
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
+    scenario_meta: dict[str, dict[str, str]] = {}
+    detected_tool_version: str | None = args.tool_version
+
+    for sta_dir in args.sta_dir:
+        loaded = load_atlas_sta_directory(
+            sta_dir,
+            default_time_unit=args.time_unit if args.time_unit else "ns",
+            max_traces_per_file=args.max_traces,
+            workers=args.workers,
+        )
+        base_ep_offset = len(endpoints)
+        qor_rows.extend(loaded["qor_rows"])
+        drv_rows.extend(loaded["drv_rows"])
+        endpoints.extend(loaded["endpoints"])
+        for t in loaded["traces"]:
+            traces.append(TimingPathTrace.model_construct(endpoint_index=base_ep_offset + t.endpoint_index, stages=t.stages))
+        scenario_meta.update(loaded.get("scenario_meta") or {})
+        if not detected_tool_version and loaded.get("tool_version"):
+            detected_tool_version = str(loaded["tool_version"])
 
     for path in args.qor_csv:
         q, d = parse_qor_csv(path.read_bytes(), default_unit=args.time_unit)
@@ -131,8 +154,20 @@ def main(argv: list[str] | None = None) -> int:
     if not qor_rows and endpoints:
         qor_rows = build_qor_from_endpoints(endpoints)
 
+    # Populate missing mode/corner tags & scenario_meta for 2D Mode x Corner matrix rendering
+    for r in qor_rows:
+        sm = scenario_meta.get(r.scenario)
+        if sm is None:
+            m, c, pvt, rc = infer_mode_corner_from_scenario(r.scenario)
+            sm = {"mode": r.mode or m, "corner": r.corner or c, "pvt": pvt, "rc": rc}
+            scenario_meta[r.scenario] = sm
+        if not r.mode and sm.get("mode"):
+            r.mode = sm["mode"]
+        if not r.corner and sm.get("corner"):
+            r.corner = sm["corner"]
+
     if not qor_rows and not drv_rows and not endpoints and not traces:
-        print("No timing inputs were parsed. Provide --qor-csv, --qor-report, --endpoints-csv, or --timing-report.", file=sys.stderr)
+        print("No timing inputs were parsed. Provide --sta-dir, --qor-csv, --qor-report, --endpoints-csv, or --timing-report.", file=sys.stderr)
         return 2
 
     pack_v2: BuiltTimingPackV2 | None = None
@@ -184,8 +219,11 @@ def main(argv: list[str] | None = None) -> int:
         **scope_identity,
         "tool_name": args.tool,
     }
-    if args.tool_version:
-        scope["tool_version"] = args.tool_version
+    if detected_tool_version:
+        scope["tool_version"] = detected_tool_version
+    extra_metadata: dict[str, Any] = {}
+    if scenario_meta:
+        extra_metadata["scenario_meta"] = scenario_meta
 
     base_url = str(args.url).rstrip("/")
     upload_dedup: dict[str, Any] | None = None
@@ -247,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sha256": pack_sha,
                 "qor_rows": [r.model_dump(mode="python") for r in qor_rows],
                 "drv_rows": [r.model_dump(mode="python") for r in drv_rows],
+                "metadata": extra_metadata,
             }
             if timing_index_plan is not None:
                 meta["rev_chain_len"] = int(timing_index_plan.get("next_chain_len") or 0)
@@ -283,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
                 "time_unit": "ps",
                 "qor_rows": [r.model_dump(mode="python") for r in qor_rows],
                 "drv_rows": [r.model_dump(mode="python") for r in drv_rows],
+                "metadata": extra_metadata,
             }
             resp = client.post(
                 f"{base_url}/api/area-power/timing/summary",
