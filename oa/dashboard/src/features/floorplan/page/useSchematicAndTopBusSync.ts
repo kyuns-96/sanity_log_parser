@@ -13,7 +13,7 @@ export function useSchematicAndTopBusState() {
   const [schematicTraceOverlay, setSchematicTraceOverlay] = useState<SchematicPhysicalOverlayState | null>(null)
   const [schematicExternalSelection, setSchematicExternalSelection] = useState<FloorplanExternalSelectionSignal | null>(null)
   const primarySchematicHandleRef = useRef<SchematicTraceHandle | null>(null)
-  const schematicSyncOriginRef = useRef<{ name: string; ts: number } | null>(null)
+  const schematicSyncOriginRef = useRef<{ names: Set<string>; ts: number } | null>(null)
   const schematicExternalNonceRef = useRef(0)
 
   const [topBusColorMap, setTopBusColorMap] = useState<Record<string, string>>({})
@@ -45,7 +45,7 @@ export interface UseSchematicAndTopBusSyncParams {
   selectedFpId: string
   selectedInst: string
   highlightedCell: ResolvedCellNameEntry | null
-  schematicSyncOriginRef: MutableRefObject<{ name: string; ts: number } | null>
+  schematicSyncOriginRef: MutableRefObject<{ names: Set<string>; ts: number } | null>
   schematicExternalNonceRef: MutableRefObject<number>
   setSchematicTraceOverlay: Dispatch<SetStateAction<SchematicPhysicalOverlayState | null>>
   setSchematicExternalSelection: Dispatch<SetStateAction<FloorplanExternalSelectionSignal | null>>
@@ -93,7 +93,7 @@ export function useSchematicAndTopBusSync({
   useEffect(() => {
     if (!selectedInst) return
     const origin = schematicSyncOriginRef.current
-    if (origin && origin.name === selectedInst && Date.now() - origin.ts < 600) {
+    if (origin && origin.names.has(selectedInst) && Date.now() - origin.ts < 600) {
       return
     }
     setSchematicExternalSelection({
@@ -107,7 +107,7 @@ export function useSchematicAndTopBusSync({
     const cellPath = highlightedCell?.fullPath
     if (!cellPath) return
     const origin = schematicSyncOriginRef.current
-    if (origin && origin.name === cellPath && Date.now() - origin.ts < 600) {
+    if (origin && origin.names.has(cellPath) && Date.now() - origin.ts < 600) {
       return
     }
     setSchematicExternalSelection({

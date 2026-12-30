@@ -72,7 +72,7 @@ export interface UseSplitWorkspaceControllerParams {
   highlightedCell: ResolvedCellNameEntry | null
   setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
   overrides: Map<string, MacroOverride>
-  schematicSyncOriginRef: import("react").RefObject<{ name: string; ts: number } | null>
+  schematicSyncOriginRef: import("react").RefObject<{ names: Set<string>; ts: number } | null>
   schematicExternalSelection: FloorplanExternalSelectionSignal | null
   setSchematicTraceOverlay: import("react").Dispatch<import("react").SetStateAction<SchematicPhysicalOverlayState | null>>
 }
@@ -671,7 +671,7 @@ export function useSplitWorkspaceController({
         setSchematicTraceOverlay(overlay)
       },
       onSelectNodeInFloorplan: (node, { autoZoom }) => {
-        schematicSyncOriginRef.current = { name: node.name, ts: Date.now() }
+        schematicSyncOriginRef.current = { names: new Set([node.name]), ts: Date.now() }
         const h = canvasHandleRef.current
         const sc = detail?.scene
         const macroHit = sc?.macros.find(m => m.inst_name === node.name)
@@ -709,7 +709,7 @@ export function useSplitWorkspaceController({
             }
           }
           if (entries.length > 0) {
-            schematicSyncOriginRef.current = { name: entries[0].fullPath, ts: Date.now() }
+            schematicSyncOriginRef.current = { names: new Set(entries.map(e => e.fullPath)), ts: Date.now() }
             h?.controlCellsSelection({ mode: 'replace', entries, focus: autoZoom })
           }
           return
@@ -743,56 +743,103 @@ export function useSplitWorkspaceController({
             kind: node.logic_kind === 'FF' ? 'ff' : node.logic_kind === 'LATCH' ? 'lat' : 'std',
             anchor: 'center',
           }
-          schematicSyncOriginRef.current = { name: entry.fullPath, ts: Date.now() }
+          schematicSyncOriginRef.current = { names: new Set([entry.fullPath]), ts: Date.now() }
           h?.controlCellsSelection({ mode: 'replace', entries: [entry], focus: autoZoom })
           setHighlightedCell(entry)
         }
       },
       onSelectNetInFloorplan: (netName, _edge, cone, { autoZoom, loadRoutes }) => {
-        schematicSyncOriginRef.current = { name: netName, ts: Date.now() }
         const h = canvasHandleRef.current
         if (!h) return
         const wantRoutes = Boolean(loadRoutes && detail?.net_route_pack)
-        const touchedIds = new Set<string>()
-        for (const e of cone?.edges ?? []) {
-          if (e.net === netName) {
-            touchedIds.add(e.source)
-            touchedIds.add(e.target)
+        const touchedRoles = new Map<string, { driver: boolean; load: boolean }>()
+        const markTouched = (nodeId: string, isDriver: boolean) => {
+          const cur = touchedRoles.get(nodeId)
+          if (cur) {
+            if (isDriver) cur.driver = true
+            else cur.load = true
+          } else {
+            touchedRoles.set(nodeId, { driver: isDriver, load: !isDriver })
           }
         }
+        for (const e of cone?.edges ?? []) {
+          if (e.net === netName) {
+            markTouched(e.source, true)
+            markTouched(e.target, false)
+          }
+        }
+        for (const nd of cone?.nodes ?? []) {
+          for (const p of nd.pins) {
+            if (p.net !== netName) continue
+            const isDriver = nd.logic_kind.startsWith('PORT_')
+              ? nd.logic_kind === 'PORT_IN'
+              : p.direction === 'OUTPUT'
+            markTouched(nd.id, isDriver)
+          }
+        }
+
         const pts: [number, number][] = []
         const cellEntries: ResolvedCellNameEntry[] = []
+        const seenCellPaths = new Set<string>()
+        const pushCellEntry = (name: string, x: number, y: number, logicKind: string) => {
+          if (seenCellPaths.has(name)) return
+          seenCellPaths.add(name)
+          const slash = name.lastIndexOf('/')
+          cellEntries.push({
+            fullPath: name,
+            parentPath: slash > 0 ? name.slice(0, slash) : '',
+            leafName: slash >= 0 ? name.slice(slash + 1) : name,
+            x,
+            y,
+            kind: logicKind === 'FF' ? 'ff' : logicKind === 'LATCH' ? 'lat' : 'std',
+            anchor: 'center',
+          })
+        }
+
         const macroSet = new Set<string>()
         const macroByName = new Map((detail?.scene?.macros || []).map(m => [m.inst_name, m]))
         for (const nd of cone?.nodes ?? []) {
-          if (!touchedIds.has(nd.id)) continue
+          const role = touchedRoles.get(nd.id)
+          if (!role) continue
+          if (nd.logic_kind === 'BUF_CHAIN' && nd.collapsed_members?.length) {
+            // Collapsed chains carry synthetic centroid coords; select the real head/tail physical buffer(s).
+            const members = nd.collapsed_members
+            const endpoints = [
+              ...(role.load ? [members[0]] : []),
+              ...(role.driver ? [members[members.length - 1]] : []),
+            ]
+            for (const m of endpoints) {
+              if (typeof m.x_um === 'number' && typeof m.y_um === 'number') {
+                pushCellEntry(m.name, m.x_um, m.y_um, m.logic_kind)
+                pts.push([m.x_um, m.y_um])
+              }
+            }
+            continue
+          }
           if (macroByName.has(nd.name)) {
             macroSet.add(nd.name)
           } else if (!nd.logic_kind.startsWith('PORT_') && typeof nd.x_um === 'number' && typeof nd.y_um === 'number') {
-            const slash = nd.name.lastIndexOf('/')
-            cellEntries.push({
-              fullPath: nd.name,
-              parentPath: slash > 0 ? nd.name.slice(0, slash) : '',
-              leafName: slash >= 0 ? nd.name.slice(slash + 1) : nd.name,
-              x: nd.x_um,
-              y: nd.y_um,
-              kind: nd.logic_kind === 'FF' ? 'ff' : nd.logic_kind === 'LATCH' ? 'lat' : 'std',
-              anchor: 'center',
-            })
+            pushCellEntry(nd.name, nd.x_um, nd.y_um, nd.logic_kind)
           }
           if (typeof nd.x_um === 'number' && typeof nd.y_um === 'number') {
             pts.push([nd.x_um, nd.y_um])
           }
         }
+
+        const syncNames = new Set<string>([netName, ...macroSet, ...seenCellPaths])
+        schematicSyncOriginRef.current = { names: syncNames, ts: Date.now() }
         if (macroSet.size > 0) {
           const first = [...macroSet][0]
-          schematicSyncOriginRef.current = { name: first, ts: Date.now() }
           setSelectedInst(first)
           setSelectedSet(macroSet)
+        } else {
+          setSelectedInst('')
+          setSelectedSet(new Set())
         }
         if (cellEntries.length > 0) {
-          schematicSyncOriginRef.current = { name: cellEntries[0].fullPath, ts: Date.now() }
           h.controlCellsSelection({ mode: 'replace', entries: cellEntries, focus: false })
+        } else {
+          h.controlCellsSelection({ mode: 'clear' })
         }
         let bbox: [number, number, number, number] | null = null
         for (const [x, y] of pts) {
