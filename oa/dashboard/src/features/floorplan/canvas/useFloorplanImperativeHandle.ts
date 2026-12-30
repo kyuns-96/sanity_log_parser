@@ -11,9 +11,10 @@ import { DEFAULT_VT_TARGET_LVT_PCT, normalizeDensityMapMode, type DensityMapMode
 import { buildRulerObstacles, explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
+import type { CellPackStore, ChunkBlockMeta } from '../cellPack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
-import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import { cellHitToSelectedCell, highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 
 export interface UseFloorplanImperativeHandleParams {
   canvasHandleRef: MutableRefObject<CanvasHandle | null> | undefined
@@ -27,7 +28,7 @@ export interface UseFloorplanImperativeHandleParams {
   applyGenRef: import("react").RefObject<number>
   suppressViewSyncRef: import("react").RefObject<boolean>
   setLayers: import("react").Dispatch<import("react").SetStateAction<Record<CanvasLayerKey, boolean>>>
-  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; connectivityPackSummary: ConnectivityPackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact", fit?: { fallbackBbox: [number, number, number, number] | null }) => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; clearFlylines: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; avgCellHeightUm: number; } | null>
+  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; connectivityPackSummary: ConnectivityPackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact", fit?: { fallbackBbox: [number, number, number, number] | null }) => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; clearFlylines: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; cellPackStore: CellPackStore | null; scheduleCellPackRev: () => void; avgCellHeightUm: number; } | null>
   setDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
   setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
   setCellLabelMode: import("react").Dispatch<import("react").SetStateAction<CellLabelMode>>
@@ -471,9 +472,30 @@ export function useFloorplanImperativeHandle({
         marqueeSelectReqRef.current++
         const next = cmd.mode === 'add' ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
         const avgH = ops?.avgCellHeightUm ?? 1.2
+        const cpStore = ops?.cellPackStore ?? null
+        const missingByKey = new Map<string, ChunkBlockMeta>()
         for (const entry of entries) {
-          const item = highlightedEntryToFallbackCell(entry, avgH)
+          let item: SelectedCellItem | null = null
+          if (cpStore) {
+            const res = cpStore.findCellByOrigin(entry.x, entry.y, {
+              preferredPath: entry.parentPath,
+              kind: entry.kind,
+              anchor: entry.anchor,
+            })
+            for (const mc of res.missingChunks) missingByKey.set(mc.key, mc)
+            if (res.hit && res.missingChunks.length === 0) {
+              item = cellHitToSelectedCell(res.hit, entry)
+            }
+          }
+          if (!item) {
+            item = highlightedEntryToFallbackCell(entry, avgH)
+          } else {
+            next.delete(`name:${entry.fullPath}`)
+          }
           next.set(item.key, item)
+        }
+        if (cpStore && missingByKey.size > 0 && ops?.scheduleCellPackRev) {
+          cpStore.ensureVisibleChunks(Array.from(missingByKey.values()), ops.scheduleCellPackRev)
         }
         setSelectedCells(next)
         setSelectionTruncated(false)
