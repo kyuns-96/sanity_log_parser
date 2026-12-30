@@ -24,7 +24,7 @@ sanity retry 11111111-1111-4111-8111-111111111111
 ```
 
 - `submit --dry-run`은 실제 포함 범위·예상/발견/누락·프로필/승인 상태만 확인한다. 정상 제출은 미리보기 뒤 `y` 확인을 요구하며 비대화형 자동 승인은 제공하지 않는다.
-- **2026-12-10 PRE/POST 독립 제출 원칙:** PRE(`--layout pre`)와 POST(`--layout post --eco <eco>`)는 각각 단독 제출이 기본이다. POST 제출 시 회사 provider는 base PRE를 강제 첨부하지 않고 `collection.pre_revision=None`과 대상 POST unit만으로 plan을 구성한다(`pre_revision`에 값을 채우면서 PRE unit이 없으면 `INVALID_SUBMISSION`으로 거부됨). 다만 선언된 대상 범위 안에서 누락된 report를 파일 존재 여부에 맞춰 임의로 삭제하지 않는다.
+- **2026-12-10 PRE/POST 독립 제출 원칙:** PRE(`--layout pre`, 선택 `--eco` 허용: `target_eco`는 `None` 또는 문자열)와 POST(`--layout post --eco <eco>`, `--eco` 필수)는 각각 단독 제출이 기본이다. POST 제출 시 회사 provider는 base PRE를 강제 첨부하지 않고 `collection.pre_revision=None`과 대상 POST unit만으로 plan을 구성한다(`pre_revision`에 값을 채우면서 PRE unit이 없으면 `INVALID_SUBMISSION`으로 거부됨). 다만 선언된 대상 범위 안에서 누락된 report를 파일 존재 여부에 맞춰 임의로 삭제하지 않는다.
 - 종료 코드 0과 `LOCAL_QUEUED`는 VWP 내부 폴더 인계 완료다. `status`의 `OA_STORED`가 OA 반영 완료이며 `review_readiness=BLOCKED`이면 사유를 해결해야 한다. `status --wait` timeout은 코드 3과 마지막 상태를 반환하며 제출을 취소하지 않는다.
 - `retry`는 기존 UUID/봉인 바이트만 재사용한다. 원본 파일이 바뀌어도 이미 만든 snapshot을 바꾸지 않는다. 새 report/실제 재검사는 새 `submit`을 사용한다. 결과가 불명확한 AI 호출을 재실행하는 기능은 아니다.
 - bridge가 접수한 뒤의 재개는 private DB와 영속 원본을 사용한다. 공유 `.ready` 사본이 사라져도 parsing/부분 outbox를 재개하고, DB 확정 뒤 쓰지 못한 receipt를 다시 작성한다. DB 등록 직전 중단된 archive도 검증 후 접수한다. 신원별 inbox/receipt·인증된 mount와 private archive 자체는 유지해야 한다.
@@ -91,10 +91,12 @@ full.rpt/SDC 같은 비-unit 원본은 [PRESERVED_SOURCES.md](PRESERVED_SOURCES.
 각 서버의 저장소 루트에서 **자기 작업자**를 실행한다. 실제 운영 시작/SQL 적용은 사용자/배포 담당자·DBA 절차로 관리한다.
 
 ```bash
-# VWP-bridge: 제출 폴더 접수 + source outbox/접수 응답 처리
+# VWP-bridge: 제출 접수 + source outbox/접수 응답 처리
 .venv/bin/python -m vwp_bridge.submission_worker --config /etc/sanity/vwp-bridge-submit.json --once
 .venv/bin/python -m vwp_bridge.submission_worker --config /etc/sanity/vwp-bridge-submit.json --interval 2
 ```
+
+`vwp_bridge.submission_worker`는 `--workers`(또는 `VWP_SUBMISSION_WORKERS`)로 동시 제출 처리 워커 수를, `--parse-workers`(또는 `VWP_PARSE_WORKERS`)로 제출당 병렬 unit 파싱 프로세스 수를 제어하며, 접수 시 `normalize_catalog_scope`로 카탈로그 scope를 정규화한다.
 
 ```bash
 # OA: source V2 큐 수신 + 검증/원자 반영/접수 결과 응답
@@ -104,11 +106,11 @@ full.rpt/SDC 같은 비-unit 원본은 [PRESERVED_SOURCES.md](PRESERVED_SOURCES.
 
 기존 `vwp_bridge.main work`, `oa.main work`는 legacy 분류/근거 작업용이며 이 두 새 작업자를 대신하지 않는다. OA importer는 사용자/프로젝트/블록을 자동 생성하지 않으므로 사내의 검증된 관리 데이터/배정을 먼저 준비한다. 기존 SSO 업무 차단을 해제하거나 합성 사용자를 회사 계정으로 쓰지 않는다.
 
-Docker 중앙 서비스는 `vwp_bridge/docker/compose.yaml`과 `compose.submission.yaml`의 `vwp-submission-worker`를 사용한다. 기존 `vwp-worker`는 별도 legacy 선택 경로다. OA AI 운영에는 VWP 모델 설정이나 legacy worker가 필요하지 않다. 컨테이너의 실제 UID와 JSON의 `service_uid`·인증된 제출 저장소 ACL을 함께 맞추며, 오류 시 자동 재시작 대신 기존 중단·문의 절차를 따른다.
+Docker 중앙 서비스는 현재 기본인 `vwp_bridge/docker/compose.yaml` + `compose.https.yaml`(`--profile https --profile submission`, DB 원본 보관)의 `vwp-submission-api`·`vwp-submission-worker`를 사용한다. `compose.submission.yaml`은 기존 schema 1 공유 폴더 호환 배치이며 `vwp-worker`는 별도 legacy 선택 경로다. OA AI 운영에는 VWP 모델 설정이나 legacy worker가 필요하지 않다. legacy 공유 폴더 배치에서는 컨테이너의 실제 UID와 JSON의 `service_uid`·인증된 제출 저장소 ACL을 함께 맞춘다. 오류 시 기존 중단·문의 절차를 따른다.
 
 OA API는 기존 인증/CSRF/블록 범위를 적용한다.
 
-- `GET /workspace/api/blocks/{block_id}/submissions`: 소속/접수 상태·차단 사유·이동 링크의 페이지 조회. issuer/subject·원문·사내 경로를 응답하지 않는다.
+- 운영 SSO 경로: `GET /api/workbench/blocks/{block_id}/submissions`(소속/접수 상태·차단 사유·이동 링크 페이지 조회), `GET /api/workbench/blocks/{block_id}/intake` 및 `GET/POST /api/workbench/blocks/{block_id}/intake/{sid}`(OWNER 범위 확인·확정/반려). 합성 검증 앱 경로: `GET /workspace/api/blocks/{block_id}/submissions`. 모두 issuer/subject·원문·사내 경로를 응답하지 않는다.
 - 기존 versions/reports API: 수신한 PRE/POST·ECO와 최신 item/mode 결과. source version payload를 덮어쓰지 않고 ECO를 조회한다. PoR은 수신으로 변경되지 않는다.
 - 기존 report 상세는 V2 header만 반환하고, workbench/records API가 전체 로그를 페이지로 보여준다. 검증된 전체 source는 기존 두 단계의 분류·사람 확정·그룹 판정·사례 재사용에 연결된다. 회사 모델 SDK의 CORPORATE job 연결은 별도다.
 - byte 동일 원본 report 파일은 VWP에만 보관한다. V2의 원본 다운로드 요청은 `SOURCE_FILE_ON_VWP`이며 빈 파일이나 합성 원문을 반환하지 않는다. OA의 마스킹된 전체 추출 로그와 VWP 원본 파일을 구분한다. 기존 legacy EVIDENCE_REQUEST의 bundle 계약을 V2 원본 파일 요청으로 재해석하지 않는다.

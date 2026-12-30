@@ -26,9 +26,10 @@ Design Atlas는 공통 프로젝트·블록·버전을 기준으로 로그 검�
 | 프로젝트 조회·수정·정리 | 로그인한 활성 사용자는 프로젝트 멤버로 배정된 등록 프로젝트·블록만 조회·수정합니다(관리자 포함, 미배정 사용자는 홈에서 프로젝트 이름 확인·권한 신청만 가능). 관리자는 프로젝트 정보 수정·숨김/복구와 빈 프로젝트/블록 삭제, 필요 시 Kill Switch(하위 데이터 포함 강제 삭제)를 수행할 수 있습니다. |
 | 버전 · 자료 현황 | 좌측 `버전 · 자료 현황`(`/?page=versions`)에서 프로젝트·블록별 모든 버전의 Sanity 보고서(PASS/WARN/FAIL)·Area 기준·Power 레이어 코너 적재 현황을 한 테이블로 조회하고, 행을 펼쳐 보고서/CSV 개별 삭제·다운로드·PoR 지정·버전 삭제를 바로 수행합니다. |
 | 원본·근거 보존 | HTTPS 제출, 원본의 VWP private DB 보관, item별 파싱, 원문 위치·해시 검증을 연결합니다. 선택형 무손실 압축·근거 페이지·공유 본문 저장을 지원합니다. |
-| 프로젝트 비교 | 프로젝트 A에 저장한 단일 기준 B를 사용해 양쪽 Block·NET_VER·REVISION·corner와 정확한 CSV 실행을 선택하고 hierarchy instance별 Area/Power·Δ·%를 표시합니다. Area 전용 CSV(61컬럼, `um2` 고정)와 26컬럼 Power 전용 CSV·85→26 자동 계층 분리 저장 및 중복 적재 방지를 지원합니다. |
-| Timing · STA 분석 | 좌측 `Timing · STA 분석`(`/?page=timing`)에서 `DATIM1` 압축 바이너리 팩을 브라우저에서 해제해 MCMM QoR·시나리오 매트릭스, 위반 엔드포인트 Stage Delay Breakdown·SDC 스니펫 연계, Stage·ECO 추이 및 PPA Diff를 분석합니다. |
-| Floorplan 리뷰 · TOP Planning | 좌측 `Floorplan 리뷰`(`/?page=floorplan`)에서 PnR·ECO 단계별 매크로·표준 셀·히트맵(밀도/Vth/Drive/Power/PPA Δ%)·배선·물리 핀·CTS 클럭 트리·PT Timing을 검토하고, Macro 배치 샌드박스·TOP Planning(Sub-block 폴리곤·버스 WL·What-if)·팀 체크리스트 Confluence 게시·AI 커맨드(Python 계산 샌드박스 포함)를 제공합니다. |
+| 프로젝트 비교 · Area/Power | 프로젝트 A에 저장한 단일 기준 B 비교와 2~12개 다중 버전 비교/추이 차트를 지원합니다. Area 전용 CSV(61/57컬럼, `um2` 고정), 85/81컬럼 통합 CSV, 26컬럼 Power 전용 CSV·85→26 자동 계층 분리 저장, 무손실 바이너리 팩(`DAAP1`, Rust 가속), NET_VER 자동 추적·AI 이상치 Triage·메일 알림(Protocol)을 제공합니다. |
+| Timing · STA 분석 | 좌측 `Timing · STA 분석`(`/?page=timing`)에서 `DATIM1`/`DATIM2`(CAS/역델타) 압축 바이너리 팩을 브라우저에서 해제해 MCMM QoR·시나리오 매트릭스, 위반 엔드포인트 Stage Delay Breakdown·SDC 스니펫 연계, Stage·ECO 추이 및 Floorplan STA 공간 오버레이 연동을 분석합니다. |
+| Circuit · GCA Schematic | `common/circuit`·`oa/circuit`·`vwp/circuit`(`DAFPNETL`/`DAFPSDC1`) 기반으로 Sanity 검토(`GcaSchematicDrawer`)와 Floorplan Split View에서 RTL/DEF 구조적 회로도(Cone 슬라이싱·Flyline·상수 전파·AI 분석)를 탐색합니다. |
+| Floorplan 리뷰 · TOP Planning | 좌측 `Floorplan 리뷰`(`/?page=floorplan`)에서 PnR·ECO 단계별 매크로·표준 셀(`DAFPCELL` v3 Vth/Drive)·히트맵(밀도/Vth/Drive/Power/STD Util/PPA Δ%)·배선(`DAFPNET1`)·물리 핀(`DAFPPIN1`)·PMK(`DAFPPMK1`)·CTS 클럭 트리(`DAFPCTS1`)·Scan/DFT(`DAFPSCAN`)·DB MCMM STA·Mermaid Data-path를 검토하고, Macro 배치 샌드박스(Auto-Placement·Golden-10 VLM B2B·Mini-DRC)·TOP Planning(Sub-block 폴리곤·버스 WL·Visio `.vsdx` 입출력·자동 파티셔닝)·체크리스트 Confluence 게시·AI 커맨드(Python 계산 샌드박스 포함)를 제공합니다. |
 
 AI 제안은 사람이 확정한 결과와 구분합니다. 과거 사례가 없는 첫 report도 현재 로그와 확인된 기준으로 판단할 수 있어야 하며, 모델 호출 성공만으로 판단 품질 검증을 대신하지 않습니다.
 
@@ -43,29 +44,31 @@ AI 제안은 사람이 확정한 결과와 구분합니다. 과거 사례가 없
 
 ## 실행 구조
 
-**AI 작업자 전체는 중앙 VWP에서 실행하고, OA 웹은 인증·작업 등록·현황·사람의 검토를 담당합니다.** 코드의 `oa` 패키지는 작업·권한·결과의 논리적 소유자를 뜻하며, 물리적 AI 실행 서버를 뜻하지 않습니다.
+**AI 작업자는 연결 위치(`worker_site`)에 따라 분리 실행합니다.** OA 모델(OA 연결) 작업은 OA 컨테이너/서버의 **`oa.ai_worker --site oa`**(`oa.serve`가 `OA_AI_WORKER=auto`로 자동 감독, Floorplan Auto-Placement 큐도 처리)가, VWP 모델(VWP 연결) 작업은 중앙 VWP의 **`oa.ai_worker --site vwp`**가 처리합니다. OA 웹은 인증·작업 등록·현황·사람의 검토를 담당합니다.
 
 ```mermaid
 flowchart LR
-    C["VWP 사용자 · 제출 CLI"] -->|HTTPS 제출| B["중앙 VWP-bridge · 원본 보관·파싱"]
-    B --> D[("기존 PostgreSQL · 네 테이블")]
-    O["OA 웹 · SSO·검토 화면"] -->|작업 요청·사람 확정| D
-    D --> W["VWP AI 작업자 · 입력·사례·배치 준비"]
-    W --> M["선택한 OA / VWP 모델 API"]
-    M --> W
-    W -->|검증된 제안·진행 상태| D
+    C["VWP 사용자 · CLI (sanity/area-power/timing/floorplan/circuit)"] -->|HTTPS 제출·업로드| B["중앙 VWP-bridge · 원본 보관·파싱·팩 적재"]
+    B --> D[("PostgreSQL · Sanity 4 + Area/Power 2 + Design Artifact")]
+    O["OA 웹 · SSO·검토·분석 화면"] -->|작업 요청·사람 확정| D
+    D --> WO["OA AI 작업자 (--site oa)"]
+    D --> WV["VWP AI 작업자 (--site vwp)"]
+    WO --> MO["OA 모델 API"]
+    WV --> MV["VWP 모델 API"]
+    WO -->|검증된 제안·진행 상태| D
+    WV -->|검증된 제안·진행 상태| D
     D -->|현황·결과 조회| O
 ```
 
-Sanity의 VWP-bridge와 OA 업무 데이터 전달은 기존 PostgreSQL 네 테이블을 사용합니다. 선택형 Area/Power는 이미 신청한 `di_area_power_csv`, `di_area_power_tracking_record` 두 테이블과 별도 namespace를 사용하며 Sanity 네 테이블을 바꾸지 않습니다. 블록·버전별 Floorplan·스크린샷 보관용 신규 단일 테이블(`di_design_artifact`) 신청안과 JOIN 설계는 [db/design_artifact/README.md](db/design_artifact/README.md)에 있습니다. 양쪽 업무 모두 OA↔VWP 전달은 DB뿐입니다. 모델 API 호출과 사용자 CLI의 HTTPS 제출은 이 DB 경계와 별도입니다.
+Sanity의 VWP-bridge와 OA 업무 데이터 전달은 기존 PostgreSQL 네 테이블을 사용합니다. 선택형 Area/Power는 `di_area_power_csv`, `di_area_power_tracking_record` 두 테이블과 별도 namespace를 사용하며 Sanity 네 테이블을 바꾸지 않습니다. 블록·버전별 Floorplan·Timing·Circuit 바이너리 팩과 스크린샷 보관은 `di_design_artifact`(및 선택형 CAS 청크 테이블 `di_design_cas_chunk`)를 사용하며 상세 설치·마이그레이션은 [db/design_artifact/README.md](db/design_artifact/README.md)에 있습니다. 양쪽 업무 모두 OA↔VWP 전달은 DB뿐입니다. 모델 API 호출과 사용자 CLI의 HTTPS 제출/업로드는 이 DB 경계와 별도입니다.
 
 | 실행 위치 / 역할 | 코드 | 책임 |
 |---|---|---|
-| VWP 사용자 환경 | [`vwp/`](vwp/README.md), `bin/sanity` | 완료된 report 수집과 `submit / status / retry`. DB·모델 계정을 사용자에게 배포하지 않습니다. |
-| 중앙 VWP-bridge | [`vwp_bridge/`](vwp_bridge/README.md) | HTTPS 접수, 원본 DB 보관, parser 실행, 전체 근거 검증·전달 |
-| 중앙 VWP AI 작업자 | [`oa/ai_worker.py`](oa/ai_worker.py) | 전체 입력 복원, 사례 검색, 배치 계획, OA/VWP 모델 호출, 결과 검증·저장 |
-| OA 웹·수신기 | [`oa/`](oa/README.md), [`oa/dashboard/`](oa/dashboard/README.md) | SSO·현재 권한, 제출 범위 확정, 작업 등록·조회, 사람 검토·이력 |
-| 공통 계약·DB | [`common/`](common/README.md), [`db/`](db/README.md) | 설정·검증·DB 계약과 승인된 증분 SQL |
+| VWP 사용자 환경 | [`vwp/`](vwp/README.md), `bin/{sanity,area-power,timing}`, `vwp.{floorplan,circuit}` | 완료된 report·CSV·STA·DEF/LEF·Netlist 수집·추출과 제출/업로드. DB·모델 계정을 사용자에게 배포하지 않습니다. |
+| 중앙 VWP-bridge | [`vwp_bridge/`](vwp_bridge/README.md), `vwp_bridge/area_power/` | HTTPS 접수, 원본 DB 보관, parser 실행, Area/Power·Floorplan·Timing·Circuit/CAS 적재 및 AI/비교 worker |
+| OA / VWP AI 작업자 | [`oa/ai_worker.py`](oa/ai_worker.py) (`--site oa\|vwp`) | 전체 입력 복원, 사례 검색, 배치 계획, OA/VWP 모델 호출, 결과 검증·저장, Floorplan Auto-Placement 큐 처리 |
+| OA 웹·수신기 | [`oa/`](oa/README.md), [`oa/dashboard/`](oa/dashboard/README.md) | SSO·현재 권한, 제출 범위 확정, 작업 등록·조회, 사람 검토·이력, Area/Power·Timing·Floorplan·Circuit 분석 API/UI |
+| 공통 계약·Rust 커널·DB | [`common/`](common/README.md), [`rust/floorplan_rs/`](rust/floorplan_rs/README.md), [`db/`](db/README.md) | 설정·검증·DB 계약, `_floorplan_rs` 네이티브 가속 커널(`GLIBC <= 2.28`), 승인된 증분 SQL |
 | 개발·합성 검증 | [`devtools/`](devtools/README.md), `tests/`, `tools/` | 독립 mock DB, 합성 report·모델 응답, 회귀·화면 검증 |
 
 ### 모델 연결과 실패 처리
@@ -74,7 +77,7 @@ Sanity의 VWP-bridge와 OA 업무 데이터 전달은 기존 PostgreSQL 네 테�
 - **VWP 연결:** 실제 URL·게이트웨이 공통 클라이언트 키·CA는 VWP의 비공개 프로필에 보관합니다. 관리자는 프로필·허용 모델·기본 모델과 선택형 HTTPS 발급 링크를 정하고, 승인된 각 사용자는 OA에서 본인의 개인 인증값을 등록합니다. 공용 모델 토큰이나 다른 사용자 키로 대체하지 않습니다.
 - **전송:** 모델 API는 HTTP/HTTPS와 지원되는 Chat Completions / Responses 형식을 사용합니다. 추가 클라이언트 식별이 필요한 게이트웨이는 Chat Completions만 지원합니다. HTTPS 인증서·호스트명 검증은 유지하며, 보조 URL은 요청 전 연결 수립 실패에만 사용합니다. 제출 전송과 토큰 발급 URL은 계속 HTTPS입니다.
 - **재시도:** 최초 시도 이후 실패한 호출당 최대 5회 추가 시도합니다. 전송 전 연결 실패, 명확한 HTTP 429/500/502/503/504, 완전히 수신한 응답의 지원되는 형식·검증 오류가 대상입니다. 성공한 배치는 재사용하고 실패한 시도도 전체 호출 한도에 포함합니다.
-- **재개:** 조건을 충족한 실패나 호출 중이 아닌 취소는 원래 요청자가 최대 5회 재개할 수 있습니다. 배치는 완료한 저장 지점부터, 단일 호출은 전체 입력으로 다시 실행합니다. `UNKNOWN` 배치도 미완료 호출의 중복 가능성을 원래 요청자가 확인하고 명시적으로 승인하면 저장 지점에서 복구할 수 있습니다. 이미 끝난 배치는 재호출하지 않습니다. `UNKNOWN` 단일 호출과 `AI_BATCH_LIMIT`은 복구하지 않습니다. 자동 재전송은 없으며 현재 권한·입력·설정·사례·개인 인증을 재검증하고 전체 호출 예산을 유지합니다.
+- **재개:** 조건을 충족한 실패나 호출 중이 아닌 취소는 원래 요청자가 최대 20회(`MAX_RESUMES = 20`) 재개할 수 있습니다. 배치는 완료한 저장 지점부터, 단일 호출은 전체 입력으로 다시 실행합니다. `UNKNOWN` 배치도 미완료 호출의 중복 가능성을 원래 요청자가 확인하고 명시적으로 승인하면 저장 지점에서 복구할 수 있습니다. 이미 끝난 배치는 재호출하지 않습니다. `UNKNOWN` 단일 호출과 `AI_BATCH_LIMIT`은 복구하지 않습니다. 자동 재전송은 없으며 현재 권한·입력·설정·사례·개인 인증을 재검증하고 전체 호출 예산을 유지합니다.
 - **진행률:** 배치의 현재 단계/라운드를 기준으로 표시합니다. 완료 호출이 2회 이상 쌓였을 때만 해당 단계의 예상 종료 시간을 계산하며, 작업자 응답 없음·조회 실패·재시도 대기에는 ETA를 숨깁니다. 전체 작업의 종료 시간을 보장하지 않습니다.
 
 정확한 설정·제한은 [AI 실행 계약](oa/AI_RUNTIME.md), [배치 처리 계약](oa/BATCHED_CLUSTERING.md), [VWP 작업자·프로필·복구 안내](vwp_bridge/AI_WORKER.md)를 따릅니다.
@@ -120,7 +123,7 @@ python3 -m venv .venv
 | `sanity_vwp_to_oa` | 분석·전체 근거·응답 전달 |
 | `sanity_oa_to_vwp` | 요청·수신 응답 전달 |
 
-최초 신청 form과 증분 SQL을 구분하고, **이미 적용한 SQL이나 테이블 생성을 반복하지 않습니다.** HTTPS 제출·DB 원본 보관은 010까지의 관련 계약을 사용하며, 011~013은 무손실 압축·근거 페이지·공유 본문 저장의 선택형 변경입니다. 호환 코드 선배포와 DBA의 적용 검토가 필요하며 앱이 DDL·기존 데이터 변환을 자동 실행하지 않습니다.
+최초 신청 form과 증분 SQL을 구분하고, **이미 적용한 SQL이나 테이블 생성을 반복하지 않습니다.** HTTPS 제출·DB 원본 보관은 010까지의 관련 계약을 사용하며, 011~014는 무손실 압축·근거 페이지·공유 본문·압축 `RAW_CHUNK` 저장의 선택형 변경, `015_sanity_read_performance.sql`은 선택형 OA 조회 인덱스입니다. 호환 코드 선배포와 DBA의 적용 검토가 필요하며 앱이 DDL·기존 데이터 변환을 자동 실행하지 않습니다.
 
 실제 순서와 설치 상태 확인은 [DB 안내](db/README.md)와 [읽기 전용 설치 점검](db/INSTALLATION_CHECKS.md)을 따릅니다. 모델·작업자 업데이트 자체에는 새 migration이 필요하지 않습니다.
 
@@ -136,7 +139,10 @@ npm --prefix oa/dashboard run build
 직접 실행은 loopback의 `http://127.0.0.1:8000`을 사용합니다. 사내 Nginx 뒤의 OA 배포는 [CI/CD Docker 안내](docker/README.md), 제출·파싱·OA 수신기는 [HTTPS 제출 실행 안내](vwp/HTTPS_SUBMISSION.md)를 따릅니다. SSO·OWNER·회사 parser의 미구현 보호 상태는 유지합니다.
 
 ```bash
-# 중앙 VWP: 같은 릴리스·DB·승인 기준과 필요한 인증 설정을 준비한 뒤 별도 실행
+# OA: OA 연결(모델) 작업용 — Docker(`oa.serve`)에서는 OA_AI_WORKER=auto로 자동 동반 실행
+.venv/bin/python -m oa.ai_worker --site oa --interval 2
+
+# 중앙 VWP: VWP 연결(모델) 작업용 — 같은 릴리스·DB·승인 기준과 필요한 인증 설정을 준비한 뒤 별도 실행
 .venv/bin/python -m oa.ai_worker --site vwp --interval 2
 ```
 
@@ -156,7 +162,7 @@ OA 또는 VWP 개인 인증값을 처리하려면 웹과 작업자에 같은 암
 
 DB 검사가 필요한 OA·VWP-bridge는 별도 개발 머신에서 `db/tests/run_mock.py --role oa` 또는 `--role vwp-bridge`를 사용합니다. 역할 mock은 공개 대표 검사만 실행하며 회사 구현/비공개 fixture·통합 demo·scale probe는 포함하지 않습니다. 실제 파일 보안의 Termux 한계는 아래 미해결 기록과 같습니다.
 
-외부 설계 AI는 관련 전용 검사와 기본 `quick`을 `--include`로 합쳐 같은 ID를 한 번만 실행합니다. 백엔드 quick 60개, regression 65개, full 66개이며, 브라우저 19개·컨테이너 11개·독립 DB 2개를 포함한 전체는 98개입니다. 프로필별 범위와 실행 준비는 [TESTING.md](TESTING.md)를 따릅니다. 기본 quick은 독립 DB 준비·종료를 포함해 3분 이내를 목표로 합니다.
+외부 설계 AI는 관련 전용 검사와 기본 `quick`을 `--include`로 합쳐 같은 ID를 한 번만 실행합니다. 백엔드 `quick` 60개, `regression` 65개, `full` 78개(`test_area_power_ppa` 7개·`test_circuit_schematic` 5개·포털 66단계 1개 포함)이며, 브라우저 19개·컨테이너 11개·독립 DB 2개를 포함한 전체는 110개입니다. 프로필별 범위와 실행 준비는 [TESTING.md](TESTING.md)를 따릅니다. 기본 `quick`은 독립 DB 준비·종료를 포함해 3분 이내를 목표로 합니다.
 ```bash
 # 선택 대상 확인 / 기본 회귀
 .venv/bin/python run_tests.py --profile quick --list
@@ -212,15 +218,15 @@ mock 실행기는 CPU 가용량에 맞춰 최대 4개의 작업자 DB를 만들�
 
 ## Design Atlas 실행과 공통 카탈로그
 
-기본 홈은 `/`다. 프로젝트를 한 번 선택하고 같은 사이드바에서 로그 검토와 **프로젝트 비교**를 연다. 비교는 프로젝트에 저장한 단방향 기준을 사용하며 Block·버전·corner·실행은 양쪽에서 명시적으로 고른다. 공통 API는 `/api/atlas/*`, 수치 엔진 API는 `/api/area-power/*`다. 회사 배포는 기존 SSO entry point·관리자/프로젝트 권한 계약과 `AREA_POWER_ENABLED=true`를 사용한다. 별도 Area 로그인·프로젝트 재등록·OA↔VWP HTTP 중계는 없다. 기준 저장은 기존 project payload를 사용하며 추가 DDL은 없다.
+기본 홈은 `/`다. 프로젝트를 한 번 선택하고 같은 사이드바에서 Sanity 로그 검토·수신 대장, **Area · Power 비교**, **Timing · STA 분석**, **Floorplan 리뷰 · TOP Planning**, **버전 · 자료 현황**을 연다. 공통 API는 `/api/atlas/*`, 업무 API는 `/api/workbench/*`(Circuit 포함), `/api/area-power/*`, `/api/floorplan/*`, `/api/timing/*`다. 회사 배포는 기존 SSO entry point·관리자/프로젝트 권한 계약과 `AREA_POWER_ENABLED=true`를 사용한다. 별도 Area 로그인·프로젝트 재등록·OA↔VWP HTTP 중계는 없다. 기준 저장은 기존 project payload를 사용하며 추가 DDL은 없다.
 
-현재 개발 호스트는 `.env.integrated.local`의 명시적 local_token 모드와 실제 로컬 DB로 실행한다. 기존 Area DB와 사용자 데이터는 보존했다. 접속·토큰은 비공개 설정 파일에서 확인하며, 사내 SSO 실패를 이 모드로 대체하지 않는다. 기존 `.venv`를 수정하지 않고 `.venv-integrated`를 사용했다.
+로컬 개발 호스트에서 실제 로컬 DB와 `local_token` 모드로 통합 실행할 때는 비공개 설정 파일(예: `.env.integrated.local`)을 로드한 뒤 `uvicorn`으로 기동한다. 접속·토큰은 비공개 설정 파일에서만 확인하며, 사내 SSO 실패를 이 모드로 대체하지 않는다.
 
 ```bash
 set -a && source .env.integrated.local && set +a
-.venv-integrated/bin/python -m uvicorn oa.dashboard_api:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
+.venv/bin/python -m uvicorn oa.dashboard_api:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
 ```
 
-현재 저장소는 `/home/coder/workspace/design_atlas`다. code-server 접속 주소는 **http://127.0.0.1:8080/login?to=%2Fproxy%2F8000%2F** 이며 로그인 후 공통 홈으로 복귀한다. code-server 인증은 해제하지 않는다. 기준 설정에는 프로젝트만 필요하고, CSV 업로드에는 공통 블록·네이티브 버전의 **수치 범위 준비**로 연결한 실제 Area UUID가 필요하다. 기존 데이터는 이름으로 합치지 않고 로컬 운영자가 정확한 UUID를 지정해 연결한다. 상세 API·worker·환경변수·두 테이블 계약은 [프로젝트 비교 안내](docs/area_power/README.md)를 따른다.
+기준 설정에는 프로젝트만 필요하고, CSV 업로드에는 공통 블록·네이티브 버전의 **수치 범위 준비**로 연결한 실제 Area UUID가 필요하다. 기존 데이터는 이름으로 합치지 않고 로컬 운영자가 정확한 UUID를 지정해 연결한다. 상세 API·worker·환경변수·두 테이블 계약은 [프로젝트 비교 안내](docs/area_power/README.md)를 따른다.
 
 사용자 PC→중앙 VWP의 Area CSV 업로드/상태 조회는 추가 인증 없이 사내 도달성을 신뢰한다. 업로드 토큰·수동 actor 옵션/환경변수는 제거했으며 출처는 기술적 수신 서비스 `vwp_server`로 기록한다(인증된 사용자 귀속 아님). OA 비교·다운로드 조회는 활성 로그인과 유효한 프로젝트 멤버십·scope/binding을 검사하고 쓰기는 프로젝트 수정 권한을 요구한다. 기존 PC launcher의 제거 대상과 실행법은 [업로드 안내](docs/area_power/README.md#csv-업로드)를 따른다.

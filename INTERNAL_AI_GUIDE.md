@@ -52,9 +52,9 @@ OA는 사람의 검토·제어와 함께 **사례 검색·사내 OA AI 호출·�
 
 | 담당 | 자기 수정 위치/책임 | 개별 지시문 |
 |---|---|---|
-| VWP | `vwp/integration/corporate_plan.py`, `corporate_submission.py`, `company_plan/`; 실행·예상 목록·버전/report·제출자/승인 SDK. DB 계정 없음 | [VWP 작업 지시문](vwp/INTERNAL_AI_TASK.md) |
+| VWP | `vwp/integration/corporate_plan.py`, `corporate_submission.py`, `corporate_floorplan.py`, `company_plan/`, `company_floorplan/`; 실행·예상 목록·버전/report·제출자/승인 SDK·Floorplan 분류/CTS/Via/Bus/Scan/BIST 어댑터. DB 계정 없음 | [VWP 작업 지시문](vwp/INTERNAL_AI_TASK.md) |
 | VWP-bridge | 회사 parser·submission, 인증된 마운트 신원·DB 전달 준비 우선. 기존 clustering·review 어댑터는 VWP 경로 유지 시 자기 허용 범위만 사용 | [VWP-bridge 작업 지시문](vwp_bridge/INTERNAL_AI_TASK.md) |
-| OA | 기존 SSO·source 신원 허용 지점 유지. 추가로 OA 모델 API·한도·판정 정답/반례 자료 준비. 지원된 private 모델 설정·기준 catalog·검증 결과만 작성. 모델 호출/검색/작업 공통 코드는 읽기 전용 | [OA 작업 지시문](oa/INTERNAL_AI_TASK.md) |
+| OA | 기존 SSO·source 신원·메일(`corporate_mail.py`/`company_mail/`)·Create-Only Confluence(`corporate_confluence.py`/`company_confluence/`) 허용 지점 유지. 추가로 OA 모델 API·한도·판정 정답/반례 자료 준비. 지원된 private 모델 설정·기준 catalog·검증 결과만 작성. 모델 호출/검색/작업 공통 코드는 읽기 전용 | [OA 작업 지시문](oa/INTERNAL_AI_TASK.md) |
 
 회사 구현은 **자기 서버의 `integration/`** 아래다. VWP는 `vwp/integration/`, VWP-bridge는 `vwp_bridge/integration/`, OA는 `oa/integration/`만 사용한다. 원천 대응표·신규 보조 자료도 자기 `company_*/`에 추가한다. 비공개 진단은 `artifacts/internal-handoff/vwp/`, `vwp_bridge/`, `oa/` 또는 승인된 사내 폴더에 남긴다. 다른 담당 파일과 공통 코드·SQL·UI를 수정하지 않는다.
 
@@ -145,7 +145,7 @@ OA 담당자는 사용자 허용 하에 비공개 `SANITY_ADMIN_USER_ID`에 정�
 
 기준 파일은 운영 담당자가 승인한 업무 기준이며 DB의 사람 확정 사례와 별개다. 현재 원본+기준으로 과거 사례 없는 판정을 제안할 수 있다. 기준 파일 미설정은 빈 목록이고, 잘못된 파일은 실패한다. 기준도 유효 사례도 없으면 DEFER다. 브라우저나 모델이 기준을 등록/승인하지 않는다. 실제 승인 근거·수용 목표·정답 집합은 현장 관리 자료다.
 
-현재 실행은 설정 한도 안의 전체 report/그룹만 처리한다. 로그·사례를 자르거나 API timeout을 자동 재호출하지 않는다. 평균 10,000건·100,000건 이상을 위한 모델 분할/통합은 COMMON-05, 실제 판단 품질 실측은 COMMON-06으로 남는다. `reusable=false` 확정 기록도 사용자가 AI 등록을 켠 경우 참고 후보가 되지만 자동 규칙 적용 승인을 뜻하지 않는다. 등록한 지식은 블록·revision·ECO를 넘어 비교하며 기존 조건 일치 엔진의 버전 호환 승인과 구분한다.
+현재 단일 호출 실행은 설정 한도 안의 전체 report/그룹만 처리한다. 로그·사례를 자르거나 API timeout을 자동 재호출하지 않는다. 평균 10,000건·100,000건 이상을 위한 선택형 배치 분할/통합은 3.14~3.15절(COMMON-05)에서 공통 구현으로 제공하며, 실제 사내 판단 품질 실측은 COMMON-06으로 남는다. `reusable=false` 확정 기록도 사용자가 AI 등록을 켠 경우 참고 후보가 되지만 자동 규칙 적용 승인을 뜻하지 않는다. 등록한 지식은 블록·revision·ECO를 넘어 비교하며 기존 조건 일치 엔진의 버전 호환 승인과 구분한다.
 
 `oa/sanity_ai_*.py`, `oa/ai_worker.py`, `common/sanity_ai_*.py`, 운영 권한 연결·API/화면·설정 예제·기존 테스트는 외부 설계 AI 보호 코드다. `company_sso/`에 모델 호출/사례 조회를 끼워 넣거나 VWP 어댑터를 복사하지 않는다. 기존 SSO/source 허용 메서드만 현장 구현하며, 공통 실행의 오류는 수정/재시도를 멈추고 비식별 문의로 인계한다.
 
@@ -234,9 +234,9 @@ STALE로 처리하며 토큰을 다른 연결/사용자로 대체하지 않는�
 
 사용자 요청으로 Floorplan 리뷰(`/?page=floorplan`)의 로컬 DEF/LEF 추출·검토·메모리 배치·Confluence 게시 공통 코드를 제공한다. **원본 DEF/LEF/GDS/OAS 파일은 어떤 경우에도 VWP-bridge·OA·PostgreSQL로 업로드하지 않으며**, VWP 로컬(`python -m vwp.floorplan`)에서 정제된 벡터 SVG·`FloorplanScene` JSON으로 변환해 수집한다.
 
-- **VWP 담당:** [Floorplan 연동 계약](vwp/FLOORPLAN_INTEGRATION.md)에 따라 `vwp/integration/corporate_floorplan.py`의 `create_macro_classifier`(`common/floorplan/classifier.py:FloorplanMacroClassifier`), `create_cell_classifier`(`common/floorplan/classifier.py:FloorplanCellClassifier` — filler/decap/tap/endcap 등 물리 전용 셀 제외), `create_cts_extractor`(`common/floorplan/cts_extractor.py:FloorplanCtsExtractor` — ICC2/FC·Innovus 익명 CTS·Bound·FULL 클럭 배선 추출), `create_via_layer_resolver`(`common/floorplan/via_resolver.py:ViaLayerResolver` — 공정별 `via_rules_<pdk>.py` via 레이어/방향 해석), `create_default_top_bus_resolver`·`register_project_top_bus_resolvers`·`create_top_bus_resolver`(`common/floorplan/top_bus_resolver.py:DefaultTopBusResolver`·`ProjectTopBusResolver`·`TopBusResolverRegistry`·`TopBusResolver` — 2026-12-07 사용자 결정: TOP 블록 간·TOP IO 버스 연결은 사내 구현만 사용하며 공통 이름 추정은 제거됨; 2026-12-21 기본 추상 resolver + 프로젝트별 선택 부착(`replace`/`extend`) 구조 지원), `create_block_bus_resolver`(`common/floorplan/block_bus_resolver.py:BlockBusInstanceResolver` — 2026-12-09 사용자 결정: Sub-block 내부 Bus Instance/Async Bridge 강조는 사내 구현만 사용하며 프론트엔드 이름 정규식 추정은 제거됨) 및 `extract_bist_groups`와 `vwp/integration/company_floorplan/`에 사내 전용 구현만 작성한다. `attributes`에는 비민감 검토 속성만 스칼라 값으로 담으며 원본 DEF/LEF/넷리스트·일반 FF 인스턴스명·라이브러리 마스터명을 반출하지 않는다.
+- **VWP 담당:** [Floorplan 연동 계약](vwp/FLOORPLAN_INTEGRATION.md)에 따라 `vwp/integration/corporate_floorplan.py`의 `create_macro_classifier`(`common/floorplan/classifier.py:FloorplanMacroClassifier`), `create_cell_classifier`(`common/floorplan/classifier.py:FloorplanCellClassifier` — filler/decap/tap/endcap 등 물리 전용 셀 제외), `create_cts_extractor`(`common/floorplan/cts_extractor.py:FloorplanCtsExtractor` — ICC2/FC·Innovus 익명 CTS·Bound·FULL 클럭 배선 추출), `create_via_layer_resolver`(`common/floorplan/via_resolver.py:ViaLayerResolver` — 공정별 `via_rules_<pdk>.py` via 레이어/방향 해석), `create_default_top_bus_resolver`·`register_project_top_bus_resolvers`·`create_top_bus_resolver`(`common/floorplan/top_bus_resolver.py:DefaultTopBusResolver`·`ProjectTopBusResolver`·`TopBusResolverRegistry`·`TopBusResolver` — 2026-12-07 사용자 결정: TOP 블록 간·TOP IO 버스 연결은 사내 구현만 사용하며 공통 이름 추정은 제거됨; 2026-12-21 기본 추상 resolver + 프로젝트별 선택 부착(`replace`/`extend`) 구조 지원), `create_block_bus_resolver`(`common/floorplan/block_bus_resolver.py:BlockBusInstanceResolver` — 2026-12-09 사용자 결정: Sub-block 내부 Bus Instance/Async Bridge 강조는 사내 구현만 사용하며 프론트엔드 이름 정규식 추정은 제거됨), `create_scan_resolver`(`common/floorplan/scan_resolver.py:FloorplanScanResolver` — OCC/EDT/WBR/Lockup·`.scandef` 탐색) 및 `extract_bist_groups`와 `vwp/integration/company_floorplan/`에 사내 전용 구현만 작성한다. `attributes`에는 비민감 검토 속성만 스칼라 값으로 담으며 원본 DEF/LEF/넷리스트·일반 FF 인스턴스명·라이브러리 마스터명을 반출하지 않는다.
 - **OA 담당:** [Confluence 연동 계약](oa/CONFLUENCE_INTEGRATION.md)에 따라 사내 Confluence 토큰의 **쓰기(`POST`) 전용 제약(`GET`/`PUT`/`DELETE` 금지)**을 준수해 `oa/integration/corporate_confluence.py:create_confluence_publisher`와 필요 시 `oa/integration/company_confluence/`만 구현한다. 사용자별 업로드 한도 분산을 위해 개인 PAT(`req.personal_pat`)만 사용하며 로그에 토큰을 남기지 않는다.
-- 공통 `common/floorplan/`, `vwp/floorplan/`, `vwp_bridge/area_power/floorplan_ingest.py`, `oa/floorplan/`, `oa/confluence_pat_store.py`, UI·SQL·기존 테스트는 읽기 전용이며 새 테스트/fixture/mock/검증 스크립트 파일을 추가하지 않는다.
+- 공통 `common/floorplan/`(`_floorplan_rs.abi3.so` 포함), `rust/floorplan_rs/`, `vwp/floorplan/`, `vwp_bridge/area_power/`(`floorplan_*.py`, `cas_pack_ingest.py`, `auto_placement_ingest.py`, `circuit_ingest.py` 등), `oa/floorplan/`, `oa/confluence_pat_store.py`, UI·SQL·기존 테스트는 읽기 전용이며 새 테스트/fixture/mock/검증 스크립트 파일을 추가하지 않는다.
 
 
 ## 4. 내부 AI가 절대 수정하지 않는 부분
@@ -246,13 +246,15 @@ STALE로 처리하며 토큰을 다른 연결/사용자로 대체하지 않는�
 | 보호 대상 | 대표 파일·위치 | 보호하는 계약 |
 |---|---|---|
 | 원본·판정·coverage·ID·무결성 | `common/sanity_common.py`, `vwp_bridge/sanity_evidence.py`, `common/sanity_parsers.py`, `vwp/main.py`, `vwp_bridge/main.py`, `vwp_bridge/corporate_analyze.py` | 누락/UNKNOWN/FAIL 처리, Decimal 판정, parser 입력/출력 검사·등록 계약, scope·해시·전체 건수, 원문 위치·봉인 |
-| DB 연결·스키마·권한·큐 | `common/sanity_db.py`, `common/sanity_postgres.py`, `db/` 전체 | 4개 고정 테이블, 기본 제한 로그인/명시적 단일 계정 계약, SQL 제약/인덱스, 트랜잭션·잠금·lease·중복 방지 |
+| DB 연결·스키마·권한·큐 | `common/sanity_db.py`, `common/sanity_postgres.py`, `db/` 전체(`002`~`015`, `db/area_power/`, `db/design_artifact/00..08`, `db/portal/`) | Sanity 4테이블 + DBA 승인 Area/Power 2테이블(`di_area_power_*`) + Design Artifact(`di_design_artifact`, 선택형 `di_design_cas_chunk`), 기본 제한 로그인/명시적 단일 계정 계약, SQL 제약/인덱스, 트랜잭션·잠금·lease·중복 방지 |
 | 전송·추가 근거·비밀정보 | `common/sanity_exchange.py`, `vwp_bridge/sanity_exchange.py`, `oa/sanity_exchange.py`, `common/sanity_privacy.py` | DB만 사용하는 통신, 근거 범위·TTL·해시·마스킹, 불변 응답 |
 | V2 제출·원본 보관·source 수신 | `bin/sanity`, `common/sanity_submission*.py`, `vwp/submission_cli.py`, `vwp_bridge/submission_*.py`, `oa/submission_receiver.py`, `oa/sanity_workspace_sources.py`, 제출 JSON 예제 | 엄격한 설정·V2 schema·신원/범위·원본 hash·원자 인계·분할 staging/공개·receipt·중복/충돌·실행 순서 |
 | AI 호출·분류·규칙·작업자 | `vwp_bridge/sanity_ai.py`, `common/sanity_clustering.py`, `vwp_bridge/sanity_cluster_worker.py`, `oa/sanity_cluster_store.py`, `common/sanity_workers.py`, `vwp_bridge/worker.py`, `oa/worker.py` | strict JSON·근거 검증, scope, 전체 적용, 중단 복구, 불확실 호출 재시도 금지, 사람 확정 |
 | OA AI 판단·검색·작업·기준 | `oa/sanity_ai_*.py`, `oa/ai_worker.py`, `common/sanity_ai_*.py`, `oa/sanity_production_workspace.py`, workbench API | 완전한 모델 입력, schema 2·근거/기준/사례 참조, 현재 유효성·권한·개정, 불변 작업과 결과 불명 재호출 금지 |
 | 사내 메일 Protocol·작업 소비 | `common/area_power/mail.py`, `oa/area_power/mail.py`, `oa/mail_app.py` | 명시적 주입, 발송 전 시도 기록, 전체/일부 접수·거부·불명 구분, DB 잠금 경계와 자동 재발송 금지 |
-| Floorplan 추출·리뷰·Tcl·Confluence 공통 | `common/floorplan/`, `vwp/floorplan/`, `vwp_bridge/area_power/floorplan_ingest.py`, `oa/floorplan/`, `oa/confluence_pat_store.py` | 원본 DEF/LEF 반출 차단, SVG/PNG·메타데이터 계약, 개인 PAT 암호화 격리, Create-Only(`POST` 전용) 게시 계약 |
+| Rust 네이티브 가속 커널 | `rust/floorplan_rs/`, `common/floorplan/_floorplan_rs.abi3.so`, `common/floorplan/_rust_accel.py` | `manylinux_2_28`(`GLIBC <= 2.28`)·`abi3-py39`·Python 폴백 패리티; 사내 AI는 수정·사내 Rust 빌드 권한 없음 |
+| Area/Power · Timing · Circuit 공통 | `common/{area_power,timing,circuit}/`, `vwp/{area_power,timing,circuit}/`, `bin/{area-power,timing}`, `vwp_bridge/area_power/`, `oa/{area_power,timing,circuit}/` | 85/61/26 CSV·`DAAP1`, `DATIM1`/`DATIM2` STA, `DAFPNETL`/`DAFPSDC1` 회로도·Cone·Flyline, Read RBAC·CAS/역델타 저장 계약 |
+| Floorplan 추출·리뷰·Tcl·Confluence 공통 | `common/floorplan/`, `vwp/floorplan/`, `vwp_bridge/area_power/`(`floorplan_*.py`, `cas_pack_ingest.py`, `auto_placement_ingest.py`), `oa/floorplan/`, `oa/confluence_pat_store.py` | 원본 DEF/LEF 반출 차단, 표준 7팩·CAS/역델타·Auto-Placement·SVG/PNG·메타데이터 계약, 개인 PAT 암호화 격리, Create-Only(`POST` 전용) 게시 계약 |
 | 검토·보고서·인증·업무 API | `oa/sanity_oa_store.py`, `oa/sanity_auth.py`, `oa/main.py`, `oa/dashboard_api.py` | 검토 개정·불변 이력·서버 검토자, 신원/권한 검사, API 계약 |
 | 대시보드 전체 | `oa/dashboard/` | 로그인·권한·사용자 범위, 데모와 실데이터 분리, 분류/검토/PoR의 의미 |
 | 설정·의존성·기존 테스트 | `common/sanity_config.py`, 각 서버의 `.env.example`·`requirements.txt`, 루트 `requirements.txt`, 모든 기존 test/runner와 lockfile | 설정/실패 처리, 재현성, 기존 테스트 기대값과 skip 조건 |
@@ -260,7 +262,7 @@ STALE로 처리하며 토큰을 다른 연결/사용자로 대체하지 않는�
 
 특히 다음 변경은 하지 않는다.
 
-1. `sanity_vwp_data`, `sanity_oa_data`, `sanity_vwp_to_oa`, `sanity_oa_to_vwp` 이름 변경 또는 추가 테이블 임의 생성.
+1. `sanity_vwp_data`, `sanity_oa_data`, `sanity_vwp_to_oa`, `sanity_oa_to_vwp`(및 DBA 승인 `di_area_power_*`·`di_design_artifact`·`di_design_cas_chunk`) 이름 변경 또는 추가 테이블 임의 생성.
 2. DB 오류 해결을 위한 권한 검사 삭제, 관리자 계정 사용, 광범위 GRANT, CHECK/FK/UNIQUE 삭제, `DELETE`/`TRUNCATE`, 임의 migration 실행.
 3. `AUTHORIZATION_NOT_IMPLEMENTED` 제거, `authorization_ready`/`writable` 강제 true, SSO 실패 시 로컬 토큰/데모 사용자 fallback.
 4. 미지원 report를 PASS로 처리, 누락 item 삭제, 로그 앞부분만 처리하고 전체 완료 표시, parser가 원본 위치/해시를 잃도록 임의 변환.
@@ -303,7 +305,7 @@ git diff --check
 기본 역할 명령은 DB 없이 공개 계약과 자기 역할의 `integration/company_*/test_*.py`만 실행한다. 회사 검사 수가 0이면 어댑터 검증 미실시로 보고하고 import 오류·skip을 성공으로 생략하지 않는다. 파일 보안의 실제 하드링크/root 소유 검사도 유지하며 Termux의 해당 2건은 사내 독립 Linux 실환경 검증 대기로 구분한다.
 
 DB 연결 동작 확인이 필요한 OA·VWP-bridge는 PostgreSQL 12.1+ 서버 바이너리가 준비된 별도 개발 머신에서 `.venv/bin/python db/tests/run_mock.py --role oa` 또는 `--role vwp-bridge`를 실행한다. 통합 demo·scale probe는 선택하지 않고 회사 코드/비공개 fixture snapshot 제외 정책을 유지한다. 사내 실제 DB에 실행하는 명령이 아니며 VWP 원천에는 DB 검사가 없다.
-2026-11-03 사용자 결정에 따라 저장소 전체 검사는 브라우저·컨테이너·독립 DB를 포함해 100개 이내로 정리했다. 백엔드 기본 `quick` 60개, `regression` 65개, `full` 66개를 구분하며 full에는 포털 전체 단계 검사가 포함된다. 독립 mock의 PG12 준비·종료를 포함해 기본 실행은 3분 이내를 목표로 한다. 역할·프로필별 실제 실행 범위는 [TESTING.md](TESTING.md)를 따른다. 이 정리는 내부 AI에게 기존 테스트·입력·기대값·앱 한도를 수정하거나 실패를 생략할 권한을 주지 않는다.
+2026-11-03 사용자 결정에 따라 저장소 전체 검사는 브라우저·컨테이너·독립 DB를 포함해 100개 이내 상한 원칙을 유지하되, 현재 백엔드 기본 `quick` 60개, `regression` 65개, `full` 78개(`test_area_power_ppa` 7개·`test_circuit_schematic` 5개·포털 전체 66단계 1개 포함)를 구분한다. 독립 mock의 PG12 준비·종료를 포함해 기본 실행은 3분 이내를 목표로 한다. 역할·프로필별 실제 실행 범위는 [TESTING.md](TESTING.md)를 따른다. 이 정리는 내부 AI에게 기존 테스트·입력·기대값·앱 한도를 수정하거나 실패를 생략할 권한을 주지 않는다.
 회사 테스트는 기존 허용된 자기 서버의 `integration/company_*/`에 작성한다. 새 `run_tests.py --role`만 해당 역할의 회사 테스트를 함께 찾으며, 더 좁은 확인에는 기존 디렉터리별 unittest 명령도 사용할 수 있다. 역할 없는 공통 quick/regression의 선택 범위와 mock의 회사 구현/비공개 fixture 제외는 유지한다. 회사 SDK/원천은 명시적 모의 client와 합성 자료로 검증하며 실제 서비스 호출·공통 코드·기존 테스트 수정 권한은 확대하지 않는다.
 SSO 어댑터 성공만으로 업무 API를 공개하지 않는다. 관리자/권한 엔진 미설정 시 `503 AUTHORIZATION_NOT_IMPLEMENTED`는 의도된 보호 상태다. 설정된 경우에도 관리 화면의 승인과 봉인된 결과 scope·서버 대상별 검사를 모두 충족해야 한다.
 미구현 상태의 `AUTH_SSO_NOT_CONFIGURED`도 숨기지 않는다. 구현 후 예상하지 못한 같은 오류가 계속되면 문의한다.

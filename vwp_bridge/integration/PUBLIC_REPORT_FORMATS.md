@@ -78,17 +78,15 @@ TOP 3명은 각자의 프로젝트를, 나머지 7명은 배정 블록을 조회
 .venv/bin/python tools/build_public_preview.py --pg-bin /path/to/postgresql/bin --count 1000
 ```
 
-생성 결과는 JSON 파일이며 Git에 포함하지 않는다. 이를 보여 주던 브라우저 미리보기 화면은 제거되었다.
+생성 결과는 JSON 파일이며 Git에 포함하지 않는다. 이전의 독립 읽기 전용 미리보기 화면은 제거되었다.
 
 생성기는 매번 새 로컬 소켓/SCRAM PostgreSQL 인스턴스와 제한된 VWP/OA 계정을 사용한다.
 `collect → 초기 파서 → VWP evidence/DB queue → OA 수신/저장 → DB 재조회`를 실행하고 원래 payload와 저장 payload가 같은지 확인한다.
-그 결과를 `public/sample-data/reports-library.json`에 내보낸 후 mock DB를 종료한다.
+그 결과를 `oa/dashboard/public/sample-data/reports-library.json`에 내보낸 후 mock DB를 종료한다.
 사내 `.env`, 회사 어댑터/실제 report, 운영 DB와 실제 AI는 사용하지 않는다. 생성물은 Git에서 제외되며 다시 만들 수 있다.
-`--count`는 27~10,000개를 허용하지만 이 문서의 집계와 브라우저 테스트는 기본 1,000개 기준이다.
+`--count`는 27~10,000개를 허용하며 기본값은 1,000건이다.
 
-화면은 **DB 처리 결과의 읽기 전용 스냅샷**이다. 사용자/프로젝트/블록 전환, 도구·결과 필터, 전체 범위 검색·25개씩 페이지 이동,
-원문·물리 줄 위치·추출 필드·미완료 사유 확인, 합성 `.rpt` 다운로드를 제공한다.
-브라우저의 담당 범위 전환은 실제 SSO/RBAC가 아니며 운영 데이터 보호를 대신하지 않는다. 실시간 DB, 운영 검토/PoR 저장을 구현한 화면도 아니다.
+생성된 `oa/dashboard/public/sample-data/reports-library.json`은 독립 합성 검증 앱([`tools/run_workspace.py`](../../tools/run_workspace.py))과 외부 합성 모델 시험([`tools/run_codex_mock.py`](../../tools/run_codex_mock.py))의 기본 입력 데이터로 사용된다([OA WORKSPACE 안내](../../oa/WORKSPACE.md)). 합성 데이터의 사용자 전환은 실제 SSO/RBAC가 아니며 운영 데이터 보호를 대신하지 않는다.
 
 ## 5. 사내 AI가 이어갈 작업
 
@@ -107,9 +105,6 @@ TOP 3명은 각자의 프로젝트를, 나머지 7명은 배정 블록을 조회
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_public_parsers.py -v
 .venv/bin/python db/tests/run_mock.py --pg-bin /path/to/postgresql/bin
-cd oa/dashboard
-SANITY_DASHBOARD_TEST_PORT=5188 npm run test:e2e
 ```
 
-브라우저 테스트 전에는 위의 1,000개 스냅샷을 생성한다. 별도 테스트 포트는 다른 작업 디렉터리의 개발 서버를 재사용하지 않게 한다.
 공통 mock은 공개 참고 코드만 복사하며 회사 구현·비공개 fixture는 여전히 수집하지 않는다.

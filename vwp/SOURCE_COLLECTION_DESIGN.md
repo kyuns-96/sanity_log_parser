@@ -18,7 +18,7 @@
 
 ## 2. 제출 묶음과 report의 소속
 
-사용자 한 명은 자기 작업 PC의 launcher로 **하나의 제출 대상 REVISION**을 준비한다. N명의 결과를 중앙 collector가 사용자명이나 경로로 자동 수집하지 않는다. 제출 범위에는 대상 POST의 선언된 ECO 슬롯×대상 mode×item과 연결된 PRE의 대응 단위가 들어갈 수 있다.
+사용자 한 명은 자기 작업 PC의 launcher로 **하나의 제출 대상 REVISION**을 준비한다. N명의 결과를 중앙 collector가 사용자명이나 경로로 자동 수집하지 않는다. **2026-12-10 결정에 따라 PRE와 POST는 각각 독립 제출이 기본이다.** POST 제출 시 회사 provider는 base PRE를 강제 첨부하지 않고 `collection.pre_revision=None`과 대상 POST unit만으로 구성한다. 구 Q1 동반 제출 호환이 필요한 경우에만 `pre_revision`을 명시해 대상 POST의 선언된 ECO 슬롯×대상 mode×item과 연결된 PRE 대응 단위를 함께 넣을 수 있다.
 
 다음 세 개념을 구분한다.
 
@@ -126,7 +126,7 @@ schema 1에는 이 승인 참조의 운영 연결이 없다. V2는 `scope_digest
 | 봉인 산출물 | 정규 상대 경로·실제 raw bytes hash·snapshot/분석/전송 식별자. provider가 미리 검사 완료 값으로 채우지 않음 |
 | 전달 감사 | 검증된 전달자·수신 시각·요청 ID. 원천 실행/버전 ID와 분리하고 클라이언트 주장만으로 신원 확정하지 않음 |
 
-PRE의 `eco`는 `null`이다. 물리 export 경로의 `pre/`를 업무 ECO 값으로 저장하지 않는다. POST에는 실제 `chip_finish` 또는 확인된 ECO 값이 필요하다. `units[].source.revision/layout`이 제출 묶음과 다를 수 있는 경우는 검증된 PRE 대응이며, 다른 POST 버전을 무조건 합치지 않는다. mode의 중복 표현이 있으면 `condition.mode`와 일치해야 한다.
+PRE의 `eco`는 `null` 또는 명시적 stage/eco 문자열(`target_eco`와 일치)을 허용한다. 물리 export 경로의 `pre/`를 업무 ECO 값으로 저장하지 않는다. POST에는 실제 `chip_finish` 또는 확인된 ECO 값이 필수이며, 2026-12-10 독립 제출 기본에 따라 `collection.pre_revision`은 기본 `null`이다. `units[].source.revision/layout`이 제출 묶음과 다를 수 있는 경우는 구 Q1 동반 제출 호환으로 `pre_revision`을 명시한 검증된 PRE 대응에 한정하며, 다른 POST 버전을 무조건 합치지 않는다. mode의 중복 표현이 있으면 `condition.mode`와 일치해야 한다.
 
 원천 버전 scope는 데이터 소유·감사·원문 조회에 엄격히 유지한다. 사례 재사용 범위는 별도로 검사하며 project/block/item·parser/규칙·실행 조건과 버전 호환성 확인을 유지한다. REVISION을 condition에서 분리했다는 이유로 다른 버전의 사례를 무조건 재사용하지 않는다. 기존 legacy scope 계산은 그대로다.
 
@@ -196,7 +196,8 @@ COMMON-02A~E의 공통 구현은 제공했다. 실제 원천/신원·승인 SDK,
 
 | 입력/행동 | 기대 결과 |
 |---|---|
-| POST 슬롯 2개 + PRE, mode 3개, item 1개 중 파일 1개 누락 | 예상 9개 유지, 실제 8개·누락 1개. 누락을 N/A/PASS로 대체하지 않음 |
+| POST 단독 제출(`collection.pre_revision=None`, 대상 POST unit만 포함) | 2026-12-10 기본 동작으로 정상 접수. 단, 선언된 대상 범위 내 누락 unit은 숨기지 않음 |
+| 동반 제출 호환: POST 슬롯 2개 + PRE(`pre_revision` 명시), mode 3개, item 1개 중 파일 1개 누락 | 예상 9개 유지, 실제 8개·누락 1개. 누락을 N/A/PASS로 대체하지 않음 |
 | 디렉터리 발견 결과만 전달 | 자동 승인 없음. 미승인 상태와 기존 완료/판정 차단 유지 |
 | 권한 있는 담당자의 정확한 예상 집합 승인 | 그 집합·범위·프로필 개정에만 유효. 누락/실패/기준 불명 차단은 별개 |
 | 승인 후 ECO 추가 또는 PRE/프로필 변경 | 기존 승인 자동 승계 없음. 기존 report/검토 보존, 새 범위 확인 필요 |

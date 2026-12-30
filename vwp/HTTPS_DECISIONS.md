@@ -11,4 +11,4 @@
 5. 확정 전에는 보고서를 검토/모델 입력으로 공개하지 않는다. 반려/수신 실패는 원본과 근거를 보존한다. 범위 확정과 검사 PASS/AI·사람 판정 완료는 구분한다.
 6. 기존 SSO/RBAC·AI 모델 인증은 유지한다. 새 모드에 VWP 제출 토큰이나 별도 OA↔bridge HTTP 통로가 필요하지 않다.
 
-CLI schema 3·bridge schema 4를 함께 선택한다. 기존 Bearer 설정과 폴더 경로는 호환용이며 오류 시 자동 모드 변경은 없다. 010까지의 기존 네 DB 테이블/메시지로 구현하고 추가 SQL/계정/GRANT는 요구하지 않는다. 실제 회사 provider/parser·SSO/OWNER·DB/TLS/네트워크는 현장에서 연결·검증한다.
+CLI schema 3·bridge schema 4를 함께 선택한다. 기존 Bearer 설정과 폴더 경로는 호환용이며 오류 시 자동 모드 변경은 없다. 010까지의 기존 네 DB 테이블/메시지로 구현하고 추가 SQL/계정/GRANT는 요구하지 않는다. 후속 선택형 저장·조회 최적화(`011` 압축 본문, `012` 근거 페이지, `013` 공유 source part, `014` 압축 RAW 청크, `015` OA 조회 인덱스)도 새 테이블·역할·GRANT 없이 호환된다. 실제 회사 provider/parser·SSO/OWNER·DB/TLS/네트워크는 현장에서 연결·검증한다.

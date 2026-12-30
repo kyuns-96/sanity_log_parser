@@ -4,8 +4,13 @@
 
 - **원본 `DEF(.def / .def.gz)` · `LEF(.lef / .lef.gz)` · `GDS/OAS` 파일은 VWP 로컬에서만 스트리밍 파싱하며, VWP-bridge나 PostgreSQL DB로 절대 전송·저장하지 않습니다.**
 - `vwp_bridge`와 `oa` 서버는 확장자 및 본문 헤더(`DESIGN ... ;`, `UNITS DISTANCE MICRONS`, `MACRO ...` 등) 검사(`reject_raw_def_or_lef`)로 원본 DEF/LEF 유입을 차단합니다.
-- DB(`di_design_artifact` 또는 임시 우회 `di_area_power_tracking_record`)에는 정규화된 경량 `image/svg+xml` 도면, 요약 `FloorplanScene` JSON(외곽선, 매크로/SRAM 박스·방향·정제 속성, BIST 그룹 요약, 모듈별 타일 밀도), 그리고 이름·마스터·net 없는 익명 Std-cell 배치 묶음(`DAFPCELL` v1 cell pack, artifact당 ≤ 3.5 MiB)만 적재됩니다.
-- Std-cell cell pack 계약과 보안 경계는 [Std-cell 실제 배치 뷰 설계](../docs/floorplan/STD_CELL_PLACEMENT_VIEW.md)를 따릅니다. 사내 AI의 수정 허용 범위는 기존과 동일합니다.
+- DB(`di_design_artifact` 또는 임시 우회 `di_area_power_tracking_record`)에는 정규화된 경량 `image/svg+xml` 도면, 요약 `FloorplanScene` JSON(외곽선, 매크로/SRAM 박스·방향·정제 속성, BIST/Bus 요약, 모듈별 타일 밀도), 그리고 아래 익명/정제 바이너리 팩(각 index·part artifact ≤ 3.5 MiB)만 적재됩니다.
+  - **표준 7종 팩:** `DAFPCELL` v3(익명 Std-cell 배치 + 2-bit `cell_kind` + 익명 `u8 attr` + 최대 2048px 적응형 Vth/Drive 래스터), `DAFPNAME`(셀 이름·좌표·FF/LAT/STD 조회), `DAFPPIN1`(익명 물리 핀 기하·방향), `DAFPPMK1`(PMK 로우파워 셀 오버레이), `DAFPCTS1`(익명 CTS 클럭 트리·Bound·배선), `DAFPRTG*` v1/v2(배선 밀도/혼잡도 래스터), `DAFPSCAN`(OCC/DFT·스캔 체인 리뷰)
+  - **CAS/CDC 팩:** `DAFPNET1`/`NETC` v4(데이터 배선 팩), `DAFPNETL` v2(통합 넷리스트/연결성 팩)
+  - **선택형 Auto-Placement 입력 팩:** `DAFPOPT1`(`--auto-place-input` opt-in, 기본 Clean-Slate `--ignore-existing-cells`)
+  - **ECO 간 증분 압축:** `--reverse-delta`(기본 활성, `--reverse-delta-stride`, `--cas-cache-dir`/`--no-cas-cache`)로 VWP 로컬에서 병렬 계산한 `DAFPDLT1` 역델타 및 CAS 청크 중복 제거를 모든 팩과 인덱스에 적용합니다.
+- 대용량 DEF/LEF/배선/넷리스트/스캔 파싱과 팩·역델타 인코딩은 번들 Rust 네이티브 커널 **`common/floorplan/_floorplan_rs.abi3.so`**를 사용합니다. `.abi3.so`와 `rust/`는 외부 설계 AI가 빌드·관리하는 **읽기 전용** 산출물이며 사내 내부 AI는 수정하거나 사내 빌드하지 않습니다.
+- Std-cell cell pack 계약과 보안 경계는 [Std-cell 실제 배치 뷰 설계](../docs/floorplan/STD_CELL_PLACEMENT_VIEW.md)를 따릅니다. 사내 AI의 수정 허용 범위는 [INTERNAL_AI_GUIDE.md](../INTERNAL_AI_GUIDE.md) 3절·3.18절과 동일합니다.
 
 ## 2. 사내 Hard Macro 분류 및 Instance 속성 어댑터 (`FloorplanMacroClassifier`)
 
@@ -38,7 +43,7 @@ Filler, Decap, Welltap, Endcap, Boundary, Antenna, Tie, Spare, Dummy 등 **의�
   1. `prepare(*, work_dir, project, block, fp_ver, scope_kind, lef_macros)`: `fork` 병렬 워커 분기 전에 **1회** 실행됩니다. 사내 로컬 셀 라이브러리/속성 파일만 읽기 전용으로 로드합니다.
   2. `classify_cell_master(master, lef_info, *, scope_kind) -> CellClassification | None`: Hard Macro가 아닌 고유 `master`당 **1회만 호출**(파서가 메모이즈)됩니다.
      - Filler/Decap/Tap/Endcap/Spare 등 제외 대상이면 `CellClassification(include=False, category="filler"|"decap"|"tap"|"endcap"|"antenna"|"tie"|"spare"|"physical_only"|"other")` 반환 → 파서 hot loop에서 즉시 건너뛰어 density·DB·cell pack에 포함하지 않고 `scene.stats["ignored_cell_count"]`에만 집계합니다.
-     - 기능 표준셀로 강제 포함하려면 `CellClassification(include=True, category="std_cell", width_um=..., height_um=..., vt_class="lvt"|"rvt"|"hvt"|"slvt"|"other"|None, drive_class="sub1x"|"d1_d3"|"d4_plus"|"other"|None, pmk_kind="ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other"|None)` 반환 (기본 내장 필터보다 우선하며 필요 시 회사 라이브러리 폭·높이 및 Vth·Drive Strength·PMK(Low-Power) 분류도 주입 가능). `vt_class`·`drive_class`는 각각 `scene.vt_density_grids`·`scene.drive_density_grids`(64×64 익명 2D 공간 히트맵) 집계에만 쓰이며 개별 셀 팩(`DAFPCELL`)에는 저장되지 않습니다. `pmk_kind`는 기존 STD 셀 집계/면적/밀도/`DAFPCELL`/`DAFPNAME`에 그대로 포함된 채 직교 태깅되어 Floorplan Low-Power 검토 시에만 on-demand로 로드되는 `DAFPPMK1` 팩(`ls`=Level Shifter, `els`=Enable LS, `iso`=Isolation, `aon`=Always-On, `ret`=Retention FF/Lat, `psw`=Power Switch, `other`=기타 PMK)으로 별도 인덱싱됩니다(PDK 마스터명은 저장하지 않음). `None`이면 파서가 내장 마스터명 규칙(`infer_vt_class_from_master` / `infer_drive_class_from_master` / `infer_pmk_kind_from_master`)으로 자동 추론합니다.
+     - 기능 표준셀로 강제 포함하려면 `CellClassification(include=True, category="std_cell", width_um=..., height_um=..., vt_class="lvt"|"rvt"|"hvt"|"slvt"|"lvt_llp"|"rvt_llp"|"hvt_llp"|"slvt_llp"|"other"|None, cell_kind="std"|"ff"|"lat"|None, drive_class="sub1x"|"d1_d3"|"d4_plus"|"other"|None, pmk_kind="ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other"|None)` 반환 (기본 내장 필터보다 우선하며 필요 시 회사 라이브러리 폭·높이 및 Vth(LLP 변형 포함)·기능 종류(`std`/`ff`/`lat`)·Drive Strength·PMK(Low-Power) 분류도 주입 가능). `cell_kind`는 `DAFPCELL` v2+의 `u16 size_idx` 상위 2비트(`0=std`, `1=ff`, `2=lat`)에 저장되며, `vt_class`·`drive_class`는 `scene.vt_density_grids`·`scene.drive_density_grids`(64×64 익명 2D 공간 히트맵) 집계와 함께 **`DAFPCELL` v3의 셀별 익명 `u8 attr` 바이트(하위 4비트 Vth 코드 `0..8`, 비트 4..6 Drive 코드 `0..4`, 비트 7 클럭 셀 플래그) 및 최대 2048px 정사각 픽셀 적응형 래스터(`vt_raster`, `drive_raster`)**에 저장됩니다. 단, 파운드리/PDK 표준셀 **마스터명·핑거프린트·넷·배선·비아·PG·핀은 `DAFPCELL`에 절대 저장하지 않습니다.** `pmk_kind`는 기존 STD 셀 집계/면적/밀도/`DAFPCELL`/`DAFPNAME`에 그대로 포함된 채 직교 태깅되어 Floorplan Low-Power 검토 시에만 on-demand로 로드되는 `DAFPPMK1` 팩(`ls`=Level Shifter, `els`=Enable LS, `iso`=Isolation, `aon`=Always-On, `ret`=Retention FF/Lat, `psw`=Power Switch, `other`=기타 PMK)으로 별도 인덱싱됩니다(PDK 마스터명은 저장하지 않음). 각 필드가 `None`이면 파서가 내장 규칙(`infer_vt_class_from_master` / `infer_cell_kind_from_master` / `infer_drive_class_from_master` / `infer_pmk_kind_from_master`)으로 자동 추론합니다.
      - 기본 내장 필터(`DefaultCellClassifier`: LEF `ENDCAP`/`SPACER`/`WELLTAP`/`ANTENNACELL`/`TIEHIGH`/`TIELOW` 및 보수적 `FILL`/`DCAP`/`TAPCELL`/`ENDCAP`/`ANTENNA` 패턴)에 위임하려면 `None` 반환.
   3. `ignored_instance_prefixes() -> tuple[str, ...] | set[str]`: (선택) 마스터 기준만으로 거르기 어려운 특정 인스턴스 접두사(예: `("FILLER_", "ENDCAP_", "u_spare/")`)를 반환하면 파서가 O(1) 바이트 접두사 검사로 제외합니다.
 - 참고: 기존 `FloorplanMacroClassifier.classify_master`에서도 `MacroClassification(is_hard_macro=False, exclude_from_std_cells=True)`를 반환해 동일하게 제외할 수 있습니다.
@@ -57,7 +62,7 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
 - **추상 계약 (`common/floorplan/cts_extractor.py` — 읽기 전용)**:
   - `extract(*, work_dir, project, block, fp_ver, def_path, lef_paths, scene, routing_mode="full") -> RawCtsData | None`
   - `None`을 반환하면 내장 추출기(`--cts-dump` JSON/TSV·`.gz` + DEF `+ USE CLOCK` 자동 융합)로 동작합니다. 상세 포맷 및 ICC2/FC · Innovus 참고 TCL 스크립트는 [CTS Clock Tree Analyzer 설계](../docs/floorplan/CTS_CLOCK_TREE_ANALYZER.md)를 참조합니다.
-- `--use-corporate-cts-extractor` 지정 시 미연결이면 `CorporateCtsExtractorNotConfigured`로 즉시 실패합니다. `--cts-routing full|trunk|none`(기본 `full`), `--no-cts-pack`으로 제어할 수 있습니다.
+- `--use-corporate-cts-extractor` 지정 시 미연결이면 `CorporateCtsExtractorNotConfigured`로 즉시 실패합니다. `--cts-routing full|trunk|none`(기본 `full`), `--cts-clock-policy auto|sdc_strict|include_inferred`(SDC 클럭 스펙 존재 시 추출 정책, 기본 `auto`), `--no-cts-pack`으로 제어할 수 있습니다.
 - **핀 기준 좌표 해석**: DEF `+ USE CLOCK` 추출 및 외부 `--cts-dump`/`FloorplanCtsExtractor` 융합 시(셀 origin 또는 매크로 origin/center로 전달된 경우), LEF 핀 기하와 DEF 8방향 orientation(`N`/`S`/`E`/`W`/`FN`/`FS`/`FE`/`FW`)으로 각 Root·Clock Cell(출력 핀)·Sink(FF/Latch/Hard Macro CLK 핀)의 실제 물리 핀 중심 좌표를 계산합니다(다중 포트 매크로 핀은 실제 배선 끝점으로 구분, LEF 핀 미존재 시 배선 끝점 → 셀 중심 순으로 fallback).
 
 ## 2-3. 사내 Via 레이어 해석 어댑터 (`ViaLayerResolver`)
@@ -79,9 +84,10 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   3. `next_layer_idx` (동일 좌표 `NEW <layer>` 문맥)
   4. 내장 이름 hint (`_VIA_PAIR_HINT_RE`, `_VIA_SINGLE_LAYER_HINT_RE` — resolver 없는 환경 fallback)
   5. `cur_layer` fallback
-- **`default_via_map` 접합부 기하·폭 클래스 보정 및 3-tier via 예외 압축 (`NETC` v2~v4)**:
+- **`default_via_map` 접합부 기하·폭 클래스 보정 및 3-tier via 예외 압축 (`NETC` v4 — `NET_ROUTE_CHUNK_BODY_VERSION = 4`)**:
+  - Tech LEF를 `--tech-lef`로 별도 지정하면 레이어 기본 폭·NDR/VIARULE 정의 해석에서 `--lef`보다 우선 적용됩니다.
   - `calibrate_default_via_map`이 실제 정규화 net의 접합부 배선 방향(`HV`/`VH`/`H`/`V`/`None`)과 배선 폭 클래스(`1x`/`1.5x`/`2x`/`3x`/`4x+`, `layer_default_widths_um`·NDR·taper 기준)별 최빈 via 마스터를 기준으로 `default_via_by_layer_pair`를 자동 보정합니다. 동일 폭·방향의 비기본 `cut` 변형은 디코더 기하만으로 추론할 수 없으므로 0-좌표 끝점 참조(Tier 1)로 무손실 보존됩니다.
-  - 남는 예외 via는 `NETC` v2 스트림에서 `(1) 0-좌표 세그먼트 끝점 참조(pin-landing·스택·비기본 코너)`, `(2) 1D 세그먼트 내부 오프셋(중간 pin-landing·X-crossing)`, `(3) 2D 델타 좌표(부유/0-세그먼트 net)` 3단계 + 통합 `local_via_specs` 테이블로 무손실 압축됩니다(디코더는 기존 `NETC` v1과 v2 모두 호환).
+  - 남는 예외 via는 `NETC` v4(v2~v4 공통 3-tier 압축) 스트림에서 `(1) 0-좌표 세그먼트 끝점 참조(pin-landing·스택·비기본 코너)`, `(2) 1D 세그먼트 내부 오프셋(중간 pin-landing·X-crossing)`, `(3) 2D 델타 좌표(부유/0-세그먼트 net)` 3단계 + 통합 `local_via_specs` 테이블로 무손실 압축됩니다(디코더는 기존 `NETC` v1~v4 모두 호환).
 - **비교·필터 진단 로그**:
   - 추출 완료 시 `resolver` / `def_vias` / `context` / `hint` / `cur_layer` 경로별 카운트(`via_resolution_stats`)와 `_filter_via_exceptions` 조건별 분해(`not_adjacent` / `default_mismatch` / `endpoint_miss[one_ep/one_int/float]` / `t_junction_miss`) 및 3-tier 인코딩 분포(`via_filter_stats`)를 `logger.info` 및 CLI `stderr`(+ `--dry-run-*` JSON의 `net_route_pack.via_resolution_stats` / `via_filter_stats`)로 출력합니다.
 - `create_via_layer_resolver()`가 `ViaLayerResolver`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-via-resolver`를 주면 미연결 시 즉시 실패(`CorporateViaResolverNotConfigured`)로 검증할 수 있습니다.
@@ -129,6 +135,22 @@ Sub-block 내부에서 체크리스트 4번(Async Bridge · AHB Bus Access)에 �
 - **공통 처리**: `normalize_block_bus_specs`가 계약 위반(빈/공백 포함 `hier_path`, 미존재 루트/매크로, 잘못된 `protocol`/`role`, 미존재 `related_srams`, 200건 초과)을 `BlockBusSpecError`로 **실패 처리**합니다. 통과한 항목만 `BlockBusInstance(source="corporate")`로 `FloorplanScene.bus_instances`에 저장되며 원본 DEF/LEF·일반 넷은 내보내지 않습니다.
 - `create_block_bus_resolver()`가 `BlockBusInstanceResolver`를 반환하면 `--scope-kind subblock` 실행 시 자동 사용하며, `--use-corporate-block-bus-resolver`를 주면 미연결 시 즉시 실패(`CorporateBlockBusResolverNotConfigured`)로 검증할 수 있습니다. 실행 로그: `[block-bus] corporate resolver: N bus instances`.
 
+## 2-6. 사내 DFT · Scan / OCC 어댑터 (`FloorplanScanResolver`)
+
+OCC(On-Chip Clock Controller), EDT Decompressor/Compactor, WBR(Wrapper Boundary Register), Lockup Latch, SIB, PSE 등 사내 DFT/Scan 제어기 명명 규칙과 로컬 단독 `.scandef` 위치는 **VWP 담당 내부 AI가 추상 계약(`common/floorplan/scan_resolver.py:FloorplanScanResolver`)을 구현**해 연동합니다. 어댑터가 미연결이어도 DEF 내장 `SCANCHAINS`, `--scan-def`, `--scan-map`만으로 `DAFPSCAN` 팩을 생성할 수 있습니다.
+
+- **허용 수정 위치**:
+  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_scan_resolver()`
+  - 사내 구현 모듈: `vwp/integration/company_floorplan/`
+- **추상 계약 (`common/floorplan/scan_resolver.py` — 읽기 전용)**:
+  1. `prepare(*, work_dir, project, block, fp_ver, **kwargs)` (선택): 로컬 DFT 스펙·매핑 파일을 1회 읽기 전용으로 로드합니다.
+  2. `discover_scan_defs(ctx: ScanContext) -> Iterable[Path]` (선택): CLI에서 `--scan-def`를 넘기지 않았을 때 로컬 작업 디렉터리에서 단독 `.scandef` 파일 경로를 자동 탐색합니다.
+  3. `resolve(ctx: ScanContext) -> ScanResolverResult | Iterable[ScanElementSpec]`: 확정 DFT/Scan 요소 목록(및 선택 `scan_def_paths`, `source_tool="def"|"tessent"|"dftmax"|"fc"|"innovus"|"mixed"`)을 반환합니다.
+     - `ctx`는 `work_dir`, `project`, `block`, `fp_ver`, `def_path`, `scan_def_paths`, `macros`, `pins`, `module_regions`, `lef_macros`, `iter_components()`(로컬 DEF 컴포넌트 `(inst_name, master, x_um, y_um)` 스트리밍)를 읽기 전용으로 제공합니다.
+     - `ScanElementSpec(kind, hier_path, name="", clock_domain="", related_pins=(), note="")`: `kind`는 `occ | edt_decomp | edt_comp | edt | wbr | lockup | sib | pse | other` 중 하나이며, `hier_path`는 계층 모듈 접두사 또는 leaf 인스턴스 경로를 지정합니다.
+- **공통 검증**: `normalize_scan_specs`가 잘못된 `kind`/`source_tool`·빈 `hier_path`·최대 4,096건/`related_pins` 32개 초과를 `ScanSpecError`로 거부하며, 원본 DEF/LEF·일반 셀 마스터명은 반출하지 않습니다.
+- **CLI 제어**: `--use-corporate-scan-resolver`(미연결 시 즉시 실패), `--scan-def <path ...>`(단독 `SCANCHAINS` DEF), `--scan-map <scan_map.json>`, `--occ-cluster-threshold <um>`(OCC 클러스터 거리 임계값), `--scan-pack`/`--no-scan-pack`(기본 활성), `--dry-run-scan-pack`/`--upload-scan-pack`.
+
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`
@@ -146,7 +168,7 @@ Sub-block 내부에서 체크리스트 4번(Async Bridge · AHB Bus Access)에 �
 
 별도의 `--fp-ver` · `--step` 체계를 사용하지 않고, Area/Power · Sanity와 완전히 동일한 Design Atlas 카탈로그 버전(`--net-ver`, `--revision`, `--layout`, `--eco-num`)으로 수집합니다.
 `--eco-num`에 물리 PnR 단계(`syn`, `place`, `cts`, `psyn`, `route`, `route_opt`, `chip_finish`)와 `chip_finish` 이후 ECO(`eco00`~`eco99` 및 기타 사내 `eco_num`)를 그대로 지정하면, Floorplan Review 화면에서 같은 `NET_VER · Revision · layout` 아래에 `SYN → … → CHIP_FINISH → ECO01 → …` 순으로 자동 정렬·연결됩니다.
-사내 어댑터(`FloorplanMacroClassifier.prepare`, `FloorplanCellClassifier.prepare`, `FloorplanCtsExtractor.prepare/extract`, `extract_bist_groups`)에는 기존 `fp_ver`(`<net_ver>/<revision>/<layout>/<eco_num>`)과 함께 선택적 키워드 인자 `design_stage`(`eco_num` 정규화 값), `net_ver`, `revision`, `layout`, `eco_num`가 하위 호환 방식으로 전달됩니다.
+사내 어댑터(`FloorplanMacroClassifier.prepare`, `FloorplanCellClassifier.prepare`, `FloorplanCtsExtractor.prepare/extract`, `ViaLayerResolver.prepare`, `TopBusResolver.prepare`, `BlockBusInstanceResolver.prepare`, `FloorplanScanResolver.prepare`, `extract_bist_groups`)에는 기존 `fp_ver`(`<net_ver>/<revision>/<layout>/<eco_num>`)과 함께 선택적 키워드 인자 `design_stage`(`eco_num` 정규화 값), `net_ver`, `revision`, `layout`, `eco_num`가 하위 호환 방식으로 전달됩니다.
 
 ```bash
 # 예 1) PnR 단계 (cts)
@@ -156,9 +178,10 @@ python -m vwp.floorplan \
   --tool fc \
   --scope-kind subblock \
   --def ./pnr/cts/GPU_SHADER.def.gz \
-  --lef ./lef/tech.lef ./lef/sram_macros.lef \
+  --tech-lef ./lef/tech.lef \
+  --lef ./lef/sram_macros.lef \
   --use-corporate-classifier --use-corporate-cell-classifier --use-corporate-cts-extractor --use-corporate-bist \
-  --url https://vwp-bridge.internal:8081
+  --url https://vwp-bridge.internal:8000
 
 # 예 2) chip_finish 이후 ECO (eco01)
 python -m vwp.floorplan \
@@ -167,29 +190,45 @@ python -m vwp.floorplan \
   --tool fc \
   --scope-kind subblock \
   --def ./pnr/eco01/GPU_SHADER.def.gz \
-  --lef ./lef/tech.lef ./lef/sram_macros.lef \
+  --tech-lef ./lef/tech.lef \
+  --lef ./lef/sram_macros.lef \
   --use-corporate-classifier --use-corporate-cell-classifier --use-corporate-cts-extractor --use-corporate-bist \
-  --url https://vwp-bridge.internal:8081
+  --url https://vwp-bridge.internal:8000
 
 # 예 3) LSF 계산 노드(파싱·팩 생성, bridge 차단) -> 로그인 노드(경량 업로드) 분리 실행
-# (A) LSF 계산 노드: --url 없이 전체 익명 번들 생성 (manifest.json + overview.svg + scene.json + cell/cts/routing pack)
+# (A) LSF 계산 노드: --url 없이 전체 익명 번들 생성
+#     (manifest.json + overview.svg + scene.json + 표준 7종 팩 cell/cell_name/pin/pmk/cts/routing/scan
+#      + CAS 팩 net_route/netlist + 선택 auto_place_input)
 python -m vwp.floorplan \
   --project ProjA --block GPU_SHADER \
   --net-ver NET_04 --revision rev2 --layout POST --eco-num route --register-version \
   --tool fc --scope-kind subblock \
   --def ./pnr/route/GPU_SHADER.def.gz \
-  --lef ./lef/tech.lef ./lef/sram_macros.lef \
+  --tech-lef ./lef/tech.lef \
+  --lef ./lef/sram_macros.lef \
   --dry-run-dir ./fp_bundle/GPU_SHADER_route
 
 # (B) 로그인 노드: DEF/LEF 파싱 없이 생성된 번들을 그대로 업로드 (필요 시 --register-version 등 옵션 덮어쓰기 가능)
 python -m vwp.floorplan \
   --upload-dir ./fp_bundle/GPU_SHADER_route \
-  --url https://vwp-bridge.internal:8081
+  --url https://vwp-bridge.internal:8000
 
 # (C) 개별 --dry-run-*-pack 산출물(예: routing pack만 재업로드) 단독 업로드도 가능
 python -m vwp.floorplan \
   --project ProjA --block GPU_SHADER \
   --net-ver NET_04 --revision rev2 --layout POST --eco-num route \
   --upload-routing-pack ./rtg_out \
-  --url https://vwp-bridge.internal:8081
+  --url https://vwp-bridge.internal:8000
 ```
+
+### 주요 CLI 옵션 요약 (`python -m vwp.floorplan`)
+
+| 분류 | 주요 옵션 | 설명 |
+|---|---|---|
+| 입력·LEF/보조 이미지 | `--def`, `--tech-lef`, `--lef`, `--extra-image KIND:VIEW:PATH` | `--tech-lef`는 레이어/Via/NDR 규칙 해석에서 `--lef`보다 우선. `--extra-image`로 혼잡도 등 보조 PNG/WebP/JPEG 첨부 |
+| 표준 팩 제어 | `--[no-]cell-pack`, `--[no-]cell-name-pack`, `--[no-]pin-pack`, `--[no-]pmk-pack`, `--[no-]cts-pack`, `--[no-]routing-pack`, `--[no-]scan-pack` | 표준 7종 팩 개별 활성/비활성(기본 모두 활성). `--cts-clock-policy auto\|sdc_strict\|include_inferred`, `--scan-def`, `--scan-map`, `--occ-cluster-threshold` 포함 |
+| CAS 배선·넷리스트 팩 | `--[no-]net-route-pack`, `--net-route-include-clock`, `--net-route-codec zlib\|lzma`, `--[no-]net-route-overlay`, `--net-route-max-depth`, `--net-route-base-dir`, `--[no-]netlist-pack` (`--[no-]connectivity-pack`), `--[no-]netlist-overlay`, `--netlist-max-depth`, `--netlist-base-dir` | `DAFPNET1` 데이터 배선 및 통합 `DAFPNETL` v2 넷리스트 CAS 팩 제어(기본 활성) |
+| 역델타·CAS 캐시 | `--[no-]reverse-delta`, `--reverse-delta-stride`, `--cas-cache-dir`, `--no-cas-cache` | VWP 병렬 `DAFPDLT1` 역델타(기본 활성) 및 로컬 L0 CAS 디스크 캐시 제어 |
+| Auto-Placement 입력 | `--[no-]auto-place-input`, `--[no-]ignore-existing-cells`, `--pdn-spec` | opt-in `DAFPOPT1` 요약 팩 생성(기본 비활성; 활성 시 `--ignore-existing-cells` Clean-Slate 기본 활성, `--pdn-spec` 정적 PDN 파싱) |
+| 분리 실행 (dry-run / 단독 업로드) | `--dry-run-dir`, `--upload-dir`, `--dry-run-*-pack`, `--upload-*-pack` | `cell`, `cell-name`, `pin`, `pmk`, `cts`, `routing`, `scan`, `net-route`, `netlist`(`connectivity`), `auto-place-input`별 로컬 출력 및 DEF 재파싱 없는 단독 업로드 지원 |
+| 실행·연결 | `--workers`, `--timeout`, `--url` (환경변수 `AREA_POWER_SERVER_URL`) | 병렬 워커 수, HTTP timeout(기본 180초), 중앙 `vwp_bridge.area_power` 주소 지정 |

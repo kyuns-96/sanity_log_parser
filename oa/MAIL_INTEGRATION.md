@@ -12,7 +12,16 @@
 - 공통 worker, Protocol/모델, SQL, CLI composition root `oa/mail_app.py`, SSO·UI·권한·기존 테스트는 사내 AI에게 읽기 전용이다.
 - 새 SDK 의존성·환경변수 키가 필요하면 사용 목적·버전·실패 계약을 비식별화해 외부 설계 AI에게 문의한다. 비밀값·실제 주소·원문 SDK 예외는 공개하지 않는다.
 
-## 요청
+## 요청과 처리 대상 작업 유형
+
+공통 메일 worker(`oa/area_power/mail.py`)는 `consumer_server="oa_server"`, `job_kind="mail"` 작업을 점유해 부모 레코드의 `parent_type`별로 다음 네 가지 메일을 렌더링·전송한다.
+
+| `parent_type` | 용도 및 수신자·링크 정책 |
+| --- | --- |
+| `alert` / `alert_event` | Area/Power 알림 메일. 요청 수신자 우선, 미지정 시 `AREA_POWER_MAIL_RECIPIENTS` 사용 |
+| `triage_mail` | Area/Power 비교 AI 분석 요약 메일. 요청 수신자 우선, 미지정 시 `AREA_POWER_MAIL_RECIPIENTS` 사용 |
+| `tracking_block_mail` / `tracking_top_mail` | Area/Power 자동 분석 블록·TOP 결과 리포트 메일. 요청 수신자 우선, 미지정 시 `AREA_POWER_MAIL_RECIPIENTS` 사용 |
+| `access_request_mail` | 권한 신청(`access_request`)·승인(`access_approved`)·거절(`access_rejected`)·테스트 알림. **`AREA_POWER_MAIL_RECIPIENTS`로 절대 fallback하지 않으며** 신청 알림은 관리자 설정 수신자, 승인/거절은 신청자(`{user_id}@{도메인}`)에게만 발송. `AREA_POWER_DASHBOARD_URL` 미지정 시 요청 시점에 검증·기록한 브라우저 `Origin` 헤더를 CTA 링크 fallback으로 사용 |
 
 `MailSender.send(message: MailMessage) -> MailReceipt`를 구현한다. 구조적 Protocol이므로 상속은 필수가 아니다.
 
@@ -47,15 +56,19 @@ SDK 원문 응답·오류 메시지·토큰·DSN을 receipt나 로그에 넣지 
 
 ## 설정·실행
 
-OA의 실행 환경에 `AREA_POWER_DB_DSN`, `AREA_POWER_DB_SCHEMA`와 선택적인 `AREA_POWER_MAIL_RECIPIENTS`, `AREA_POWER_DASHBOARD_URL`, `ACCESS_MAIL_USER_DOMAIN`을 export한다. 기본 수신자는 쉼표로 구분한다. `AREA_POWER_DASHBOARD_URL`(예: `https://atlas.corp.example`)이 지정되면 HTML 메일 본문의 결과 보기 CTA 버튼이 절대 링크로 렌더링되며, 미지정 시에는 상대 경로만 안전하게 표시된다. `ACCESS_MAIL_USER_DOMAIN`(예: `corp.example`, 앞 `@` 생략 가능)을 지정하거나 관리자 화면에서 사내 이메일 도메인을 저장하면 승인·거절 시 `<user_id>@<도메인>`으로 신청자에게 결과 메일이 자동 발송된다. 사내 연결 비밀은 승인된 비공개 설정에서 어댑터에 주입한다. `AREA_POWER_SMTP_*`는 더 이상 사용하지 않으며 대체 읽기/호환 alias도 없다.
+OA의 실행 환경에 `AREA_POWER_DB_DSN`, `AREA_POWER_DB_SCHEMA`와 선택적인 `AREA_POWER_MAIL_RECIPIENTS`, `AREA_POWER_DASHBOARD_URL`, `ACCESS_MAIL_USER_DOMAIN`을 export한다. 기본 수신자는 쉼표로 구분한다. `AREA_POWER_DASHBOARD_URL`(예: `https://atlas.corp.example`)이 지정되면 HTML 메일 본문의 결과 보기 CTA 버튼이 절대 링크로 렌더링되며, 미지정 시 Area/Power 메일은 상대 경로만 안전하게 표시하고 `access_request_mail`은 요청 시점에 검증·저장된 브라우저 `Origin` 헤더를 fallback으로 사용한다. `ACCESS_MAIL_USER_DOMAIN`(예: `corp.example`, 앞 `@` 생략 가능)을 지정하거나 관리자 화면에서 사내 이메일 도메인을 저장하면 승인·거절 시 `<user_id>@<도메인>`으로 신청자에게 결과 메일이 자동 발송된다. 사내 연결 비밀은 승인된 비공개 설정에서 어댑터에 주입한다. `AREA_POWER_SMTP_*`는 더 이상 사용하지 않으며 대체 읽기/호환 alias도 없다.
 
 ```bash
 # 연결 전에도 도움말 확인 가능
 python -m oa.mail_app --help
 # 회사 어댑터 연결 후, 승인된 환경에서 실행
 python -m oa.mail_app --once
-python -m oa.mail_app
+python -m oa.mail_app --poll-seconds 5
 ```
+
+- `--poll-seconds`: 폴링 주기(양수 초, 미지정 시 환경 설정 기본값 사용).
+- 하트비트: 실행 중인 메일 워커는 약 **30초 간격**으로 `oa_server` 워커 하트비트(`touch_worker_heartbeat`)를 기록해 관리자 화면의 워커 상태 표시에 반영한다.
+- Docker 자동 감독: 루트 `oa.serve` 및 `oa/docker/start.py`는 `AREA_POWER_ENABLED=true`와 Area DB 설정이 있으면 기본값 **`OA_MAIL_WORKER=auto`**로 `oa.mail_app`을 단일 백그라운드 프로세스로 자동 감독 실행한다(`OA_MAIL_WORKER=false`로 끄고 별도 `--profile mail` 컨테이너로 분리 실행 가능).
 
 OA↔VWP 업무 전달은 기존 DB 행만 사용한다. 외부 메일 호출 중 DB 트랜잭션·행 잠금을 유지하지 않는다. 메일 접수와 DB commit은 원자적이지 않다. 접수 확인 후 완료 기록 실패는 `mail_accepted_db_ambiguous`로 남기고 재발송 전에 운영자가 확인한다. 프로세스 종료/DB 장애로 running에 남은 시도도 자동 회수·재시도하지 않는다. 기존 SMTP 시도 이력은 과거 JSON으로 보존하며 재작성하지 않는다. 새 이력은 `provider_accepted`·접수/거부 목록·추적 ID를 사용하며 추가 DDL은 없다.
 

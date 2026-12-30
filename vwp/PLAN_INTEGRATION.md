@@ -6,7 +6,7 @@
 
 2026-10-16 Q1 검토는 [분산 수집·PRE/POST 인계](SOURCE_COLLECTION_DESIGN.md)를 따른다. **아래 `get_plan()`은 기존 schema 1 계약이다.** 별도 V2의 `prepare()`·원천/신원/승인 SDK와 공통 제출 CLI/source 작업자는 [SUBMISSION.md](SUBMISSION.md)에 구현·정의했다. 두 계약을 혼합하지 않는다.
 
-별도 `prepare()` 제출의 비-unit full.rpt/SDC 보존은 [plan 3 계약](PRESERVED_SOURCES.md)을 따른다. 이 확장은 아래 schema 1 `get_plan()`에 필드를 추가하는 지시가 아니다. 호환 코드 배포 후 허용된 회사 입력 대응과 전용 테스트만 작성한다.
+별도 `prepare()` 제출의 비-unit full.rpt/SDC 보존은 [plan 3 계약](PRESERVED_SOURCES.md), UTF-8 본문 제공·다중 대상 연결은 [plan 4 계약](PRESERVED_TEXT.md)을 따른다. 이 확장은 아래 schema 1 `get_plan()`에 필드를 추가하는 지시가 아니다. 호환 코드 배포 후 허용된 회사 입력 대응과 전용 테스트만 작성한다.
 
 ## 1. 제공한 경계
 
@@ -65,6 +65,8 @@ class SanityPlanProvider(ABC):
 | `unit.exclusion` | 적용 제외 사유·승인자·참조 또는 null | 승인 근거 누락은 보완 대상이며 가짜 승인 생성 금지 |
 | `unit.evaluation` | 수치 parser일 때 승인된 `operator=le/ge`, `limit`, `unit` | 정확한 십진 문자열/정수 기준. 분수 float·단위 추정 금지 |
 
+별도 V2/V3/V4 제출의 `common.sanity_submission.validate_plan`은 위 unit 계약에 더해 item별 선택 키 `ai_fields`·`include_raw`·`include_details`([AI 입력 필드 선택](../oa/AI_INPUT_FIELDS.md))도 검증한다. schema 1 `get_plan()`에는 해당 키를 임의로 추가하지 않는다.
+
 세부 구조는 [PROTOCOL의 입력/출력](../PROTOCOL.md#vwp-수집-입력과-출력), parser 의미는 [PARSER_INTEGRATION](../vwp_bridge/PARSER_INTEGRATION.md)을 따른다. 한 plan의 `run.tool/tool_version`는 한 쌍이다. 여러 도구 실행을 한 plan에 섞어 다른 버전을 숨기지 않는다. 현장 실행 묶음과 일치하지 않으면 합성 구조로 공통 확장을 문의한다.
 
 **2026-10-28 수집 전용 입력:** registry의 `evaluation="none"`은 [parser 4.1절](../vwp_bridge/PARSER_INTEGRATION.md#collection-only-parser)의 공통 구현을 사용한다. registry의 방식 문자열과 plan의 `unit.evaluation` 수치 정책 객체는 서로 다른 필드다. `none` 대상의 수치 정책은 생략/null이며 `{}` 등 non-null 정책과의 조합은 거부한다. plan에 `unit.evaluation="none"`을 넣거나 schema를 임의 증분하지 않는다. 기존 승인된 수치 정책을 삭제해 `numeric` 평가를 회피하지 않는다.
@@ -105,13 +107,13 @@ VWP 담당자는 원문 PASS/FAIL 유무, 수치 평가 대상 여부, 판정 �
 - 같은 원천 실행/개정의 동일한 필드 대응, 실제 실행 또는 기준 목록 개정 시 그 변경을 정확히 보존.
 - 수치 기준·0건/완료·적용 제외의 의미는 parser/업무 담당자의 실제 확인 결과와 비교.
 
-공통 합성 예제 검사:
+공통 VWP 역할 계약 검사(내부에 `tests/test_submission_contracts.py`, `tests/test_submission_files.py` 등 공개 계약과 자기 `company_plan/` 모의 테스트 포함):
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -p test_integration_contracts.py -v
+.venv/bin/python run_tests.py --role vwp
 ```
 
-회사 전용 테스트를 작성한 뒤 별도로 실행한다.
+회사 전용 테스트만 좁게 실행할 때는 아래 명령을 사용한다.
 
 ```bash
 .venv/bin/python -m unittest discover -s vwp/integration/company_plan -p 'test_*.py' -v

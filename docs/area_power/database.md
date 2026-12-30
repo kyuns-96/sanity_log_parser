@@ -11,7 +11,7 @@
 - 초기 정의 파일은 **CREATE TABLE 전체 SQL이 아닌 컬럼 목록**이다. 웹페이지 컬럼 정의 입력란에 넣으며 SQL 실행란에 파일 그대로 실행하지 않는다.
 - 후속 SQL은 한 문장당 물리적 한 줄이다. 자동 DDL, 일괄 트랜잭션, 확장·함수·트리거·시퀀스 설치는 전제하지 않는다.
 - ALTER TABLE·인덱스 생성에는 해당 테이블 소유권 또는 권한 있는 운영자가 필요하다. DML 권한 확인과 구조 변경 권한은 구분한다.
-- Power 없는 cell usage 단독 업로드는 제외한다. 입력은 현재 [81개 컬럼](csv_structure)의 통합 CSV이며 파일 하나는 단일 corner다.
+- 입력은 현재 [85개 컬럼](csv_structure) 통합 Area+Power CSV(`drv_D0P5`, `drv_D0P7` 포함 · 81컬럼 레거시 호환)를 기본으로 하며, 61/57컬럼 Area-only CSV 및 동일 버전 Area Base 위에 코너별 Power만 경량 적재하는 26컬럼 Power-only 레이어 CSV(`storage_mode="power_layer"`, `base_upload_id` 참조)도 지원한다. 파일 하나는 단일 corner다.
 
 ### 파일별 사용 시점
 
@@ -53,25 +53,25 @@ flowchart LR
 
 ## 1. di_area_power_csv — 업로드 한 건당 원본 한 개
 
-한 행은 특정 구조 snapshot을 특정 분석 조건에서 실행한 통합 CSV 한 파일이다. 수정본이나 같은 조건 재실행도 새 UUID의 행으로 저장하고 원본을 덮어쓰지 않는다.
+한 행은 특정 구조 snapshot을 특정 분석 조건에서 실행한 통합/Area-only CSV 또는 26컬럼 `power_layer` 한 파일이다. 수정본이나 같은 조건의 새 실행은 새 UUID의 행으로 저장하고 원본을 덮어쓰지 않으며, 동일 파일·조건의 중복 재업로드는 idempotent 중복 감지(`deduplicated: True`)로 기존 행을 반환한다.
 
 | 컬럼 묶음 | 주요 컬럼 | 의미 |
 | --- | --- | --- |
 | 식별·범위 | `id`, `project_id`, `version_id`, `block_id`, `snapshot_id` | 업로드 실행과 명시적인 프로젝트·버전·구조 구분 |
 | 실행·출처 | `execution_name`, `original_filename`, `uploaded_by` | 표시용 이름과 수신 서비스 출처(`vwp_server`, 인증된 사람 아님). 이름만으로 조건을 추정하지 않음 |
-| CSV 조건 | `process_label`, `voltage_v`, `temp_c`, `pex` | 모든 행이 동일한 조건인지 검증 후 저장 |
+| CSV 조건 | `process_label`, `voltage_v`, `temp_c`, `pex` | 모든 행이 동일한 조건인지 검증 후 저장(Area-only는 빈/미지정 코너 허용) |
 | 전체 분석 조건 | `analysis_conditions`, `condition_key`, `conditions_complete` | Mode·clock·activity·RC·도구·전압 영역 등과 조건 식별 key |
-| 구조·입력 계약 | `structure_digest`, `input_contract` | 전체 구조 및 파싱·단위·분류·정밀도 계약 |
+| 구조·입력 계약 | `structure_digest`, `input_contract` | 전체 구조 및 파싱·단위(`FIXED_AREA_UNIT='um2'`)·분류·정밀도 계약, `storage_mode`(`standalone`/`power_layer`)·`base_upload_id`·`raw_original_sha256` |
 | 요약 | `root_summary` | 루트의 구조·power 조회값. 상세 hierarchy 전체 복제본이 아님 |
-| 원본 | `csv_gzip`, `original_sha256`, 원본·압축 byte 길이, `encoding` | gzip은 한 번 보관. Checksum은 압축 전 CSV bytes 기준 |
+| 원본 | `csv_gzip`, `original_sha256`, 원본·압축 byte 길이, `encoding` | 기존 `csv_gzip` 컬럼에 무손실 컬럼형 바이너리 팩 `DAAP1`(Mode 1 독립 CSV / Mode 2 base-indexed 26컬럼 Power 레이어, Rust `area_power_rs` + Python 폴백, Zero-DDL) 또는 gzip 보관. Checksum은 압축 전 CSV bytes 기준 |
 | 검증 | `state`, `row_count`, `validation_report`, `error_detail`, 검증·생성 시각 | `pending / ready / failed` |
 
 ### 다른 corner와 수정본
 
 - 동일 구현의 다른 corner는 같은 `snapshot_id`, 다른 upload ID로 저장한다.
-- Snapshot 재사용은 명시적으로 선택하고 전체 구조 행·경로·area 기준·library·입력 계약을 검증한다. 루트 수치나 digest만으로 다른 구현을 자동 병합하지 않는다.
+- 동일 버전의 기존 `ready` snapshot과 `structure_digest` 및 전체 구조 행이 일치하면 명시적 `snapshot_id` 지정 없이도 자동으로 snapshot을 재사용하며, 85/81컬럼 통합 CSV라도 Power 열만 26컬럼 `power_layer`(`base_upload_id` 참조, `DAAP1` Mode 2)로 자동 stripping해 저장량을 절감한다. 루트 수치나 이름만으로 구조 검증 없이 자동 병합하지 않는다.
 - Cell 구성·구조 산출 기준이 달라지면 새 snapshot이다. 이전 snapshot의 power를 가져다 붙이지 않는다.
-- 같은 조건의 수정본도 기존 gzip에 append하지 않고 새 행을 만든다. 완료 비교가 참조한 이전 업로드는 보존한다.
+- 같은 조건의 다른 수정본도 기존 행을 덮어쓰거나 append하지 않고 새 행을 만든다. 동일 파일·조건의 중복 재업로드는 `deduplicated: True`로 기존 행을 반환한다. 완료 비교가 참조한 이전 업로드는 보존한다.
 - 파일명·scenario·업로드 시각으로 비교 기준을 선택하지 않는다. 단위·조건 미확인은 NULL 또는 명시적인 미확인 정보로 남기며 추정값을 넣지 않는다.
 
 ### 조건 key
@@ -113,10 +113,18 @@ Key가 같아도 조건이 불완전하면 `comparable`로 판단하지 않는�
 | `change_extraction` | 변경 원문 해석·근거·불명확한 항목·실패 | vwp_server |
 | `comparison` | 범위·양쪽 업로드·매핑·정책·조건의 고정 입력과 처리 범위 | OA 등록, vwp_server 계산 |
 | `metric_result` | 기존 계산 결과와 명시적 AI 분석이 사용하는 hierarchy·그룹·지표별 사실. 기본 참조 비교는 생성하지 않음 | vwp_server |
-| `ai_run`, `judgement` | 고정한 원문·추출물·후보·AI 설정과 개별 판정·실패 | vwp_server |
+| `ai_run`, `judgement` | 고정한 원문·추출물·후보·AI 설정과 개별 판정·실패·사람 피드백(`human_review`) | 판정은 vwp_server, 사람 피드백은 OA |
+| `mapping_proposal` | AI 기반 경로 매핑 제안 실행 및 후보 패턴 목록 | OA 등록, vwp_server 생성 |
+| `triage_mail` | 수동 AI 이상치 요약 메일 발송 요청 및 고정 스냅샷 | OA |
+| `tracking_project_config`, `tracking_block_config`, `tracking_round`, `tracking_slot`, `tracking_expectation`, `tracking_block_mail`, `tracking_top_mail` | 2단계 NET_VER 자동 추적 설정·회차·블록/코너 슬롯·승인 예상 변화·발송 리포트 고정 스냅샷 | 설정/회차/예상은 OA, 슬롯 진행·메일 스냅샷은 vwp_server, 발송 실행은 OA |
+| `expected_change_proposal` | Design info 기반 예상 변화 범위 AI 제안 | OA 등록, vwp_server 생성 |
 | `alert` | 알림 내용·관측 연결, 별도 사용자 처리 상태 | 내용은 vwp_server, 읽음·확인·해소 컬럼은 OA |
 | `alert_event` | 판정 변경·사용자 처리의 추가 이력 | 각 변경을 수행한 서버 |
 | `job` | 적재·비교·추출·판정·메일 요청 | 요청한 서버가 등록, 지정 소비 서버가 점유·결과 갱신 |
+| `worker_heartbeat` | `vwp_server`(15초)·`oa_server`(30초) 작업자 생존 상태 하트비트(일반 목록 조회에서 기본 제외) | 각 소비 서버 |
+| `access_request_mail` | 프로젝트 접근 권한 요청·승인·거절 알림 메일 큐 레코드(일반 목록 조회에서 기본 제외) | OA |
+| `fp_version`, `fp_artifact_tmp`, `fp_cas_chunk_tmp`, `fp_review`, `fp_proposal`, `fp_top_plan`, `fp_block_settings`, `fp_checklist_template`, `fp_confluence_config`, `fp_confluence_publish` | 교차 기능 공용 저장(Zero-DDL): Floorplan/Circuit 버전 메타·팩 참조, 임시 아티팩트/CAS 폴백(`fp_*_tmp`는 일반 목록 제외), 리뷰·TOP 계획·Confluence 설정 | VWP 적재 및 OA 조회/관리 |
+| `tm_summary`, `tm_spec` | 교차 기능 공용 저장(Zero-DDL): Timing QoR 요약 및 스펙 | VWP 적재 및 OA 조회/관리 |
 
 공개 매핑·원문 revision·완료 결과는 새 행을 추가해 이력을 남기고 덮어쓰지 않는다. 변경 설명만 바뀌면 기존 수치 결과에 새 AI 실행을 연결한다. 알림은 안정적인 dedupe key의 같은 행을 유지하며 재판정으로 읽음·해소 컬럼을 초기화하지 않는다.
 
@@ -124,9 +132,9 @@ Key가 같아도 조건이 불완전하면 `comparable`로 판단하지 않는�
 
 주 화면의 A→B 기준은 기존 `record_type='project'` 행의 `payload.baseline_project_id`에 UUID 또는 null로 저장한다. 한 현재 프로젝트에 하나만 저장하며 반대쪽/다른 프로젝트는 갱신하지 않는다. 같은 기준을 여러 프로젝트가 사용할 수 있고 자기 자신은 거부한다. 새 record_type·컬럼·테이블·DDL·migration은 없다.
 
-`POST /api/area-power/projects/{id}/baseline`은 필수 `expected_row_version`으로 project 행을 잠그고 CAS 갱신한다. 현재 프로젝트 수정 권한과 새 기준의 유효한 공통 binding을 검사한다. 2026-11-16 조회 정책에 따라 활성 SSO 사용자는 배정 없이 등록된 기준을 조회하고, 배정 회수 후에는 현재 프로젝트의 기준 변경·해제가 차단된다. 기준 프로젝트의 다른 기준으로 연쇄 탐색하지 않는다.
+`POST /api/area-power/projects/{id}/baseline`은 필수 `expected_row_version`으로 project 행을 잠그고 CAS 갱신한다. 현재 프로젝트 수정 권한과 새 기준의 유효한 공통 binding을 검사한다. 2026-12-10 Read RBAC 정책에 따라 활성 SSO 사용자는 배정된 프로젝트(`MEMBER`)에 한해 조회·수정하며, 배정 회수 시 해당 프로젝트의 조회·기준 변경/해제 권한이 모두 차단된다. 기준 프로젝트의 다른 기준으로 연쇄 탐색하지 않는다.
 
-모든 새 교차 프로젝트 비교/매핑은 이 저장 기준과 현재 프로젝트 수정 권한을 검사한다. 비교는 기존 `frozen` payload에 당시 `baseline_designation={project_id,baseline_project_id,row_version}`과 정확한 upload/snapshot·mapping revision을 고정한다. 후속 설정 변경은 완료 결과를 수정하거나 다른 입력으로 재해석하지 않는다. 활성 SSO 사용자는 실제 고정된 양쪽 프로젝트/원본을 배정 없이 조회하되 scope·binding과 참조 무결성을 계속 검사한다. 매핑 또는 상대 데이터가 없으면 값을 0으로 보완하지 않고 해당 비교의 Δ/%를 null/unavailable로 남긴다.
+모든 새 교차 프로젝트 비교/매핑은 이 저장 기준과 현재 프로젝트 수정 권한을 검사한다. 비교는 기존 `frozen` payload에 당시 `baseline_designation={project_id,baseline_project_id,row_version}`과 정확한 upload/snapshot·mapping revision을 고정한다. 후속 설정 변경은 완료 결과를 수정하거나 다른 입력으로 재해석하지 않는다. 활성 SSO 사용자는 현재·기준 양쪽 프로젝트 모두에 배정된(`MEMBER`) 경우에 한해 과거 결과와 당시 실제 입력을 조회하며, scope·binding과 참조 무결성을 계속 검사한다. 매핑 또는 상대 데이터가 없으면 값을 0으로 보완하지 않고 해당 비교의 Δ/%를 null/unavailable로 남긴다.
 
 교차 프로젝트 비교의 수치 dedupe 입력에는 지정 기준의 `baseline_project_id`도 포함한다. 기준 upload가 없는 현재 관측 비교라도 A→B와 A→C는 별개다. 같은 C를 재저장해 project `row_version`만 달라지면 기존 C 비교를 재사용할 수 있으며, 과거 B 결과나 B의 권한 조회가 새 C 요청을 가로막지 않는다. 당시 row_version은 frozen 감사 정보로만 보존하고 수치 동일성 키에는 넣지 않는다.
 
@@ -151,13 +159,15 @@ UPDATE <schema>.di_area_power_tracking_record SET upload_id = $1, row_version = 
 
 ### job의 대상과 소비 서버
 
-| job_kind | 소비 서버 | 연결 |
+DB CHECK 제약(`di_area_power_tracking_record_job_fields_ck`)의 `job_kind` 5종은 유지하며, 각 작업은 `parent_id`가 가리키는 `record_type`으로 세부 실행 경로를 분기한다.
+
+| job_kind | 소비 서버 | 연결 (`parent_id` / `upload_id`) |
 | --- | --- | --- |
 | `ingest` | vwp_server | 기존 `upload_id` 원본의 재검증. HTTP 업로드 자체는 요청 안에서 검증·적재 |
-| `compare` | vwp_server | `parent_id`는 분석 요청·비교 입력 객체 |
-| `extract` | vwp_server | `parent_id`는 변경 원문·추출 입력 |
-| `judge` | vwp_server | `parent_id`는 AI 실행 입력 |
-| `mail` | oa_server | `parent_id`는 발송할 알림·알림 event |
+| `compare` | vwp_server | `comparison`(일반 수치 비교), `tracking_slot`(2단계 자동 추적 슬롯 진행), `tracking_round`(회차 재조정) |
+| `extract` | vwp_server | `change`(변경 원문·추출 입력) |
+| `judge` | vwp_server | `ai_run`(지표별 판정 및 `instance-triage-v1`), `mapping_proposal`(AI 매핑 제안), `expected_change_proposal`(예상 변화 제안) |
+| `mail` | oa_server | `alert`/`alert_event`, `triage_mail`, `tracking_block_mail`, `tracking_top_mail`, `access_request_mail` |
 
 OA가 DB에 요청과 pending job을 함께 저장하면 vwp_server가 주기적으로 가져간다. vwp_server는 결과·판정·알림과 mail job을 DB에 저장하고 OA가 가져간다. 메일이 실패해도 이미 완료한 수치 비교·판정은 실패로 바꾸지 않는다.
 
@@ -173,7 +183,7 @@ stateDiagram-v2
 
 완료는 요청 범위 전체 처리 후에만 표시한다. 전체 예상/처리/실패/비교 불가 건수와 상세 범위는 payload에 남기고 실제 결과와 대조한다. 후보 0개를 미처리와 혼동하지 않는다.
 
-명시 재실행은 새 job ID·새 dedupe key로 등록하고 `previous_id`로 원 job을 연결한다. 원 job의 종류·대상·종료 상태를 앱에서 확인한다. 자동 재시도·점유 시간 만료 후 자동 회수는 전제하지 않는다.
+명시 재실행은 새 job ID·새 dedupe key로 등록하고 `previous_id`로 원 job을 연결한다. 원 job의 종류·대상·종료 상태를 앱에서 확인한다. 중앙 VWP 작업자는 기동 직후 `reclaim_stale_jobs(..., stale_seconds=3600)`를 실행해 1시간 이상 갱신되지 않은 고아 `running` 작업을 자동 회수하고, 실행 중에는 `worker_heartbeat` 레코드를 주기적으로 기록한다(`vwp_server` 15초+jitter, `oa_server` 메일 작업자 30초). 단, 메일 등 외부 부작용이 불명확한 작업이나 1시간 이내 중단은 운영자가 확인 후 명시 재실행 여부를 결정한다.
 
 사내 메일 접수와 DB commit은 하나의 트랜잭션이 아니다. 요청 직후 상태 저장이 실패하면 발송 여부가 불명확해질 수 있다. 정확히 한 번 전송을 보장하지 않으며 시도·접수/거부·불명확 상태를 payload에 보존한다. Completed는 회사 서비스의 전체 요청 접수이지 수신/열람 확인이 아니다. [MailSender 계약](../../oa/MAIL_INTEGRATION.md)과 회사 어댑터를 명시적으로 주입하며 미연결은 DB 접속·job 점유 전에 실패한다. 새 이력은 `provider_accepted`를 사용하고 과거 SMTP JSON 이력은 재작성하지 않는다. 추가 DDL은 없다.
 

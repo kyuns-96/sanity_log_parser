@@ -1,32 +1,47 @@
 # Design Atlas 인계
 
-Canonical 저장소는 현재 프로젝트 루트다(이전 환경 `/home/coder/workspace/design_atlas`에서 이전). 현재 조회·수정 권한 정책은 2026-12-10 사용자 결정(Read RBAC — 관리자 포함 배정 프로젝트만 조회)을 따르며 아래 날짜별 검증은 당시 동작의 기록이다.
+Canonical 저장소는 현재 프로젝트 루트다(이전 환경 `/home/coder/workspace/design_atlas`에서 이전). 현재 조회·수정 권한 정책은 **2026-12-10 사용자 결정(Read RBAC — 관리자 포함 배정 프로젝트 `MEMBER`만 조회·수정)**을 따르며, 아래 날짜별 기록은 각 시점의 구현·검증 이력이다.
 
-## 다음 에이전트 인계 · 2026-11-23 · 프로젝트 비교 2단계 구현 및 역할 명칭 정비
+## 최신 현황 요약 · 2026-12-30
+
+- **통합 5대 영역:** 공통 프로젝트·블록·버전·권한(`MEMBER` Read RBAC) 위에서 ① **Sanity 로그 검토 + Circuit/GCA Schematic**(`oa/circuit/`, `common/circuit/`, `vwp/circuit/`), ② **Area · Power 비교·다중 버전·NET_VER 자동 추적·AI Triage**(`common/oa/vwp/vwp_bridge/area_power/`, `DAAP1` 바이너리 팩), ③ **Timing · STA 분석**(`common/oa/vwp/timing/`, `bin/timing`, `DATIM1`/`DATIM2` CAS/역델타, Floorplan STA 공간 오버레이), ④ **Floorplan 리뷰 · TOP Planning**(`common/oa/vwp/floorplan/`, 표준 7팩 + CAS/`DAFPDLT1` 역델타, AI 커맨드 `131/40 + 32/5` + Python 샌드박스, Auto-Placement/Golden-10 VLM B2B/Mini-DRC, Mermaid Data-path, Visio `.vsdx` 입출력·TOP 자동 파티셔닝, Create-Only Confluence 게시), ⑤ **버전 · 자료 현황**(`/?page=versions`)을 제공한다.
+- **Rust 네이티브 가속 커널:** `rust/floorplan_rs/` → `common/floorplan/_floorplan_rs.abi3.so`(`manylinux_2_28` `GLIBC <= 2.28`, `abi3-py39`, static `zlib`)로 DEF/LEF/CTS/Scan/Routing/Circuit/STA/Area-Power/Sanity/Auto-Placement/CAS 델타 핫패스를 가속한다([rust/floorplan_rs/README.md](rust/floorplan_rs/README.md)).
+- **실행·DB 구조:** AI 작업자는 연결 위치(`worker_site`)에 따라 OA(`oa.ai_worker --site oa`, `oa.serve` 자동 감독 + Floorplan Auto-Placement 큐)와 중앙 VWP(`--site vwp`)로 분리 실행한다. DB는 Sanity 4테이블(`002`~`010` 필수 + 선택형 `011`~`015`), Area/Power 2테이블(`di_area_power_csv`, `di_area_power_tracking_record`), Design Artifact(`di_design_artifact` + 선택형 `di_design_cas_chunk`, `db/design_artifact/00..08`)를 사용한다.
+- **검증 원칙:** 2026-12-07 사용자 지시에 따라 데스크톱 **`1920×1080` 단일 해상도**만 검증하며 모바일 검증은 수행하지 않는다. 백엔드 `run_tests.py`는 `.venv` 기준 `quick` 60 / `regression` 65 / `full` 78개다([TESTING.md](TESTING.md)).
+- **모듈 경로 안내:** 과거 `area_power/*`와 `oa/dashboard/src/areaPower/*`는 서버 역할별 패키지(`common/area_power/`, `oa/area_power/`, `vwp/area_power/`, `vwp_bridge/area_power/`, `docs/area_power/`, `oa/dashboard/src/features/area-power/`)로 통합 정리되었다.
+
+---
+
+## 과거 단계별 인계 이력 (2026-11)
+
+> [!NOTE]
+> 아래 2026-11 절들은 당시 로컬 개발 호스트(`/home/coder/workspace/design_atlas`, `code-server` 8080 프록시, 당시 `1920×1080`·`5120×2160`·`390px` 확인 등)와 마일스톤별 검증 기록을 보존한 역사 로그다. 현재 실행·배포·권한·검증 기준은 [README.md](README.md), [DEPLOYMENT.md](DEPLOYMENT.md), [TESTING.md](TESTING.md), [docs/area_power/README.md](docs/area_power/README.md)를 따른다.
+
+### 2026-11-23 · 프로젝트 비교 2단계 구현 및 역할 명칭 정비
 
 **인계 상태는 2단계 핵심 구현·로컬 검증 완료다.**
 - **역할 명칭 범용화:** 추적 문서 전반에서 `Codex` 역할 호칭을 `외부 설계 AI`로, `WAITING_FOR_CODEX`를 `WAITING_FOR_EXTERNAL_AI`로, `[Codex 디버깅 요청]`을 `[외부 설계 AI 디버깅 요청]`으로 통일했다. 기존 코드 심볼(`devtools/sanity_codex_mock.py`, `codex_mock_enabled` 등), 과거 브랜치명 및 `artifacts/internal-handoff/old/` 이력은 보존했다.
 - **2단계 NET_VER 자동 추적·결과 메일 구현** ([설계서](docs/superpowers/specs/2026-11-23-area-power-net-ver-tracking-design.md)):
-  - **공유 도메인·후보 선별** ([common/tracking.py](area_power/common/tracking.py), [common/triage.py](area_power/common/triage.py)): 자동 후보 선별의 면적 기준(증감률·최소 면적)을 `total_area`에서 **`logic_area` + `pwr_all_total_mw`**로 전환했다. 프로젝트명=블록명 Full-chip 인식, Typical 대표 전력 vs 동일 조건 전력 분리, 목표 전력 초과 독립 판정, 승인된 예상 변화 범위(`tracking_expectation`) 코드 대조, 마감 시각/시간대(기본 실제 netlist 도착일 + 7일, `18:00` `Asia/Seoul`, 프로젝트별 변경 가능) 계산을 구현했다.
-  - **중앙 VWP 자동 실행·마감** ([vwp_server/tracking.py](area_power/vwp_server/tracking.py), [ingest.py](area_power/vwp_server/ingest.py), [triage.py](area_power/vwp_server/triage.py), [worker.py](area_power/vwp_server/worker.py)): 검증된 필수 corner CSV 업로드 즉시 자동 비교·AI 분석(추적 담당자 권한/인증 적용)을 기동하고, 수정본 검증 실패 시 직전 정상본을 유지하며 `last_failed_upload`만 기록한다. `generation` 검사로 늦게 끝난 이전 실행의 덮어쓰기를 차단하고, 매핑이 모호하면 `mapping_review` 대기 후 승인 시 기존 CSV로 이어간다. 블록 모든 필수 corner 완료 시 블록 담당자 개인 주소로 1통, Full-chip·전체 대상 블록 완료 또는 마감 중 빠른 시점에 `dedupe_key` 원자 잠금으로 TOP 요약 메일 1통을 OA 메일 큐에 요청한다. TOP 발송 후 수정본은 블록 담당자에게 재발송하고 현황에 `발송 후 수정`을 표시한다.
-  - **OA API·메일 렌더링** ([oa/tracking.py](area_power/oa/tracking.py), [oa/app.py](area_power/oa/app.py), [oa/mail.py](area_power/oa/mail.py)): `/api/area-power/tracking/*` 라우트(프로젝트·블록 추적 설정, NET_VER 회차 등록/재점검, 활성화 전 미리보기, Design info AI 예상 범위 제안/승인, 발송 스냅샷 조회)를 추가했고 `area_power.vwp_server` import 금지 경계를 유지했다. 새 테이블·DDL 없이 기존 두 테이블(`di_area_power_csv`, `di_area_power_tracking_record`)과 `job_kind` 제약을 그대로 사용한다.
-  - **대시보드 UI** ([TrackingOverview.tsx](oa/dashboard/src/areaPower/TrackingOverview.tsx), [TrackingSettings.tsx](oa/dashboard/src/areaPower/TrackingSettings.tsx), [ComparisonViews.tsx](oa/dashboard/src/areaPower/ComparisonViews.tsx), [demo.ts](oa/dashboard/src/areaPower/demo.ts)): 프로젝트 비교 첫 화면이 상단 프로젝트 선택을 이어받아 **NET_VER 현황** · **추적 설정** · **블록 결과 · 수동 비교** 세 보기를 제공한다. `?tracking_mail=...` 링크는 발송 당시 고정 스냅샷을 열며 최신 현황으로 이동할 수 있다.
+  - **공유 도메인·후보 선별** ([common/area_power/tracking/](common/area_power/tracking/models.py), [common/area_power/triage/](common/area_power/triage/selection.py)): 자동 후보 선별의 면적 기준(증감률·최소 면적)을 `total_area`에서 **`logic_area` + `pwr_all_total_mw`**로 전환했다. 프로젝트명=블록명 Full-chip 인식, Typical 대표 전력 vs 동일 조건 전력 분리, 목표 전력 초과 독립 판정, 승인된 예상 변화 범위(`tracking_expectation`) 코드 대조, 마감 시각/시간대(기본 실제 netlist 도착일 + 7일, `18:00` `Asia/Seoul`, 프로젝트별 변경 가능) 계산을 구현했다.
+  - **중앙 VWP 자동 실행·마감** ([vwp_bridge/area_power/tracking/](vwp_bridge/area_power/tracking/dispatch.py), [ingest.py](vwp_bridge/area_power/ingest.py), [triage.py](vwp_bridge/area_power/triage.py), [worker.py](vwp_bridge/area_power/worker.py)): 검증된 필수 corner CSV 업로드 즉시 자동 비교·AI 분석(추적 담당자 권한/인증 적용)을 기동하고, 수정본 검증 실패 시 직전 정상본을 유지하며 `last_failed_upload`만 기록한다. `generation` 검사로 늦게 끝난 이전 실행의 덮어쓰기를 차단하고, 매핑이 모호하면 `mapping_review` 대기 후 승인 시 기존 CSV로 이어간다. 블록 모든 필수 corner 완료 시 블록 담당자 개인 주소로 1통, Full-chip·전체 대상 블록 완료 또는 마감 중 빠른 시점에 `dedupe_key` 원자 잠금으로 TOP 요약 메일 1통을 OA 메일 큐에 요청한다. TOP 발송 후 수정본은 블록 담당자에게 재발송하고 현황에 `발송 후 수정`을 표시한다.
+  - **OA API·메일 렌더링** ([oa/area_power/tracking/](oa/area_power/tracking/overview.py), [app.py](oa/area_power/app.py), [mail.py](oa/area_power/mail.py)): `/api/area-power/tracking/*` 라우트(프로젝트·블록 추적 설정, NET_VER 회차 등록/재점검, 활성화 전 미리보기, Design info AI 예상 범위 제안/승인, 발송 스냅샷 조회)를 추가했고 `vwp_bridge.area_power` import 금지 경계를 유지했다. 새 테이블·DDL 없이 기존 두 테이블(`di_area_power_csv`, `di_area_power_tracking_record`)과 `job_kind` 제약을 그대로 사용한다.
+  - **대시보드 UI** ([TrackingOverview.tsx](oa/dashboard/src/features/area-power/TrackingOverview.tsx), [TrackingSettings.tsx](oa/dashboard/src/features/area-power/TrackingSettings.tsx), [ComparisonViews.tsx](oa/dashboard/src/features/area-power/ComparisonViews.tsx)): 프로젝트 비교 첫 화면이 상단 프로젝트 선택을 이어받아 **NET_VER 현황** · **추적 설정** · **블록 결과 · 수동 비교** 보기를 제공했다(현재는 5개 탭으로 확장되고 `추적 설정`은 관리자 화면으로 이동). `?tracking_mail=...` 링크는 발송 당시 고정 스냅샷을 열며 최신 현황으로 이동할 수 있다.
 - **검증 기록:**
   - `npm --prefix oa/dashboard run build` (`tsc --noEmit && vite build`) 통과.
-  - `area_power/oa`의 `area_power.vwp_server` 미참조 정적 검사 통과, `AreaAccess` 권한 경계(읽기/쓰기/비인가 기준 차단) 메모리 검증 통과.
+  - `oa/area_power`의 `vwp_bridge.area_power` 미참조 정적 검사 통과, `AreaAccess` 권한 경계(읽기/쓰기/비인가 기준 차단) 메모리 검증 통과.
   - 독립 폐기 PostgreSQL 18 + 비소유 제한 DML 계정 + 기존 두 테이블 SQL(`01..04`)에서 10개 시나리오(schema readiness, GPU TT 즉시 분석·코드 예상 범위 대조·SS 미도착, 수정본 검증 실패 시 직전 정상본 유지, GPU SS 완료 시 블록 메일 1통 멱등성, Full-chip 88mW vs 목표 85mW 3mW 초과, 마감 도달 시 TOP 메일 원자 단일 발송 및 CPU `TT 미도착`, TOP 발송 후 수정본의 블록 메일 및 `발송 후 수정`·TOP 스냅샷 불변, OA `mail.consume_once` 메일 렌더링/접수, 활성화 전 미리보기) 통과. AI·메일은 메모리 대역이며 실제 외부 호출 0건, 폐기 DB는 종료·삭제했다.
-  - 실제 built `?demo=1`을 Chromium 데스크톱 **1920×1080**과 **5120×2160**에서 확인(상단 프로젝트 상속, 3개 탭 전환, 활성화 전 메일 미리보기, 블록 결과 이동, JS 오류 0건, 가로 넘침 0건). 모바일 검증 및 신규 테스트 파일 추가 없음.
+  - 실제 built `?demo=1`을 Chromium 데스크톱 1920×1080과 5120×2160에서 확인(상단 프로젝트 상속, 3개 탭 전환, 활성화 전 메일 미리보기, 블록 결과 이동, JS 오류 0건, 가로 넘침 0건). 모바일 검증 및 신규 테스트 파일 추가 없음.
 - **남은 운영 확인:** 마감 기본 시각·시간대(`18:00` `Asia/Seoul`)의 사내 정책 확정, 사내 VWP 모델의 판단 품질, 사내 메일 어댑터([corporate_mail.py](oa/integration/corporate_mail.py)) 연결 및 실제 메일 접수, 회사 SSO 실환경 검증.
 
 ### 이전 설계 인계 요약 · 2026-11-23 · 프로젝트 비교 자동 추적
 
-**인계 상태는 설계 합의 완료, 2단계 구현 대기다.** 직전 기능 반영은 `873fed3742a4b91a482ef64d2f885cbabb5da445`(Area ↔ Gate Count), 설계 반영은 `9ea074a0e635284c59edad91c69af95174243b66`이다. 두 커밋 사이의 변경은 문서 네 개다. 다음 작업의 기준은 [NET_VER별 자동 추적과 결과 메일 설계](docs/superpowers/specs/2026-11-23-area-power-net-ver-tracking-design.md)이며, 기존 수동 비교·AI 분석은 [현재 제품 사용법](area_power/README.md)에 있다.
+**인계 상태는 설계 합의 완료, 2단계 구현 대기다.** 직전 기능 반영은 `873fed3742a4b91a482ef64d2f885cbabb5da445`(Area ↔ Gate Count), 설계 반영은 `9ea074a0e635284c59edad91c69af95174243b66`이다. 두 커밋 사이의 변경은 문서 네 개다. 다음 작업의 기준은 [NET_VER별 자동 추적과 결과 메일 설계](docs/superpowers/specs/2026-11-23-area-power-net-ver-tracking-design.md)이며, 기존 수동 비교·AI 분석은 [현재 제품 사용법](docs/area_power/README.md)에 있다.
 
 ### 구현 시작점
 
-1. **NET_VER 현황과 추적 설정.** 프로젝트 비교 첫 화면에서 상단 프로젝트 선택을 이어받아 회차의 대상 블록, 필수 corner 도착 수, 분석 완료 수, 다음 조치를 보여준다. 프로젝트 기본 corner를 블록별로 한 개 이상 지정한다. 기본 마감은 실제 netlist 도착일 + 7일이며 프로젝트별로 변경할 수 있다. netlist 파일을 evidence로 보관하는 별도 과제는 보류 상태다. 현재 표를 블록 결과 상세와 수동 비교에 재사용한다. [현재 비교 화면](oa/dashboard/src/areaPower/ComparisonViews.tsx)
-2. **검증된 CSV에서 분석까지.** 현재는 CSV 검증·저장과 비교·AI 요청이 분리돼 있다. 승인한 기준 블록·corner별 실행을 고정하고, 현재 쪽은 같은 NET_VER·블록·REVISION·설계 단계·분석 조건의 최신 검증본으로 재분석한다. 수정본 검증 실패 시 직전 정상본을 유지한다. 매핑이 유효하면 재사용하고, 승인이 필요한 블록은 이미 도착한 CSV로 승인을 기다렸다가 이어간다. 중앙 VWP의 프로젝트 비교 AI는 추적 담당자의 권한으로 실행한다. [CSV 수신](area_power/vwp_server/ingest.py) · [비교 및 매핑](area_power/oa/service.py) · [AI 요청](area_power/oa/triage.py)
-3. **판정과 메일.** 현재 엔진은 Total Area로 증가 후보를 고른다. 2단계는 Logic Area와 Total Power를 사용한다. AI가 Design info에서 제안한 증감 범위를 사람이 승인하면 코드가 적용 범위와 수치를 대조한다. 예상된 변화도 목표 전력 초과는 따로 알린다. 프로젝트 전체 전력은 프로젝트명과 블록명이 같은 Full-chip의 Typical 루트 값을 사용한다. 대표 조건이 바뀌면 Typical 간 차이와 실제 동일 조건의 차이를 구분한다. [후보 선별](area_power/common/triage.py) · [OA 메일 처리](area_power/oa/mail.py)
+1. **NET_VER 현황과 추적 설정.** 프로젝트 비교 첫 화면에서 상단 프로젝트 선택을 이어받아 회차의 대상 블록, 필수 corner 도착 수, 분석 완료 수, 다음 조치를 보여준다. 프로젝트 기본 corner를 블록별로 한 개 이상 지정한다. 기본 마감은 실제 netlist 도착일 + 7일이며 프로젝트별로 변경할 수 있다. netlist 파일을 evidence로 보관하는 별도 과제는 보류 상태다. 현재 표를 블록 결과 상세와 수동 비교에 재사용한다. [현재 비교 화면](oa/dashboard/src/features/area-power/ComparisonViews.tsx)
+2. **검증된 CSV에서 분석까지.** 현재는 CSV 검증·저장과 비교·AI 요청이 분리돼 있다. 승인한 기준 블록·corner별 실행을 고정하고, 현재 쪽은 같은 NET_VER·블록·REVISION·설계 단계·분석 조건의 최신 검증본으로 재분석한다. 수정본 검증 실패 시 직전 정상본을 유지한다. 매핑이 유효하면 재사용하고, 승인이 필요한 블록은 이미 도착한 CSV로 승인을 기다렸다가 이어간다. 중앙 VWP의 프로젝트 비교 AI는 추적 담당자의 권한으로 실행한다. [CSV 수신](vwp_bridge/area_power/ingest.py) · [비교 및 매핑](oa/area_power/service.py) · [AI 요청](oa/area_power/triage.py)
+3. **판정과 메일.** 현재 엔진은 Total Area로 증가 후보를 고른다. 2단계는 Logic Area와 Total Power를 사용한다. AI가 Design info에서 제안한 증감 범위를 사람이 승인하면 코드가 적용 범위와 수치를 대조한다. 예상된 변화도 목표 전력 초과는 따로 알린다. 프로젝트 전체 전력은 프로젝트명과 블록명이 같은 Full-chip의 Typical 루트 값을 사용한다. 대표 조건이 바뀌면 Typical 간 차이와 실제 동일 조건의 차이를 구분한다. [후보 선별](common/area_power/triage/selection.py) · [OA 메일 처리](oa/area_power/mail.py)
 
 ### 완료를 판단할 흐름
 
@@ -68,7 +83,7 @@ Canonical 저장소는 현재 프로젝트 루트다(이전 환경 `/home/coder/
 - `DesignAtlas`: 새 루트, coder 사용자, loopback 8000, persistent. 원래 `SanityIntegrated`는 종료했다.
 - 기존 Vite 개발 프로세스는 같은 `/absproxy/5173/` base로 새 루트에서 `DesignAtlasDevServer`로 복원했다. 사용자 접속은 위 code-server 8080 → proxy 8000 주소를 안내한다.
 - `.venv-integrated`는 새 경로에서 다시 만들고 root requirements를 설치했다. 기존 사용자 `.venv`의 불완전한 링크는 덮어쓰지 않았다.
-- 재부팅 자동 시작은 등록하지 않았다. Area Power VWP는 업로드·수치·AI를 단일 서버 프로세스로 처리하며 OA 메일만 별도 프로세스다. 현재 상시 실행하지 않는다. 역할별 실행은 [수치 엔진 README](area_power/README.md)와 [배포 안내](DEPLOYMENT.md)를 따른다.
+- 재부팅 자동 시작은 등록하지 않았다. Area Power VWP는 업로드·수치·AI를 단일 서버 프로세스로 처리하며 OA 메일만 별도 프로세스다. 현재 상시 실행하지 않는다. 역할별 실행은 [수치 엔진 README](docs/area_power/README.md)와 [배포 안내](DEPLOYMENT.md)를 따른다.
 - 사용자 DB **`iat_dashboard_local`, `sanity_dashboard_local`은 보존 대상**이다. 검증 DB로 오인해 삭제하지 않는다. 실제 로컬 PostgreSQL 18.6에서 사용하며 앱 계정은 USAGE/DML만 가진다.
 - 저장소 디렉터리를 이동하고 Git의 연결 worktree 8개를 native `git worktree repair`로 복구했다. 각 worktree의 경로·브랜치·내용은 이동하지 않았고 커밋/리셋하지 않았다. 옛 canonical 디렉터리의 runtime alias는 없다.
 
@@ -106,7 +121,7 @@ Hierarchy 누적 집계의 부모/자식 중복 합산 금지, logic_cells 분�
 
 ## 사내 메일 Protocol 전환 — 2026-11-11
 
-- 사용자 결정으로 SMTP 구현·`AREA_POWER_SMTP_*` 설정을 제거했다. 공통 `area_power/common/mail.py`는 `MailSender.send(MailMessage) -> MailReceipt`와 미연결/명시 거부 예외만 제공하며 실제 프로토콜·SDK·인증·발신 계정은 가정하지 않는다.
+- 사용자 결정으로 SMTP 구현·`AREA_POWER_SMTP_*` 설정을 제거했다. 공통 `common/area_power/mail.py`(당시 `area_power/common/mail.py`)는 `MailSender.send(MailMessage) -> MailReceipt`와 미연결/명시 거부 예외만 제공하며 실제 프로토콜·SDK·인증·발신 계정은 가정하지 않는다.
 - 회사 구현 지점은 `oa/integration/corporate_mail.py:create_mail_sender()`와 `oa/integration/company_mail/`다. `python -m oa.mail_app`이 명시적으로 어댑터를 주입한다. 기본 factory는 미연결 오류로 DB 접속·job 점유 전에 실패하며 성공/다른 전송으로 대체하지 않는다.
 - 공통 기본 수신자는 `AREA_POWER_MAIL_RECIPIENTS`다. 요청 수신자가 있으면 우선하며 모든 수신자의 접수/거부를 정확히 대응해야 한다. 회사 서비스 접수는 실제 수신/열람 보장이 아니다.
 - 새 이력은 `provider_accepted`, accepted/rejected recipients, 비밀 아닌 provider message ID를 사용한다. 과거 SMTP JSON 이력과 두 테이블은 그대로 보존하며 추가 DDL은 없다. 외부 호출 전 시도를 기록하고 결과 불명·일부 거부·접수 후 DB 기록 실패를 보존한다. 자동 재발송/점유 회수는 없다.
@@ -189,7 +204,7 @@ Hierarchy 누적 집계의 부모/자식 중복 합산 금지, logic_cells 분�
 - ID는 프로젝트 이름의 `atlas-project-v1` 및 블록 이름과 canonical 프로젝트 ID의 `atlas-block-v1` 입력으로부터 deterministic하게 생성된다. 등록 시 기존 이름·ID를 먼저 보존하고, 정확한 이름 비교는 양끝 공백만 제거하며 대소문자·내부 공백·Unicode 정규화를 하지 않는다. 블록 이름 공간은 프로젝트별이다.
 - 기존 catalog ID·이력·참조, native version-ID identity, `run.scope`의 canonical project/block IDs, Area UUID binding과 upload metadata 의미는 유지한다. 이름 재사용은 기존 메타데이터를 덮어쓰지 않으며 생성은 보고서·수집 결과를 만들지 않는다.
 - 운영 SSO에서 새 request UUID로 기존 이름을 다시 등록하면 불변 `PROJECT_REUSE`/`BLOCK_REUSE` receipt를 기록한다. 같은 UUID 재전달은 기존 retry 의미를 유지하며 중복 receipt를 만들지 않는다. 중앙 VWP 작업자와 OA는 이 이벤트 형식을 이해하는 같은 릴리스여야 한다.
-- 계약은 [SSO 관리 문서](oa/ACCESS_MANAGEMENT.md#5-api-세션-요청-보호)와 [대시보드 안내](oa/dashboard/README.md)에 반영했다. 이 인계는 SSO·운영 DB 검증을 주장하지 않는다.
+- 계약은 [SSO 관리 문서](oa/ACCESS_MANAGEMENT.md#5-api세션요청-보호)와 [대시보드 안내](oa/dashboard/README.md)에 반영했다. 이 인계는 SSO·운영 DB 검증을 주장하지 않는다.
 
 - 자체 폐기 PostgreSQL 18.6과 제한 DB 역할로 project/block 생성 각 6개 동시 요청을 확인했다. 각각 1개 생성·5개 재사용·동일 canonical ID였고 revision 23까지 `PROJECT_REUSE`/`BLOCK_REUSE` 연속 이력, 같은 UUID replay 무추가 이벤트, 변경 payload의 `REQUEST_CONFLICT`를 확인했다. 기존 `legacy.project.Korean`/`legacy.block.cpu` ID, 등록/버전/Area 참조 payload 행, 권한 grant는 byte-for-byte/값 그대로 유지됐고, 기존 이름의 설명 변경은 `REQUEST_CONFLICT`였다.
 - 격리된 `create_app(auth_mode=local_token)` HTTP와 자체 인증·폐기 DB proof에서는 이름만의 프로젝트/블록 create/reuse를 확인했고 `project_id`를 포함한 구형 입력은 400으로 거부됐다. 재사용 전후 version identity는 같았다. 당시 이 backend proof 동안 기존 services/user DB/private environment는 재시작·수정하지 않았다. 회사 SSO provider/SDK는 없어 SSO HTTP를 검증하지 않았다.
@@ -202,12 +217,12 @@ Hierarchy 누적 집계의 부모/자식 중복 합산 금지, logic_cells 분�
 
 - 사용자 결정: 사람이 적어 둔 NET_VER 업데이트 메모·프로젝트 변경 메모와 instance mapping을 근거로 AI가 이상치 instance를 골라 메일로 알린다. noise가 많을 초반에는 버튼으로만 실행하고, 결과를 화면에서 확인한 뒤 ‘메일 보내기’를 눌러야 요약 메일 한 통이 나간다. 업로드 시 자동 실행은 다음 단계다. 같은 프로젝트의 이전 NET_VER 비교(RTL 변경)도 대상이며, 등록한 주요 instance는 항상 분석한다. 공정이 같고 corner가 같으면 같은 library다.
 - 설계와 계획은 `docs/superpowers/specs/2026-11-17-area-power-ai-triage-design.md`, `docs/superpowers/plans/2026-11-17-area-power-ai-triage.md`에 있다. 새 테이블·DDL·job kind는 없다(`judge`·`mail` job 재사용). 기존 지표별 판정 엔진·`/rejudge`·비교 표의 comparability는 그대로다.
-- 구성: 공유 코어 `area_power/common/triage.py`(후보·조상 묶기·진단 자료·응답 검증), OA 요청 `area_power/oa/triage.py`와 라우트, 중앙 VWP 실행 `area_power/vwp_server/triage.py`, 요약 메일 `area_power/oa/mail.py`, 화면 `TriagePanel.tsx`·`NotesPanel.tsx`와 비교 대상 전환·공정 입력·트리 판정 표시.
+- 구성: 공유 코어 `common/area_power/triage/`(후보·조상 묶기·진단 자료·응답 검증), OA 요청 `oa/area_power/triage.py`와 라우트, 중앙 VWP 실행 `vwp_bridge/area_power/triage.py`, 요약 메일 `oa/area_power/mail.py`, 화면 `TriagePanel.tsx`·`NotesPanel.tsx`와 비교 대상 전환·공정 입력·트리 판정 표시.
 - 검증: 실제 코드를 메모리에서 실행해 후보 선별·조상/신규 묶기·기준 0·주요 instance 누락·상한, 응답 검증 가드, 메모 적용 범위(버전 구간·같은 NET_VER·프로젝트 누적·미연결 경고), 실행 흐름(정상·잘못된 응답·권한 변경 중단·입력 한도 분할·AI 미설정·후보 0·상한 초과), 요약 메일 본문을 확인했다. 모델 응답은 직접 넣었고 실제 모델·DB·메일은 호출하지 않았다. 백엔드 quick 60개 PG12 통과(Area 경로 미포함), tsc/production build, 합성 데모 1920×1080·5120×2160에서 버전 비교·메모/주요 instance 저장·미리보기·실행·트리 표시·항목 이동·메일 요청을 확인했고 JS 오류와 가로 넘침은 없었다. 데모는 AI·메일을 호출하지 않는다.
 - 미검증: 실제 PostgreSQL에서의 실행 요청·작업 큐·judgement 저장·메일 job, 사내 모델의 판단 품질과 입력 한도, 실제 메일 발송(사내 `MailSender` 어댑터 필요), 회사 SSO에서의 NET_VER 조회, 대형 설계의 후보 수와 응답 시간. 새 테스트/fixture/mock/harness/검증 스크립트 파일은 추가하지 않았다.
 
 ## 대시보드 UI 개편 1차 (PR #47) — 2026-11-17
 
-- 사용자 승인으로 PR #47(`codex/ui-refresh`, 별도 worktree 작업)을 main에 병합했다. 1920×1080 기준으로 글자 크기를 `theme.css`의 토큰 5개(11~15px)로 통일하고, 홈을 프로젝트 › 블록 › 버전 세 열 선택과 상단 이동 버튼으로 바꿨으며, 버전·검사 대장과 수신 로그 대장, 로그 검토 상세의 밀도와 배치를 손봤다. 프런트엔드만 바뀌었고 `src/areaPower/`(프로젝트 비교·AI 분석) 파일은 건드리지 않았다.
+- 사용자 승인으로 PR #47(`codex/ui-refresh`, 별도 worktree 작업)을 main에 병합했다. 1920×1080 기준으로 글자 크기를 토큰 5개(11~15px, 현재 `global-shell.css`)로 통일하고, 홈을 프로젝트 › 블록 › 버전 세 열 선택과 상단 이동 버튼으로 바꿨으며, 버전·검사 대장과 수신 로그 대장, 로그 검토 상세의 밀도와 배치를 손봤다. 프런트엔드만 바뀌었고 Area/Power(당시 `src/areaPower/`, 현재 `oa/dashboard/src/features/area-power/`) 파일은 건드리지 않았다.
 - 병합 전 확인: AI 이상치 분석이 들어간 main(`82b85d1`)과 시험 병합해 충돌 없음, tsc/production build 통과. 합성 데모 1920×1080에서 홈의 세 열 선택과 이동 버튼, 프로젝트 비교의 이전 버전 비교·메모 저장·AI 분석 실행·트리 판정 표시가 그대로 동작했고 JS 오류와 가로 넘침은 없었다. 병합 후 main에서 다시 build했다.
 - PR 작성 측 검증(로그 검토 화면들의 직접 확인, 브라우저 테스트 5건)은 PR 본문 기록을 따른다. 그 기록대로 일부 기존 browser spec은 이 변경 전부터 실패한다. 실제 서버 데이터·회사 SSO·백엔드 테스트는 이 병합에서 실행하지 않았다. 프로젝트 비교 화면 안쪽의 글자 크기 통일은 다음 단계다.

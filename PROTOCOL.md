@@ -1,11 +1,14 @@
-# 프로토타입 데이터 계약 — PostgreSQL
+# Sanity 데이터 계약 — PostgreSQL
 
-제품의 최우선 목표와 모델 실행 방향은 [AI 판단 설계](AI_DECISION_DESIGN.md)를 따른다. **AI 최초 분류·그룹 판정 → 사람 수정·확정 근거 축적 → 관련 사례 검색·다음 AI 판단 활용**이 필수 흐름이며 이번 연동은 사내 OA OpenAI 호환 API를 우선한다. 이 파일은 현재 직렬화 계약을 설명한다. OA 공통 모델 호출·불변 job·현재 확정 사례 검색·직접 근거 판정 V2와 운영 SSO workbench를 제공한다. 실제 사내 API·판단 품질과 대량 모델 분할/통합은 별도 검증/구현 대상이다.
+> [!NOTE]
+> **문서 범위 안내:** 이 문서는 **Sanity 4개 테이블(`sanity_vwp_data`, `sanity_oa_data`, `sanity_vwp_to_oa`, `sanity_oa_to_vwp`) 기반의 직렬화·전송·검토 계약**을 정의한다. Design Atlas의 추가 업무별 DB·바이너리 팩 계약은 전용 문서를 따른다: Area/Power(`di_area_power_*`, `DAAP1`) → [docs/area_power/database.md](docs/area_power/database.md), Floorplan·Circuit·Timing 아티팩트(`di_design_artifact`, 선택형 `di_design_cas_chunk`, `DAFP*`/`DAFPNETL`/`DAFPSDC1`/`DAFPDLT1`/`DATIM1`/`DATIM2`) → [db/design_artifact/README.md](db/design_artifact/README.md) · [vwp/FLOORPLAN_INTEGRATION.md](vwp/FLOORPLAN_INTEGRATION.md) · [vwp/timing/STA_EXPORT_GUIDE.md](vwp/timing/STA_EXPORT_GUIDE.md).
 
-현재 실행 계약은 같은 PostgreSQL DB의 4개 테이블이다. SQLite와 브리지 간 직접 통신/파일 복사는 사용하지 않는다.
-Python 3.10 이상, 직접 모드는 psycopg2, DBaaS 접속은 HTTPX/python-dotenv를 사용한다. DB 신청은 [db/README.md](db/README.md),
+제품의 최우선 목표와 모델 실행 방향은 [AI 판단 설계](AI_DECISION_DESIGN.md)를 따른다. **AI 최초 분류·그룹 판정 → 사람 수정·확정 근거 축적 → 관련 사례 검색·다음 AI 판단 활용**이 필수 흐름이며 이번 연동은 사내 OA OpenAI 호환 API를 우선한다. 이 파일은 현재 직렬화 계약을 설명한다. OA 공통 모델 호출·불변 job·opt-in 확정 사례 검색·직접 근거 판정 V2·선택형 배치 분할/통합과 운영 SSO workbench를 제공한다. 실제 사내 API 호환·판단 품질은 별도 현장 검증 대상이다.
+
+현재 Sanity 실행 계약은 같은 PostgreSQL DB의 4개 테이블이다. SQLite와 브리지 간 직접 통신/파일 복사는 사용하지 않는다.
+Sanity는 Python 3.10 이상·psycopg2 직접 모드를, 통합 Area/Power·Floorplan·Timing·Circuit 모듈은 Python 3.11 이상·psycopg 3(`psycopg[binary]`)을 사용한다. DB 신청은 [db/README.md](db/README.md),
 환경 변수·배포 파일·실행 명령은 [README.md](README.md)를 따른다. Jira 조회·게시·시뮬레이터는 폐지했다.
-OA는 React·shadcn 대시보드와 인증된 로컬 FastAPI를 사용한다. VWP AI 어댑터의 기본 설정은 disabled다. SSO 인증·사용자 연결 추상 인터페이스와 [운영 Welcome·관리·legacy 범위 권한](oa/ACCESS_MANAGEMENT.md)을 제공한다. V2 source 수신과 버전/PoR·검토의 운영 SSO 권한 연결도 제공한다. 실제 회사 어댑터·배포 검증은 별도다.
+OA는 React·shadcn 대시보드와 인증된 로컬 FastAPI를 사용한다. VWP AI 어댑터의 기본 설정은 disabled다. SSO 인증·사용자 연결 추상 인터페이스와 [운영 Welcome·관리·Read RBAC(`MEMBER`) 권한](oa/ACCESS_MANAGEMENT.md)을 제공한다. V2 source 수신과 버전/PoR·검토의 운영 SSO 권한 연결도 제공한다. 실제 회사 어댑터·배포 검증은 별도다.
 
 VWP AI의 API·CLI 호출 가능 여부는 사용자에게 확인했다. AI clustering·사람 피드백·지속 그룹·evidence 추가의 목표 계약은
 [요구사항 14절](requirement.md#ai-clustering)에 정리되어 있으며, 이 파일은 현재 구현된 프로토콜을 설명한다.
@@ -29,11 +32,13 @@ OA 관리 API·DB 레코드와 VWP의 NET_VER/REVISION/ECO를 받는 별도 V2 s
 | `GET /session` | 현재 SSO `user`, 빈 `csrf`/`expires_at`, `environment=PRODUCTION_SSO` |
 | `GET /overview`, `/blocks/{block}/versions`, `/blocks/{block}/versions/{version}/reports` | 승인된 범위의 프로젝트·버전·ECO·검사 목록 |
 | `GET/POST /blocks/{block}/por` | 현재 PoR 조회 / `version_id`, `expected_revision`, UUID `request_id`, `reason`으로 명시적 지정 |
-| `GET .../workbench`, `.../clustering/groups`, `.../clustering/records` | 현재 개정과 페이지/이력 범위를 고정한 검토 자료 |
-| `GET/POST .../clustering/ai` | capability/job 조회 / `expected_revision`, UUID `request_id`로 등록(202) |
-| `GET/POST .../groups/{group}/review/ai` | capability/job 조회 / 판정 `expected_revision`, `expected_cluster_revision`, UUID `request_id`로 등록(202) |
-| `POST .../clustering`, `.../clustering/operations`, `.../groups/{group}/rationale` | 사람의 수정·근거 검토·분류 확정 |
-| `GET/POST .../groups/{group}/review` | 현재 제안/판정/이력 조회와 사람 판정 저장 |
+| `GET .../workbench`, `.../workbench/bootstrap`, `.../clustering/groups`, `.../clustering/records`, `.../clustering/local-pack` | 현재 개정과 페이지/이력 범위를 고정한 검토 자료·로컬 바이너리 팩(`DASAN1`) |
+| `GET/POST .../clustering/ai`, `POST .../clustering/{quick-triage,profile-ai,move-matching}` | capability/job 조회·등록(202), 빠른 트리아지·프로필 분류·일괄 이동 |
+| `GET/POST .../groups/{group}/review/ai`, `POST .../groups/review/{ai-batch,bulk-adopt,bulk-save,carry-over}` | 그룹 판정 capability/job 등록(202) 및 일괄 채택/저장/이전 버전 승계 |
+| `POST .../clustering`, `.../clustering/operations`, `.../groups/{group}/{detail,rationale,anatomy,quick-analyze}` | 사람의 수정·상세/근거/패턴 분석·빠른 분석·분류 확정 |
+| `GET/POST .../groups/{group}/review`, `.../groups/{group}/evidence/{CLUSTER\|REVIEW}`, `POST .../evidence/bulk` | 현재 제안/판정/이력 조회·사람 판정 저장·AI 참고 근거 opt-in 등록/일괄 토글 |
+| `GET .../diff`, `.../export`, `.../preserved/{source_id}`, `GET/POST /blocks/{block}/intake[/{sid}]`, `.../delete-preview`, `.../delete` | 버전 간 Diff·내보내기(`markdown\|csv\|waiver_tcl`)·보존 본문·접수 범위 확정·물리 삭제 |
+| `GET/POST /ai/jobs[/{id}/{cancel,resume,retry-unknown,delete}]`, `.../circuit/{status,cone,search,ai-analyze}` | AI 작업 현황/취소/재개/UNKNOWN 복구/삭제 및 GCA Schematic 회로도 Cone 분석(`oa/circuit/workbench_routes.py`) |
 
 AI 요청은 actor·모델·기준·endpoint를 본문에서 받지 않는다. 사람 판정은 `GroupReviewChange`, 분류/근거 편집은 기존 strict body 계약을 사용한다. 운영에는 synthetic login, `CRITERIA` proposal/task, 보고서 전체 `/review`를 노출하지 않는다. V2 원본 `/source` 다운로드는 `SOURCE_FILE_ON_VWP`이며 추출 로그는 OA에서 조회한다.
 
@@ -41,11 +46,11 @@ OA job은 기존 `sanity_oa_data`의 `WS_CONFIG`에 namespace `oa-ai-v1`의 appe
 
 최종 분류는 기존 `WS_CLUSTER_EVENT`, 판정 제안은 `WS_GROUP_REVIEW_PROPOSAL`에 저장하며 원본/버전/분류 FK를 유지한다. command·원본/개정·선정 사례·점검 기준·모델/prompt를 고정하고 적용 직전 현재 권한과 유효성을 다시 검사한다. 이번 범위에 새 물리 테이블·DDL·GRANT는 없다. 누적 queue/index 성능은 후속 검토 대상이다.
 
-사례 검색은 현재 head의 유효한 사람 확정 사례를 단어/한글 n-gram으로 선별한다. `reusable=false`도 후보이며 자동 규칙 적용 승인과 구분한다. 프로젝트/블록/item/family/parser/규칙 버전/layout은 제한하고 ECO 차이는 모델 입력에 보존한다. 다른 버전은 기존 명시적 `compatible_versions` 승인이 필요하다. 미확정/철회/정정 전·자기 정답·순환 의존을 제외한다. 선정 사례를 완전한 단위로 제공하고 검색/제외와 실제 제공/인용을 기록한다. 이 lexical 선정은 모델의 의미 판단이나 품질 검증을 대신하지 않는다.
+사례 검색은 사용자가 그룹별 AI 참고 근거 등록 스위치([AI_EVIDENCE.md](oa/AI_EVIDENCE.md), 기본 미등록)로 선택한 현재 head의 유효한 사람 확정 사례를 `lexical-shared-confirmed-knowledge-v4`(단어/한글 n-gram + 계층 구분자 분리 + `family`/`rule_code` 가중치)로 선별한다. `reusable=false`·`compatible_versions=false`도 사용자가 AI 등록을 켠 경우 전역 공유 후보가 되며, 모든 프로젝트·블록·revision·ECO를 넘어 출처·조건 차이를 모델 입력에 보존한다(공유 지식 DTO만 전달하며 과거 원문은 Read RBAC로 분리). 미확정/철회/정정 전·자기 정답·순환 의존을 제외한다. 선정 사례를 완전한 단위로 제공하고 검색/제외와 실제 제공/인용을 기록한다. 이 lexical 선정은 모델의 의미 판단이나 품질 검증을 대신하지 않는다.
 
 분류 출력은 기존 `ClusteringProposalV2`와 전체 ID 단일 배정·그룹별 근거 검사를 사용한다. 그룹 판정 출력은 [validate_review_v2](common/sanity_ai_contracts.py)가 정확히 `schema_version=2`, `conclusion`, `reason`, `evidence_ids`, `reference_ids`, `criterion_ids`를 검증한다. PASS/FAIL은 현재 그룹 직접 근거와 제공된 승인 기준 또는 확정 사례를 인용해야 한다. 과거 사례 0건이어도 승인 기준이 있으면 최초 판정을 제안할 수 있다. 모델은 사람의 확정/actor를 생성하지 않는다. 기존 VWP `ReviewProposal`/`validate_advice`는 변경하지 않는다.
 
-현재 전체 입력/응답 한도를 넘으면 `AI_INPUT_LIMIT`/`AI_OUTPUT_LIMIT`로 실패하고 누락·잘림·거절·허위 참조를 제안으로 저장하지 않는다. 평균 10,000건·100,000건 이상의 실제 모델 분할/조각 통합은 COMMON-05 후속이며 기존 참고 엔진의 분할 성공으로 완료 처리하지 않는다.
+단일 호출 한도를 넘으면 `AI_INPUT_LIMIT`/`AI_OUTPUT_LIMIT`로 실패하고 누락·잘림·거절·허위 참조를 제안으로 저장하지 않는다. 평균 10,000건·100,000건 이상을 위한 선택형 배치 분할·패턴 사전 군집·중간 그룹 통합·확정 그룹 분할 판정·보존 본문 분할 및 롤링 병렬 실행은 [oa/BATCHED_CLUSTERING.md](oa/BATCHED_CLUSTERING.md)·[oa/PARALLEL_BATCHES.md](oa/PARALLEL_BATCHES.md)에서 공통 구현으로 제공하며, 사내 실제 모델 품질은 별도 검증한다.
 
 ## OA 워크스페이스 관리 계약
 
@@ -375,7 +380,7 @@ Older SAME_FINDING bundles without a declaration must be regenerated, not implic
 
 이 절의 행별 EVIDENCE·그룹 연결·ANALYSIS_BUNDLE은 legacy 저장/전달 계약이다. V2 source는 선택형 [012 근거 묶음](db/EVIDENCE_PAGES.md)을 사용하면 `SOURCE_EVIDENCE_PAGE`의 검증된 본문에서 모든 개별 로그를 복원한다. 물리 행 수와 논리 로그 수를 구분하며, 원본 RAW·record ID·원문/전체 fields·V2 SOURCE_PART/COMMIT/RECEIPT·OA/사람의 판정 계약은 유지한다. 012가 없거나 이미 행별 근거가 있는 분석은 기존 형식을 사용한다.
 
-선택형 [013 공유 저장](db/TOTAL_STORAGE.md)은 같은 마스킹된 SOURCE_PART의 불변 본문을 기존 공유 큐 한 곳에 보존하고 VWP/OA private에서 FK로 참조한다. 논리 packet JSON·message ID·scope·기존 권한을 유지한다. `__source_commit_gate__=true`인 준비된 part는 같은 제출/내용/collection의 최종 COMMIT가 있어야 claim되며, 명시적 message ID도 우회하지 않는다. ACK 후에도 참조된 큐 행을 보존한다. 원본/private 원문은 공유 마스킹본으로 대체하지 않는다.
+선택형 [013 공유 저장](db/TOTAL_STORAGE.md)은 같은 마스킹된 SOURCE_PART의 불변 본문을 기존 공유 큐 한 곳에 보존하고 VWP/OA private에서 FK로 참조한다. 논리 packet JSON·message ID·scope·기존 권한을 유지한다. `__source_commit_gate__=true`인 준비된 part는 같은 제출/내용/collection의 최종 COMMIT가 있어야 claim되며, 명시적 message ID도 우회하지 않는다. ACK 후에도 참조된 큐 행을 보존한다. 원본/private 원문은 공유 마스킹본으로 대체하지 않는다. 후속 선택형 `014_compressed_raw_chunks.sql`은 신규 `RAW_CHUNK`를 `payload_bytes`(`zlib-raw-chunk-v1`)로 압축 보관하고, `015_sanity_read_performance.sql`은 OA 조회용 선택 인덱스를 추가한다([db/README.md](db/README.md)).
 
 VWP private `sanity_vwp_data`의 RUN/UNIT/FILE/GROUP/EVIDENCE는 종류별 별도 행이다.
 모든 PASS/FAIL/UNKNOWN 원문과 판정·위치·그룹 연결을 EVIDENCE에 보존한다.
@@ -476,15 +481,14 @@ SSO 확장 계약과 사내 구현 방법은 [SSO_INTEGRATION.md](oa/SSO_INTEGRA
 `is_admin`, `can_read_business`, `can_receive`를 반환한다. 운영 관리자/권한 엔진 미설정 시
 `writable=false`, `authorization_ready=false`이며 업무 API는 `503 AUTHORIZATION_NOT_IMPLEMENTED`로 차단한다.
 설정된 경우 authorization_ready는 엔진 준비를 뜻하며 미배정도 정상 인증 상태다.
-OA 비공개 `SANITY_ADMIN_USER_ID`의 활성 SSO 사용자 한 명만 등록/승인/거절/회수를 관리하고 report 권한은 별도 승인한다.
-TOP은 프로젝트 조회, OWNER는 블록 조회·검토·분류·근거 변경이며 목록 count/페이지 SQL과 대상별 API에서 최신 범위를 검사한다.
+OA 비공개 `SANITY_ADMIN_USER_ID`의 활성 SSO 사용자 한 명만 등록/승인/거절/회수를 관리하고, 업무 자료 조회·수정 권한은 프로젝트별 단일 `MEMBER` 배정(기존 TOP/OWNER 호환, 2026-12-10 Read RBAC — 관리자도 별도 멤버 배정 필요)으로 부여한다. 목록 count/페이지 SQL과 대상별 API에서 최신 범위를 검사한다.
 관리·신청 API, 불변 WS_CONFIG 이력, `READ COMMITTED` 공유/배타 잠금과 전체 입력 계약은 [ACCESS_MANAGEMENT.md](oa/ACCESS_MANAGEMENT.md)를 따른다.
 SSO 쓰기는 JSON·`X-Sanity-Request: 1` 및 명시적 cross-site 차단을 요구한다. CORS·임의 forwarded header 신뢰를 추가하지 않는다.
 인증 실패는 401, 계정 미연결·비활성/금지 행위는 403, 범위 밖·미봉인 결과는 404, 어댑터 미설정·장애는 503이며 고정 code만 반환한다.
 회사 로그인 redirect·callback·세션 생성/폐기와 callback/logout CSRF는 사내 구현 범위다.
 
 
-서버는 python oa/dashboard_api.py로 실행하며 127.0.0.1:8000에만 bind한다.
+표준 실행 진입점은 운영 SSO `python -m oa.sso_app`·컨테이너 `python -m oa.serve`(또는 로컬 개발 `uvicorn oa.dashboard_api:app`)이며 loopback(`127.0.0.1:8000`) 또는 사내 Nginx 뒤 8080에서 실행한다.
 npm ci / npm run build 결과 dist를 같은 origin으로 제공한다. 개발 서버는
 127.0.0.1:5173에서 /api를 8000으로 proxy한다. 외부 bind는 금지한다.
 이 HTTP는 OA 브라우저→OA API이며 bridge 간 통신은 여전히 공유 DB만 사용한다.
@@ -698,9 +702,7 @@ Missing/unsupported records stay in denominator. Report unit-level reasons and a
 including PASS. Overall check FAIL takes precedence, else UNKNOWN for blocked/incomplete
 analysis, else PASS; human review completion is a separate field.
 
-This is a prototype: actual report adapters, authoritative inventory discovery,
-full-access DBaaS integration, model APIs, ordering multiple bundles and production authentication
-remain unimplemented. Jira integration has been retired, not deferred. Documentation and outputs must say so plainly.
+Common SSO/RBAC, Atlas catalog, V2 submission, batched dual-site OA+VWP AI, and integrated Area/Power, Floorplan, Timing, and Circuit engines are implemented in common code; corporate adapters (SSO SDK, report parsers, mail, Create-Only Confluence, Floorplan resolvers) and production deployment/model-quality verification remain corporate/site responsibilities. Jira integration has been retired, not deferred. Documentation and outputs must say so plainly.
 
 
 ## plan 3의 보존 원천 근거 — 2026-10-28

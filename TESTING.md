@@ -1,6 +1,6 @@
 # 테스트 실행
 
-저장소의 검사는 백엔드 66개, 브라우저 19개, 컨테이너 11개, 독립 DB 검사 2개로 총 98개다. 같은 테스트 ID를 다른 역할·프로필에서 다시 선택해도 별도 검사로 세지 않는다. 백엔드 `full`만 실행하면 66개이며 브라우저·컨테이너까지 실행한 결과로 표시하지 않는다.
+저장소의 검사는 백엔드 78개, 브라우저 19개, 컨테이너 11개, 독립 DB 검사 2개로 총 110개다(프로젝트 의존성이 설치된 `.venv` 기준; 미설치 환경에서는 import 실패가 축약되어 건수가 다르게 표시된다). 같은 테스트 ID를 다른 역할·프로필에서 다시 선택해도 별도 검사로 세지 않는다. 백엔드 `full`만 실행하면 78개이며 브라우저·컨테이너까지 실행한 결과로 표시하지 않는다.
 
 ## 담당자별 실행
 
@@ -21,7 +21,7 @@
 
 OA DB 검사는 실제 권한·AI/사람 확정·근거 등록·암호화된 개인 인증값·보고서 삭제를 확인한다. VWP-bridge DB 검사는 parser 원자 반영·실제 병렬/rolling 작업·입력 고정·cache 전송·전역 슬롯·삭제 후 늦은 응답 차단을 확인한다. VWP에는 DB 역할 검사가 없다.
 
-`--role`은 자기 역할의 company 디렉터리만 찾으며 namespace package도 지원한다. 회사 테스트가 없으면 `company_tests_selected=0`이다. 회사 테스트 파일의 import 실패·빈 전체 선택·skip을 성공으로 생략하지 않는다. 회사 SDK는 모의 client와 합성 자료로 확인하며 공개 검사 성공을 회사 연동 완료로 표시하지 않는다.
+`--role`은 위 표의 자기 역할 company 디렉터리만 찾으며 namespace package도 지원한다(`company_floorplan/`, `company_mail/`, `company_confluence/`는 [INTERNAL_AI_GUIDE.md](INTERNAL_AI_GUIDE.md) 3.17~3.18절의 새 테스트 파일 미추가 정책에 따라 `--role` 자동 탐색 대상에 포함하지 않는다). 회사 테스트가 없으면 `company_tests_selected=0`이다. 회사 테스트 파일의 import 실패·빈 전체 선택·skip을 성공으로 생략하지 않는다. 회사 SDK는 모의 client와 합성 자료로 확인하며 공개 검사 성공을 회사 연동 완료로 표시하지 않는다.
 
 독립 mock은 회사 `.env`·실제 report·회사 구현/회사 테스트·비공개 fixture를 복사하거나 실행하지 않는다. 회사 어댑터 검사는 원본 checkout의 역할 명령으로 별도 확인한다. 역할과 `--profile regression/full` 또는 `--include`를 섞을 수 없다.
 
@@ -33,7 +33,7 @@ OA DB 검사는 실제 권한·AI/사람 확정·근거 등록·암호화된 개
 |---|---:|---|
 | `quick` | 60 | 인증·보안·parser·DB 권한/트랜잭션·AI 작업·사람 확정·실패 전파 |
 | `regression` | 65 | quick + 최신 저장 형식의 TLS 제출·OWNER 확인·페이지 복구·보존 본문 |
-| `full` | 66 | regression + 포털 전체 66단계 재현 |
+| `full` | 78 | regression + 포털 전체 66단계 재현(1) + Area/Power PPA(`test_area_power_ppa`, 7) + Circuit/Schematic(`test_circuit_schematic`, 5) |
 
 ```bash
 .venv/bin/python db/tests/run_mock.py --pg-bin /path/to/postgresql12/bin

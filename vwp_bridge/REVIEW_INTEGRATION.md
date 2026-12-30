@@ -9,7 +9,7 @@
 
 통합 작업과 운영 연결은 [INTERNAL_AI_HANDOFF.md](../INTERNAL_AI_HANDOFF.md)의 INT-05/COMMON-03~05를 따른다. `AdvisorContext`, `ReviewCase`, `ReviewProposal` 타입은 [sanity_integration_contracts.py](../common/sanity_integration_contracts.py), 선택 그룹과 과거 사례 유무별 합성 입력/기대 응답은 [sanity_integration_examples.py](../common/sanity_integration_examples.py)의 `group_review_example`에 있다. 타입 힌트는 기존 dict/JSON 검증이나 운영 연결을 바꾸지 않는다.
 
-현재 VWP 회사 어댑터의 소유자는 [VWP-bridge 담당 AI](INTERNAL_AI_TASK.md)다. OA 모델 API·한도·점검 기준/정답 자료는 [OA 담당자](../oa/INTERNAL_AI_TASK.md)가 준비한다. OA 호출·사례 검색·직접 근거 V2·영속 작업/저장 공통 코드는 외부 설계 AI가 제공했다. 사내 실제 모델 품질 비교와 대량 모델 분할·통합은 후속 검증/구현 대상이다. SSO 어댑터에 모델 호출을 추가하거나 VWP 파일을 OA로 복사하지 않는다.
+현재 VWP 회사 어댑터의 소유자는 [VWP-bridge 담당 AI](INTERNAL_AI_TASK.md)다. OA 모델 API·한도·점검 기준/정답 자료는 [OA 담당자](../oa/INTERNAL_AI_TASK.md)가 준비한다. OA 호출·사례 검색·직접 근거 V2(COMMON-04)·대량 배치 분할/통합(COMMON-05, `batch.version=2`, [oa/BATCHED_CLUSTERING.md](../oa/BATCHED_CLUSTERING.md))·영속 작업/저장 공통 코드는 외부 설계 AI가 제공했다. 사내 실제 모델 판단 품질 비교는 현장 검증 대상이다. SSO 어댑터에 모델 호출을 추가하거나 VWP 파일을 OA로 복사하지 않는다.
 
 ## 현재 제공한 것과 연결 경계
 
@@ -76,7 +76,7 @@ OA 공통 경로는 DB에서 선택 그룹의 전체 로그·승인된 점검 �
 
 자유 서술의 사유/반례는 모델이 이해할 수 있지만 그것만으로 일반 기준을 확정하거나 원래 조건의 범위를
 확대하지 않는다. 현재 어댑터 반환 계약은 한 보고서의 제안이며 새 일반 규칙 저장 계약이 아니다.
-필수 조건이나 근거가 부족하고 충돌을 해소할 수 없으면 `DEFER`와 구체적 이유로 반환한다. 새 조건·규칙/모드라는 이유만으로 항상 판정을 포기하는 것이 목표는 아니다. 직접 원본과 확인된 기준으로 설명 가능한 최초 제안은 COMMON-04의 새 출력/검증 계약에서 지원한다.
+필수 조건이나 근거가 부족하고 충돌을 해소할 수 없으면 `DEFER`와 구체적 이유로 반환한다. 새 조건·규칙/모드라는 이유만으로 항상 판정을 포기하는 것이 목표는 아니다. 직접 원본과 확인된 기준으로 설명 가능한 최초 제안은 아래 COMMON-04 출력/검증 계약(`validate_review_v2`)으로 이미 공통 구현되어 운영 OA에서 지원한다.
 
 ## 기존 VWP 출력 계약과 검증
 
@@ -102,7 +102,7 @@ SDK 인증/응답 장애나 처리 결과가 불명확한 호출은 성공/참�
 
 ## 운영 OA 직접 근거 판정 V2
 
-[common/sanity_ai_contracts.py](../common/sanity_ai_contracts.py)의 `validate_review_v2(value, context, cases, criteria)`는 정확히 아래 일곱 필드를 검증한다. 이 계약은 기존 `ReviewAdvisor.propose(context, cases)` 서명을 바꾸지 않는다.
+[common/sanity_ai_contracts.py](../common/sanity_ai_contracts.py)의 `validate_review_v2(value, context, cases, criteria)`는 정확히 아래 **여섯 필드(`REVIEW_V2_KEYS`)**를 검증한다. 이 계약은 기존 `ReviewAdvisor.propose(context, cases)` 서명을 바꾸지 않는다. (단, [plan 4 보존 본문](../vwp/PRESERVED_TEXT.md)의 `context.preserved_evidence`가 첨부된 경우에만 `preserved_citations` 키가 `common/sanity_preserved_ai.py`에서 별도로 추가 검증된다.)
 
 ```json
 {
@@ -119,9 +119,9 @@ SDK 인증/응답 장애나 처리 결과가 불명확한 호출은 성공/참�
 - `reference_ids`는 실제로 제공한 현재 사람 확정 사례만, `criterion_ids`는 서버가 제공한 승인 기준만 참조한다. 세 ID 배열은 각각 중복 없이 최대 100개다.
 - PASS/FAIL에는 현재 직접 근거와 **점검 기준 또는 확정 사례**가 필요하다. 기준이 있으면 과거 사례 0건도 허용한다. 둘 다 없거나 입력이 미완료면 DEFER로 부족한 사실을 설명한다.
 - `reason`은 1~2,000자다. 검증된 제안은 사람의 최종 판정과 별도이며 actor/확정 상태는 모델 출력에 없다.
-- 현재 사람 확정 사례는 `reusable=false`도 검색 후보다. 블록/item/parser·규칙 버전·layout 등 범위를 유지하고 ECO 차이를 모델에 전달한다. 다른 버전은 기존 명시적 `compatible_versions` 승인이 필요하다.
+- 2026-11-02 [AI 참고 근거 등록 계약](../oa/AI_EVIDENCE.md)에 따라, 사용자가 그룹별 AI 참고 근거 등록 스위치를 켠 확정 사례만 검색 후보가 된다(기본은 미등록; 등록 스위치를 켠 경우 `reusable=false`도 후보에 포함). 블록/item/parser·규칙 버전·layout 등 범위를 유지하고 ECO 차이를 모델에 전달한다. 다른 버전은 기존 명시적 `compatible_versions` 승인이 필요하다.
 
-운영 `/api/workbench/.../groups/{group_id}/review/ai`는 작업만 등록하고 `oa.ai_worker`가 모델을 호출한다. 호출 전후 원본·권한·분류/판정·선정 사례·기준 개정을 재확인하며 늦은 결과로 사람의 변경을 덮어쓰지 않는다. 설정·기준 파일·실행·실패/복구는 [OA AI 실행 안내](../oa/AI_RUNTIME.md)를 따른다. 입력/출력 한도를 넘으면 실패하며 현재는 대량 모델 분할/통합을 제공하지 않는다.
+운영 `/api/workbench/.../groups/{group_id}/review/ai`는 작업만 등록하고 선택한 연결 사이트의 `oa.ai_worker`가 모델을 호출한다. 호출 전후 원본·권한·분류/판정·선정 사례·기준 개정을 재확인하며 늦은 결과로 사람의 변경을 덮어쓰지 않는다. 설정·기준 파일·실행·실패/복구는 [OA AI 실행 안내](../oa/AI_RUNTIME.md)를 따른다. 단일 호출 한도를 넘는 대형 확정 그룹·보존 본문은 [OA 배치 처리](../oa/BATCHED_CLUSTERING.md)의 선택형 배치 판정(`batch.version=2`, 하위 `FAIL`/`DEFER`의 `PASS` 승격 금지)으로 분할·통합 처리하며, 배치 예산이나 단일 필수 입력 한도를 넘으면 임의 절단 없이 명시적으로 실패한다.
 
 ## 검증과 인계
 

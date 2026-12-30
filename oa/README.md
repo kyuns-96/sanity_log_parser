@@ -2,16 +2,16 @@
 
 **가장 중요한 목표는 AI 최초 분류·그룹 판정과 사람의 확정 근거를 다음 판단에 활용하는 것**입니다. [AI 판단 설계](../AI_DECISION_DESIGN.md)를 먼저 읽습니다. 이번 연동은 사내 OA OpenAI 호환 API를 우선 사용하며 OA가 DB에서 전체 로그·관련 확정 사례를 조회해 모델을 호출하고 결과를 검증·저장하는 구조입니다. 모델에 DB 계정이나 별도 AI용 HTTP 서버를 제공할 필요는 없습니다.
 
-OA OpenAI 호환 호출·영속 작업·현재 확정 사례 검색·직접 근거 판정 V2와 운영 SSO/V2 검토 연결을 제공합니다. 운영 화면은 `/?page=workbench`, API는 `/api/workbench/*`이며 현재 SSO 프로젝트/블록 권한을 검사합니다. 첫 순환은 전체 대상이 모델 입출력 한도에 들어가는 경우를 처리합니다. 실제 사내 API·판단 품질과 COMMON-05의 대량 모델 분할/통합은 별도 검증·구현 대상입니다. [OA AI 실행 안내](AI_RUNTIME.md)에 설정·작업자·점검 기준·실패 경계를 정리했습니다.
+OA OpenAI 호환 호출·영속 작업·현재 확정 사례 검색·직접 근거 판정 V2와 운영 SSO/V2 검토 연결을 제공합니다. 운영 화면은 `/?page=workbench`, API는 `/api/workbench/*`이며 현재 SSO 프로젝트 권한을 검사합니다. COMMON-05의 전체 로그 배치 분류·확정 그룹 분할 판정·보존 본문 분할([배치 계약](BATCHED_CLUSTERING.md)), 전역 슬롯 기반 롤링 병렬 배치([병렬 배치](PARALLEL_BATCHES.md)), 결정적 빠른 분류(`quick-triage`) 및 프로파일 기반 AI 분류(`profile-ai`)가 공통 코드에 구현되어 있습니다. 실제 사내 API 호환·판단 품질 실측(COMMON-06)은 사내 별도 검증 대상입니다. [OA AI 실행 안내](AI_RUNTIME.md)에 설정·작업자·점검 기준·실패 경계를 정리했습니다.
 
-OA의 API·검토 저장·인증은 이 디렉터리, UI는 `dashboard/`, 회사 SSO는 `integration/`에 있습니다. [담당 AI 지시문](INTERNAL_AI_TASK.md), [서버별 소스·실행 안내](../DEPLOYMENT.md), [DB 연결 인계](../db/CONNECTION_HANDOFF.md)를 따릅니다. 저장소 루트에서 `python -m oa.sso_app`으로 회사 인증 진입점을 실행합니다.
+OA의 API·검토 저장·인증은 이 디렉터리(`oa/atlas_api.py`, `oa/area_power/`, `oa/floorplan/`, `oa/confluence_pat_store.py`, `oa/timing/`, `oa/circuit/`, `oa/mail_app.py` 포함), UI는 `dashboard/`, 회사 연동 어댑터는 `integration/`(`corporate_sso.py`, `corporate_submission.py`, `corporate_mail.py`, `corporate_confluence.py`)에 있습니다. [담당 AI 지시문](INTERNAL_AI_TASK.md), [서버별 소스·실행 안내](../DEPLOYMENT.md), [DB 연결 인계](../db/CONNECTION_HANDOFF.md)를 따릅니다. 저장소 루트에서 `python -m oa.sso_app`으로 회사 인증 진입점을 실행합니다.
 
 OA는 sanity_vwp_to_oa에서만 결과를 수신하고 검토·이력·불변 보고서는 sanity_oa_data에 저장합니다.
 VWP private 테이블과 파일에는 접근하지 않습니다. Jira 조회·게시·시뮬레이터는 폐지했습니다.
 React·shadcn UI가 검토 화면입니다. legacy VWP 모델 호출과 새 OA 모델 작업자는 별도 경로입니다. 실제 사내 모델 판단 품질은 현장에서 검증합니다.
 공통 설치·배포와 DB 신청은 [루트 안내](../README.md)를 따릅니다.
 
-사내 Nginx 뒤에서 사용하는 CI/CD는 [간단한 Docker 구성](../docker/README.md)을 사용합니다. `docker/`, `oa/`, `common/`을 같은 Git 루트에 두고 `docker/Dockerfile-prod`를 빌드합니다. 컨테이너는 OA 앱 한 개만 8080에서 실행하며 `OA_ALLOWED_HOSTS`로 서비스 도메인을 지정합니다. 아래 loopback 설명은 직접 실행하는 로컬 prototype에 해당합니다.
+사내 Nginx 뒤에서 사용하는 CI/CD는 [간단한 Docker 구성](../docker/README.md)을 사용합니다. `docker/`, `oa/`, `common/`을 같은 Git 루트에 두고 `docker/Dockerfile-prod`를 빌드합니다. 컨테이너는 `oa.serve` 진입점으로 멀티 워커 uvicorn(`OA_WEB_WORKERS`)을 8080에서 실행하며, 조건 충족 시 선택형 백그라운드 워커인 `oa.mail_app`(`OA_MAIL_WORKER=auto`)과 `oa.ai_worker --site oa`(`OA_AI_WORKER=auto`)를 함께 감독하고 `OA_ALLOWED_HOSTS`로 서비스 도메인을 지정합니다. 아래 loopback 설명은 직접 실행하는 로컬 prototype에 해당합니다.
 
 [사용자 report 제출](../vwp/SUBMISSION.md)은 VWP 터미널에서 시작하고 OA에는 DB로 수신합니다. 별도 `python -m oa.submission_receiver`가 V2 staging·전체 검증·원자 반영/응답을 수행하며 기존 검토 화면에 로그를 페이지로 제공합니다. VWP 제출/원본 폴더를 OA에 마운트하지 않습니다. 운영 수신은 SSO와 같은 계정 매핑 및 현재 프로젝트/블록 권한을 검사합니다. 공통 구현과 실제 회사 원천·신원/승인 SDK·운영 DB 배포 검증은 구분합니다.
 
@@ -57,11 +57,11 @@ http://127.0.0.1:8000 에서 dist와 API가 같은 origin으로 제공됩니다.
 
 ## 운영 AI 작업 화면
 
-SSO 로그인 뒤 `/?page=workbench`에서 배정된 프로젝트·블록·버전·ECO·sanity item을 선택합니다. OWNER는 분류/판정·근거 변경을 수행하고 TOP은 조회합니다. PoR 지정은 홈 · 프로젝트(또는 버전 · 자료 현황)에서 하며 Sanity 검토는 PoR을 읽기 전용으로 표시합니다. 홈 · 프로젝트에는 권한 있는 프로젝트의 블록별 업로드 현황(PoR 버전 기준 Sanity·Area·Power·Timing·Physical)이 표시됩니다. 관리자 역할 자체는 업무 권한이 아닙니다. 신규 PoR은 revision 0의 미지정 상태로 조회되며 첫 명시적 지정 때 저장됩니다.
+SSO 로그인 뒤 `/?page=workbench`에서 배정된 프로젝트·블록·버전·ECO·sanity item을 선택합니다. 2026-12-10 엄격 Read RBAC 정책에 따라 프로젝트 권한은 통합 **`MEMBER`**로 일원화되어 있으며(기존 TOP/OWNER 배정은 모두 `MEMBER`로 해석), 배정된 프로젝트의 멤버만 해당 프로젝트 내 블록의 분류/판정·근거·업무 자료를 조회·수정할 수 있습니다. PoR 지정은 홈 · 프로젝트(또는 버전 · 자료 현황)에서 하며 Sanity 검토는 PoR을 읽기 전용으로 표시합니다. 홈 · 프로젝트에는 권한 있는 프로젝트의 블록별 업로드 현황(PoR 버전 기준 Sanity·Area·Power·Timing·Physical)이 표시됩니다. 관리자 역할 자체는 업무 권한이 아닙니다. 신규 PoR은 revision 0의 미지정 상태로 조회되며 첫 명시적 지정 때 저장됩니다.
 
-`/api/workbench/*`는 기존 SSO 세션과 변경 요청 보호를 사용합니다. `POST .../clustering/ai`, `POST .../groups/{group_id}/review/ai`는 202로 작업을 등록하고 GET으로 상태를 조회합니다. `oa.ai_worker`가 전체 입력·검색 사례·확인된 기준으로 모델을 호출하며 사람 확정은 별도 저장입니다. 기준·API 설정이 없거나 한도를 넘으면 가짜 제안이나 참고 엔진 결과로 대체하지 않습니다.
+`/api/workbench/*`는 기존 SSO 세션과 변경 요청 보호를 사용합니다. `POST .../clustering/ai`, `POST .../groups/{group_id}/review/ai`는 202로 작업을 등록하고 GET으로 상태를 조회합니다. `oa.ai_worker`는 듀얼 사이트(`--site oa`는 OA 직접 연결용, `--site vwp`는 VWP 연결용)로 동작하며 전체 입력·검색 사례·확인된 기준으로 모델을 호출하고 사람 확정은 별도 저장입니다. `AREA_POWER_ENABLED=true`로 설정하면 같은 앱에 `/api/area-power/*`, `/api/floorplan/*`, `/api/timing/*` 라우터도 함께 마운트됩니다. 기준·API 설정이 없거나 한도를 넘으면 가짜 제안이나 참고 엔진 결과로 대체하지 않습니다.
 
-분류/판정 확정은 별도 재사용 체크 없이 다음 AI의 참고 사례 후보가 됩니다. 현재 검색은 단어/한글 n-gram 기반이며 의미 검색 품질을 보장하지 않습니다. ECO는 차이를 비교하고 다른 버전은 기존 명시적 `compatible_versions` 승인을 유지합니다. 정확한 실행 명령·입력 한도·직접 근거 계약은 [AI_RUNTIME.md](AI_RUNTIME.md)를 따릅니다.
+분류/판정 확정은 [AI 참고 근거 계약](AI_EVIDENCE.md)에 따라 **사용자가 명시적으로 AI 참고 근거 등록을 켠 경우에만** 다음 AI의 참고 사례 후보가 됩니다. 등록된 현재 유효 지식은 `compatible_versions`와 무관하게 블록·revision·ECO를 넘어 비교하며, 현재 검색 방식은 `lexical-shared-confirmed-knowledge-v4`입니다(실제 의미 판단 품질은 사내에서 별도 검증). 정확한 실행 명령·입력 한도·직접 근거 계약은 [AI_RUNTIME.md](AI_RUNTIME.md)를 따릅니다.
 
 아래 API 표와 수신·검토 CLI는 기존 legacy bundle 경로입니다. 독립 합성 `/workspace`는 운영에 마운트하지 않습니다.
 
@@ -152,7 +152,7 @@ FULFILLED/REJECTED/EXPIRED가 최종 결과이고 일부만 성공으로 내보�
 
 OA 결과 수신을 계속 실행하려면 별도 프로세스에서 `.venv/bin/python oa/main.py work --interval 2`를 실행합니다.
 한 번만 수신하는 `--once`와 화면의 ‘분류 결과 수신’도 지원합니다. VWP에서도 별도 작업자를 실행해야 합니다.
-위 legacy VWP 모델의 자격증명·DB 계정은 OA에 배포하지 않습니다. OA 자기 모델의 비밀 설정은 OA 공통 호출 계약을 제공한 뒤 현장에서 주입합니다. 기존 VWP 키를 OA에 복사하지 않습니다. legacy 설정/한도는 [루트 안내](../README.md#6-vwp-ai-분류-루프)를 따릅니다.
+위 legacy VWP 모델의 자격증명·DB 계정은 OA에 배포하지 않습니다. OA 자기 모델의 비밀 설정은 OA 공통 호출 계약을 제공한 뒤 현장에서 주입합니다. 기존 VWP 키를 OA에 복사하지 않습니다. 모델 연결·제한과 VWP 작업자 설정은 [루트 안내](../README.md#모델-연결과-실패-처리)와 [VWP 작업자 안내](../vwp_bridge/AI_WORKER.md)를 따릅니다.
 
 ## 검증
 

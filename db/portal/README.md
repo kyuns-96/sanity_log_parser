@@ -8,6 +8,9 @@
 
 **원본 DB 보관 010:** 기존 `plan.json`의 55단계는 유지한다. `prepare --raw-sources`가 별도 `raw-plan.json`의 전체 59단계를 선택하며, 009 완료 checkpoint에서는 56~59의 4개 단일 문장만 준비한다. 기존 0행/쓰기 중지/catalog 전후 검증 조건은 그대로다. 데이터가 있는 DB의 원본 010 적용은 DBA 검토 경로다. [원본 DB 보관](../../vwp/DB_ORIGINALS.md)을 참고한다.
 
+> [!NOTE]
+> **후속 선택형 `014`·`015`와 포털 도구의 범위:** [014_compressed_raw_chunks.sql](../014_compressed_raw_chunks.sql)은 013 이후 DBA 전용 트랜잭션 스크립트이므로 `runbook.py` 포털 계획에 포함되지 않는다. 반면 [015_sanity_read_performance.sql](../015_sanity_read_performance.sql)은 009 이후 적용 가능한 독립 단일 문장 `CREATE INDEX IF NOT EXISTS` 7줄로 구성되어 있어, `public.`을 실제 스키마로 치환한 뒤 포털에 한 줄씩 바로 실행할 수 있다.
+
 사용자가 확인한 회사 포털은 한 요청에 한 DDL 문장만 받으며 FK 설정도 지원한다. owner psql 대신 이 포털을 사용하는 **별도 실행본**을 제공한다. 원본 form과 `002`~`008` SQL은 변경하지 않는다. 2026-10-22 확인된 [SSO 계정 저장 계약](../../oa/SSO_IDENTITY.md)의 `009`를 마지막 한 단계로 추가했다. `003` 역할·권한은 별도 DBA 경로다. 009는 DB 저장 구조이며 JIT 앱 구현·업무 권한 연결은 포함하지 않는다.
 
 `003` 역할 준비는 기본 제한 계정 모드의 조건이다. 명시적 `SANITY_DB_ALLOW_SINGLE_ACCOUNT=true`는 [별도 공유 로그인 계약](../CONNECTION_HANDOFF.md#31-단일-계정-모드)을 사용하며 역할 생성을 요구하지 않는다. DB의 private/큐 컬럼 격리가 없다는 제약을 기록한다. 포털 구조 계획·원본 SQL·기존 완료 단계와 기능별 `002`, `004`~`009` 조건은 그대로이며 이 모드 선택 때문에 DDL을 반복하지 않는다.
@@ -20,6 +23,10 @@
 |---|---|
 | `runbook.py` | Python 표준 라이브러리만 사용하는 오프라인 도구. 조회 SQL 생성·catalog 비교·실행본 생성·결과 검증만 수행. DB 연결·DDL 실행·자동 재시도 없음 |
 | `plan.json` | 원본 form·`002/004/005/006/007/008/009`의 구조 변경 계획. 기존 54단계/55개 구조를 보존하고 009의 단일 ALTER를 추가한 55단계/56개 구조. 원본 SHA-256과 기존 제약을 보존 |
+| `raw-plan.json` | `002`~`010` 전체 59단계(`prepare --raw-sources`). 009 완료 snapshot에서는 56~59의 4문장만 생성 |
+| `payload-plan.json` | `002`~`011` 전체 60단계(`prepare --payload-storage`). 010 완료 snapshot에서는 60번 단일 ALTER만 생성 |
+| `pages-plan.json` | `002`~`012` 전체 62단계(`prepare --evidence-pages`). 011 완료 snapshot에서는 61~62번 2문장만 생성 |
+| `shared-plan.json` | `002`~`013` 전체 66단계(`prepare --shared-source-packets`). 012 완료 snapshot에서는 63~66번 4문장만 생성 |
 | `build_reference.py` | 외부 설계 AI/개발자 전용 기준 계획 생성기. 새 로컬 소켓 전용 합성 DB에서만 실행. 사내 운영 연결 인자를 받지 않음 |
 
 사내 AI는 승인된 읽기 전용 접속으로 확인한 catalog를 비공개 파일로 준비하고 `runbook.py`를 실행할 수 있다. 원본 SQL·도구·계획 JSON·기존 테스트를 수정하지 않는다. 실제 DDL 포털 적용과 DBA 권한 변경은 사용자/승인된 운영 담당자가 수행한다. 실패하거나 예상한 기준 상태와 다르면 `WAITING_FOR_EXTERNAL_AI`로 문의한다.
@@ -134,7 +141,7 @@ python3 db/portal/runbook.py verify --bundle /private/portal-bundle --snapshot /
 
 개발 환경에서는 소켓 전용 mock runner의 `full` 프로필이 원본 SQL과 포털 실행본의 구조 동등성, GUI CHECK 이름, 중간 재개, 원자적 실패, FK 옵션, 최소 권한과 원본 smoke 검증을 수행한다. 기본 `quick`은 핵심 회귀·catalog 조회 호환성과 008→009 한 단계 재개/제한 계정 검사를 포함하며 포털 55단계를 전수 반복하지 않는다. 실제 회사 포털의 문법 검사·timeout·계정/DB 검증을 대신하지 않는다.
 
-기준 계획의 합성 검증은 PG12.1과 PG16.15에서 각각 원본 SQL의 모든 중간 구조를 `plan.json`과 비교하고, 포털의 55개 DDL도 별도 스키마에서 한 문장씩 실행해 전후 구조를 확인한다. 기존 008까지의 54문장과 구조 fingerprint는 변경하지 않았다. `plan.json.initial.server_version_num=160015`는 최초 생성 환경의 기록이다. PG12에서 검증을 생략하거나 PG16으로 위장하는 조건이 아니다. CHECK/FK/UNIQUE·UNIQUE NULL 처리·인덱스 순서·전체 컬럼 비교는 동일하게 유지한다.
+기준 계획의 합성 검증은 PG12.1과 PG16.15에서 각각 원본 SQL의 모든 중간 구조를 계획 JSON과 비교하고, `tests/test_shared_source_migration.py`는 `shared-plan.json` 기준 전체 66단계(`002`~`013`)를 별도 스키마에서 한 문장씩 실행해 전후 구조와 테이블 OID 보존을 확인한다. 기존 008까지의 54문장과 이후 단계의 구조 fingerprint는 변경하지 않았다. `plan.json`·`raw-plan.json`의 `initial.server_version_num=160015`와 `payload-plan.json`·`pages-plan.json`·`shared-plan.json`의 `initial.server_version_num=120001`은 각 기준 파일 최초 생성 환경의 기록이다. PG12에서 검증을 생략하거나 PG16으로 위장하는 조건이 아니다. CHECK/FK/UNIQUE·UNIQUE NULL 처리·인덱스 순서·전체 컬럼 비교는 동일하게 유지한다.
 
 PG15의 NULLS NOT DISTINCT 플래그는 [PG12 catalog](https://www.postgresql.org/docs/12/catalog-pg-index.html)와 [PG15 catalog](https://www.postgresql.org/docs/15/catalog-pg-index.html)의 차이를 반영한다. 새 버전에서 이 플래그가 true인 인덱스/제약을 false로 덮어 정규화하지 않으며, 예상과 다른 정의는 계속 거부한다.
 

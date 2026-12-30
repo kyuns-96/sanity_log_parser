@@ -1,6 +1,6 @@
 # Design Atlas 사용 가이드 — Confluence 게시 방법
 
-- 개정: 2026-12-15 / 데스크톱 `1920×1080` 기준 / 대상: Confluence Server·Data Center의 **HTML 매크로**.
+- 개정: 2026-12-30 (기존 83종 GIF/PNG 자산은 2026-12-15 기준선 캡처 · 2026-12 하반기 신규 기능 요약 반영) / 데스크톱 `1920×1080` 기준 / 대상: Confluence Server·Data Center의 **HTML 매크로**.
 - 단일 파일 [design_atlas_all_in_one.html](confluence/design_atlas_all_in_one.html) 하나로 전체 가이드를 관리합니다.
   - `<div class="dag" id="dag-top">` 단일 루트 strict XHTML 조각(`<style>` + 본문, 스크립트 0건)이며, 스타일은 `.dag` 안에서만 적용됩니다.
   - **순수 CSS 탭**으로 동작해 Confluence 페이지 **1개**에 붙여넣고 상단 버튼을 누를 때마다 아래 7개 화면이 바로 전환됩니다(`SPACEKEY` 치환 불필요).
@@ -11,12 +11,12 @@
 | 탭 버튼 | 내용 |
 |---|---|
 | `시작하기` | 처음 쓰는 순서, 로그인·권한 신청, 화면 구성, 범위 선택·PoR 지정, 자주 묻는 질문 |
-| `1. 버전 · 자료 현황` | 상태 필터·검색, 버전 행 펼침·CSV 다운로드·정리, VWP 업로드 명령(Sanity·회로도·Area/Power·Timing·Floorplan) |
+| `1. 버전 · 자료 현황` | 상태 필터·검색, 버전 행 펼침·CSV 다운로드·정리, VWP 업로드 명령(Sanity·회로도·Area/Power·Timing `vwp.timing`/`DATIM2`·Floorplan `--reverse-delta` 및 동반 팩) |
 | `2. Sanity 검토` | 수신·검사 대장, 1단계 그룹 확정 → 2단계 판정·근거 → 근거 AI 등록, GCA 회로도 |
 | `3. Area · Power` | 기준 프로젝트, Area/Gate Count, 트래킹·리포트, 구조 대응, 계층 비교, AI Triage·메일 |
-| `4. Timing · STA` | KPI·Spec, QoR 매트릭스, 위반 엔드포인트 Path Trace·SDC, Stage·ECO 추이 |
-| `5. Floorplan 리뷰` | P&R 기초, 도면·오버레이, 단계 비교, CTS, Macro 편집, 체크리스트·게시, AI 커맨드 |
-| `6. TOP Planning` | 블록 배치·리사이즈, 폴리곤, 버스·WL, 채널 측정, 백지 계획, TOP AI |
+| `4. Timing · STA` | KPI·Spec, QoR 매트릭스, 위반 엔드포인트 Path Trace·SDC, Stage·ECO 추이, MCMM `DATIM2`(Launch/Capture/CRPR) 및 Floorplan 양방향 딥링크 |
+| `5. Floorplan 리뷰` | 홈(블록 선택 첫 화면), P&R 기초, 도면·오버레이(Data Flyline·PMK·Scan·DB STA), 영역 Util·캡처·Schematic 분할, 단계 비교, CTS, Macro 자동 배치(Golden-10 VLM B2B·간이 DRC·Clean-Slate Tcl), 체크리스트(Mermaid Data-path)·게시, AI 커맨드 |
+| `6. TOP Planning` | 블록 배치·리사이즈, 폴리곤, 버스·WL, 채널 측정, 백지 계획, Visio(`.vsdx`) 내보내기/가져오기·비정형 도면 정리, TOP 자동 파티셔닝, TOP AI |
 
 각 화면은 공통 구조로 되어 있습니다.
 - 위쪽: 한 줄 소개 → **이 페이지에서 할 수 있는 일 / 시작하기 전에** → 목차.
