@@ -8,9 +8,18 @@
  *    direct rect+border, R16F occupancy accumulation, and highlight overlays)
  */
 
-import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock } from './cellPack'
+import {
+  CELL_SCOPE_BIT_CLK,
+  CELL_SCOPE_BIT_COMB,
+  CELL_SCOPE_MASK_ALL,
+  cellMatchesScopeMask,
+  type CellPackIndex,
+  type CellPackStore,
+  type ChunkBlockMeta,
+  type DecodedChunkBlock,
+} from './cellPack'
 import type { CellNamePackStore, DeepModuleCellPoints } from './cellNamePack'
-import type { DriveFocusBucket, VtFilterMode, VtFocusClass } from './densityMap'
+import type { DriveFocusBucket, HeatmapCellScope, VtFilterMode, VtFocusClass } from './densityMap'
 import { clearGlOr2dCanvas, hexToRgbTuple, loseGlContextSafely } from './glUtils'
 import {
   BATCH_STRIDE_BYTES,
@@ -40,6 +49,9 @@ export interface CellHeatmapGpuOverlay {
   mode: 'cell_fc' | 'vt_ratio' | 'drive_strength'
   nodeIds: number[]
   opacity?: number
+  /** Optional cell-kind scope filter (`comb` / `ff` / `seq` / `lat` / `clk`) overriding global `kindMask` for this heatmap. */
+  cellScope?: HeatmapCellScope
+  scopeMask?: number
   // Vth parameters
   vtSplitLlp?: boolean
   vtFocusClass?: VtFocusClass
@@ -105,7 +117,7 @@ export interface CellRenderParams {
   blurStrength?: number
   /** Subtle global std-cell footprint/outline painted lightly across the whole die underneath highlights. */
   backgroundOutline?: CellOutlineBackground | null
-  /** Optional functional cell-kind bitmask (v2/v3 packs): 1=STD, 2=FF, 4=LAT, 7=ALL. */
+  /** Optional 4-bit functional cell-kind scope bitmask (v2/v3 packs): 1=COMB, 2=FF, 4=LAT, 8=CLK, 15=ALL. */
   kindMask?: number
   /** Optional zoom-in per-cell Vth coloring overlay (DAFPCELL v3, active when k < index.coverage.pixel_um). */
   vtColorOverlay?: CellVtColorOverlay | null
@@ -724,7 +736,7 @@ export class CellPlacementRenderer {
     const sizeTableLen = sizeWUm.length
     const qUm = index.pos_quantum_dbu * invDbu
     const hasCellKinds = store.hasCellKinds
-    const allKinds = !hasCellKinds || (kindMask & 7) === 7
+    const allKinds = !hasCellKinds || (kindMask & CELL_SCOPE_MASK_ALL) === CELL_SCOPE_MASK_ALL
 
     const tileOriginX = dx0 * invDbu
     const tileOriginY = dy0 * invDbu
@@ -766,7 +778,7 @@ export class CellPlacementRenderer {
         let sid = rawSid
         if (hasCellKinds) {
           kind = (rawSid >> 14) & 3
-          if (!allKinds && ((kindMask >> kind) & 1) === 0) continue
+          if (!allKinds && !cellMatchesScopeMask(kind, attrs ? attrs[i] : undefined, kindMask)) continue
           sid = rawSid & 0x3fff
         }
         if (sid >= sizeTableLen) continue
@@ -994,7 +1006,8 @@ export class CellPlacementRenderer {
     const qStepY = dieH / 65535
     const tolUm = Math.max(0.25, Math.hypot(qStepX, qStepY) * 1.8)
     const avgH = Math.max(0.15, store.avgCellHeightUm)
-    const allKinds = (kindMask & 7) === 7
+    const allKinds = (kindMask & CELL_SCOPE_MASK_ALL) === CELL_SCOPE_MASK_ALL
+    const deepStdAllowed = (kindMask & (CELL_SCOPE_BIT_COMB | CELL_SCOPE_BIT_CLK)) !== 0
 
     const missingExactChunks: ChunkBlockMeta[] = []
     const ancestorNodeSets: (ReadonlySet<number> | null)[] = loadedSets.map(ds => {
@@ -1060,7 +1073,9 @@ export class CellPlacementRenderer {
 
       for (let i = 0; i < n; i++) {
         const kCode = kinds[i] & 3
-        if (!allKinds && ((kindMask >> kCode) & 1) === 0) continue
+        if (!allKinds) {
+          if (kCode === 0 ? !deepStdAllowed : ((kindMask >> kCode) & 1) === 0) continue
+        }
         let cx0 = dx0 + (xq[i] / 65535) * dieW
         let cy0 = dy0 + (yq[i] / 65535) * dieH
         let cw = kCode === 1 ? avgH * 2.4 : (kCode === 2 ? avgH * 1.9 : avgH * 1.15)
@@ -1298,7 +1313,7 @@ export class CellPlacementRenderer {
     }
 
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
-    const kindMask = params.kindMask ?? 7
+    const kindMask = params.kindMask ?? CELL_SCOPE_MASK_ALL
 
     const hmRes = executeGpuLiveHeatmapDraw(execCtx, store, cam, hmOv, hasHmOv, kindMask, deferChunkFetch, onDataReady)
     const alreadyVtCells = hmRes.active && hmOv?.mode === 'vt_ratio' && hmRes.kind === 'gpu_cells'
@@ -1391,7 +1406,7 @@ export class CellPlacementRenderer {
         if (decodedVt.length > 0 && missingVtMetas.length === 0) {
           vtCellsReady2d = true
           const vtOp = Math.max(0.2, Math.min(1.0, vtOv.opacity ?? 0.92))
-          const kindMask = params.kindMask ?? 7
+          const kindMask = params.kindMask ?? CELL_SCOPE_MASK_ALL
           const hasCellKinds = store.hasCellKinds
           const rawFocusCode =
             vtOv.focusClass === 'lvt' ? 1
@@ -1427,7 +1442,7 @@ export class CellPlacementRenderer {
               const rawSid = ch.sizeIdx[i]
               if (hasCellKinds) {
                 const kind = (rawSid >> 14) & 3
-                if (((kindMask >> kind) & 1) === 0) continue
+                if (!cellMatchesScopeMask(kind, attrs[i], kindMask)) continue
               }
               const sz = index.size_table_dbu[hasCellKinds ? (rawSid & 0x3fff) : rawSid]
               if (!sz) continue
@@ -1518,7 +1533,8 @@ export class CellPlacementRenderer {
       if (!(item.isOutline && !item.userOutline) && !item.isDim) totalVividCells2d += layerCellCounts2d[i]
     }
     const hasCellKinds = store.hasCellKinds
-    const kindMask = params.kindMask ?? 7
+    const kindMask = params.kindMask ?? CELL_SCOPE_MASK_ALL
+    const deepStdAllowed2d = (kindMask & (CELL_SCOPE_BIT_COMB | CELL_SCOPE_BIT_CLK)) !== 0
     for (let pi = 0; pi < items2d.length; pi++) {
       const item = items2d[pi]
       const [cr, cg, cb] = hexToRgbTuple(item.color, [0.18, 0.5, 0.85])
@@ -1564,7 +1580,7 @@ export class CellPlacementRenderer {
             const ancSet = ancIds && ancIds.length > 0 ? new Set<number>(ancIds) : null
             for (let i = 0; i < ds.count; i++) {
               const kc = ds.kinds[i] & 3
-              if (((kindMask >> kc) & 1) === 0) continue
+              if (kc === 0 ? !deepStdAllowed2d : ((kindMask >> kc) & 1) === 0) continue
               let ux = ndx0 + (ds.xq[i] / 65535) * ndW
               let uy = ndy0 + (ds.yq[i] / 65535) * ndH
               let uw = kc === 1 ? avgH * 2.4 : (kc === 2 ? avgH * 1.9 : avgH * 1.15)
@@ -1637,11 +1653,12 @@ export class CellPlacementRenderer {
         for (const ch of decodedChunks) {
           const origX = (dx0 + ch.cx * spanX) * invDbu
           const origY = (dy0 + ch.cy * spanY) * invDbu
+          const chAttrs = ch.attrs
           for (let i = 0; i < ch.cellCount; i++) {
             const rawSid = ch.sizeIdx[i]
             if (hasCellKinds) {
               const kind = (rawSid >> 14) & 3
-              if (((kindMask >> kind) & 1) === 0) continue
+              if (!cellMatchesScopeMask(kind, chAttrs ? chAttrs[i] : undefined, kindMask)) continue
             }
             const sz = index.size_table_dbu[hasCellKinds ? (rawSid & 0x3fff) : rawSid]
             if (!sz) continue

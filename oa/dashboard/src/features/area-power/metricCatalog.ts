@@ -17,23 +17,52 @@ const driveGroups: { id: string; label: string }[] = [
   { id: 'drv_d4_plus_pct', label: 'D4+' },
 ]
 const drives = ['D0P5', 'D0P7', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D10', 'D12', 'D14', 'D16', 'other']
-const powerGroups = ['all', 'logic', 'sram', 'io', 'others']
+const powerGroups = ['all', 'logic', 'comb', 'seq', 'cts', 'sram', 'io', 'others']
 const powerParts = ['total', 'internal', 'switching', 'leakage']
+
+const powerGroupLabel = (group: string) =>
+  group === 'all' ? 'Power'
+    : group === 'io' ? 'IO power'
+    : group === 'sram' ? 'SRAM power'
+    : group === 'comb' ? 'Combi power'
+    : group === 'seq' ? 'F/F(Seq) power'
+    : group === 'cts' ? 'CTS power'
+    : `${capital(group)} power`
 
 export const METRIC_CATALOG: MetricDef[] = [
   ...categories.map(group => ({ id: `${group}_area`, label: group === 'total' ? 'Area' : `${group === 'cts' ? 'CTS' : group === 'io' ? 'IO' : group === 'sram' ? 'SRAM' : capital(group)} area`, group: 'Area', ratio: false, unit: '' })),
   { id: 'cts_area_pct', label: 'CTS area', group: 'Area', ratio: true, unit: '%' },
   { id: 'std_util_pct', label: 'STD Util (전체)', group: 'Area', ratio: true, unit: '%' },
   { id: 'std_self_util_pct', label: 'STD Util (자체)', group: 'Area', ratio: true, unit: '%' },
+  // Combi vs F/F (CSV v2 + Floorplan-linked)
+  { id: 'comb_area', label: 'Combi area (CSV)', group: 'Combi / F/F', ratio: false, unit: '' },
+  { id: 'seq_area', label: 'F/F(Seq) area (CSV)', group: 'Combi / F/F', ratio: false, unit: '' },
+  { id: 'comb_area_pct', label: 'Combi area %', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'seq_area_pct', label: 'F/F(Seq) area %', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'comb_cells', label: 'Combi cells (CSV)', group: 'Combi / F/F', ratio: false, unit: '' },
+  { id: 'seq_cells', label: 'F/F(Seq) cells (CSV)', group: 'Combi / F/F', ratio: false, unit: '' },
+  { id: 'fp_comb_area', label: 'Combi area (FP)', group: 'Combi / F/F', ratio: false, unit: '' },
+  { id: 'fp_ff_area', label: 'F/F area (FP)', group: 'Combi / F/F', ratio: false, unit: '' },
+  { id: 'fp_ff_area_pct', label: 'F/F area % (FP)', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'fp_comb_util_pct', label: 'Combi Util (FP)', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'fp_ff_util_pct', label: 'F/F Util (FP)', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'comb_vt_lvt_all_pct', label: 'Combi LVT+LLP', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'seq_vt_lvt_all_pct', label: 'F/F(Seq) LVT+LLP', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'comb_vt_rvt_all_pct', label: 'Combi RVT+LLP', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'seq_vt_rvt_all_pct', label: 'F/F(Seq) RVT+LLP', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'comb_vt_hvt_all_pct', label: 'Combi HVT+LLP', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'seq_vt_hvt_all_pct', label: 'F/F(Seq) HVT+LLP', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'comb_drv_d4_plus_pct', label: 'Combi D4+', group: 'Combi / F/F', ratio: true, unit: '%' },
+  { id: 'seq_drv_d4_plus_pct', label: 'F/F(Seq) D4+', group: 'Combi / F/F', ratio: true, unit: '%' },
   ...vthGroups.map(item => ({ ...item, group: 'Vth', ratio: true, unit: '%' })),
   ...vth.map(name => ({ id: `vt_${name}_pct`, label: name.toUpperCase(), group: 'Vth', ratio: true, unit: '%' })),
   ...vth.map(name => ({ id: `vt_${name}_llp_pct`, label: `${name.toUpperCase()} LLP`, group: 'Vth', ratio: true, unit: '%' })),
   ...driveGroups.map(item => ({ ...item, group: 'Drive', ratio: true, unit: '%' })),
   ...drives.map(name => ({ id: `drv_${name}_pct`, label: name === 'other' ? 'Drive other' : name, group: 'Drive', ratio: true, unit: '%' })),
-  ...powerGroups.flatMap(group => powerParts.map(part => ({ id: `pwr_${group}_${part}_mw`, label: `${group === 'all' ? 'Power' : `${group === 'io' ? 'IO' : group === 'sram' ? 'SRAM' : capital(group)} power`}${part === 'total' ? '' : ` ${part}`}`, group: 'Power', ratio: false, unit: 'mW' }))),
+  ...powerGroups.flatMap(group => powerParts.map(part => ({ id: `pwr_${group}_${part}_mw`, label: `${powerGroupLabel(group)}${part === 'total' ? '' : ` ${part}`}`, group: 'Power', ratio: false, unit: 'mW' }))),
   ...categories.map(group => ({ id: `${group}_cells`, label: `${group === 'cts' ? 'CTS' : group === 'io' ? 'IO' : group === 'sram' ? 'SRAM' : capital(group)} cells`, group: 'Cells', ratio: false, unit: '' })),
 ]
-export const METRIC_GROUPS = ['Area', 'Vth', 'Power', 'Drive', 'Cells']
+export const METRIC_GROUPS = ['Area', 'Combi / F/F', 'Vth', 'Power', 'Drive', 'Cells']
 export const metricDef = new Map(METRIC_CATALOG.map(metric => [metric.id, metric]))
 // Area and total power are always fetched: they decide order, diff markers and status.
 export const REQUIRED_METRICS = ['total_area', 'pwr_all_total_mw']

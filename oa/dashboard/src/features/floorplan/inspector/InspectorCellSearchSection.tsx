@@ -246,7 +246,7 @@ export function InspectorCellSearchSection({
               title="현재 종류 필터가 검색 결과에 적용 중입니다. 클릭하면 전체 종류로 해제합니다."
               onClick={() => onCellKindFilterChange?.('all')}
             >
-              종류 필터: {cellKindFilter === 'ff' ? 'FF만' : cellKindFilter === 'lat' ? 'LAT만' : cellKindFilter === 'seq' ? 'FF+LAT만' : '일반만'}
+              종류 필터: {cellKindFilter === 'comb' ? 'Combi만' : cellKindFilter === 'ff' ? 'FF만' : cellKindFilter === 'lat' ? 'LAT만' : cellKindFilter === 'seq' ? 'FF+LAT만' : cellKindFilter === 'clk' ? 'Clock만' : '일반만'}
               <X size={10} aria-hidden="true" />
             </button>
           )}

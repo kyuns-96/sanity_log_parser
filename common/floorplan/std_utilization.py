@@ -59,13 +59,20 @@ _HUNDRED = Decimal("100.00")
 
 @dataclass(frozen=True, slots=True)
 class StdUtilMeasurement:
-    """Immutable per-module spatial STD utilization metrics (Decimal % and um2)."""
+    """Immutable per-module spatial STD utilization & Combi/F/F composition metrics (Decimal % and um2)."""
 
     total_util_pct: Decimal
     self_util_pct: Decimal
     total_std_area_um2: Decimal
     self_std_area_um2: Decimal
     placeable_area_um2: Decimal
+    comb_util_pct: Decimal | None = None
+    ff_util_pct: Decimal | None = None
+    lat_util_pct: Decimal | None = None
+    clk_util_pct: Decimal | None = None
+    comb_area_um2: Decimal | None = None
+    ff_area_um2: Decimal | None = None
+    ff_area_share_pct: Decimal | None = None
 
 
 def _to_dec2(val: float, *, clamp_pct: bool = False) -> Decimal:
@@ -396,6 +403,7 @@ class _PyStdUtilContext:
         density_grid_size: int,
         density_grid: list[int],
         module_regions: list[tuple[float, int, bool, list[tuple[int, int, int]]]],
+        kind_blocks: list[tuple[int, int, int, int, int, bytes]] | None = None,
     ) -> None:
         self.rw = rw
         self.rh = rh
@@ -471,6 +479,35 @@ class _PyStdUtilContext:
         self.source_is_cell_pack = eff_cp
         self.scene_die_bbox = scene_die_bbox
         self.module_regions = module_regions
+        self.kind_cov: list[array] | None = None
+        if eff_cp and kind_blocks:
+            karr = [array("f", [0.0]) * total_px for _ in range(4)]
+            any_k = False
+            for kidx, bx, by, bw, bh, zbytes in kind_blocks:
+                if not (0 <= kidx < 4) or bw <= 0 or bh <= 0:
+                    continue
+                raw = _inflate_cov_block_py(zbytes, bw * bh)
+                if raw is None:
+                    continue
+                any_k = True
+                dst_k = karr[kidx]
+                for py_i in range(bh):
+                    gy = by + py_i
+                    if gy < 0 or gy >= rh:
+                        continue
+                    srow = py_i * bw
+                    drow = gy * rw
+                    for px_i in range(bw):
+                        gx = bx + px_i
+                        if gx < 0 or gx >= rw:
+                            continue
+                        v = raw[srow + px_i]
+                        if v:
+                            nv = dst_k[drow + gx] + (v / 255.0)
+                            dst_k[drow + gx] = 1.0 if nv > 1.0 else nv
+            if any_k:
+                self.kind_cov = karr
+        self.has_kind_cov = self.kind_cov is not None
 
         if not eff_cp and density_grid_size > 0 and len(density_grid) == density_grid_size * density_grid_size:
             sdx0, sdy0, sdx1, sdy1 = scene_die_bbox
@@ -489,10 +526,16 @@ class _PyStdUtilContext:
 
         plc_px = 0
         std_sum = 0.0
+        rk_sums = [0.0, 0.0, 0.0, 0.0]
         for i in range(total_px):
             if self.in_die[i] == 0:
                 continue
             std_sum += self.total_std_cov[i]
+            if self.kind_cov is not None:
+                rk_sums[0] += self.kind_cov[0][i]
+                rk_sums[1] += self.kind_cov[1][i]
+                rk_sums[2] += self.kind_cov[2][i]
+                rk_sums[3] += self.kind_cov[3][i]
             if (self.blocked[i] & PLACEABLE_EXCLUSION_MASK) == 0:
                 plc_px += 1
         root_plc_um2 = plc_px * self.pix_area
@@ -502,8 +545,19 @@ class _PyStdUtilContext:
             self.root_result: tuple[float, float, float, float, float] | None = (
                 u, u, root_std_um2, root_std_um2, root_plc_um2
             )
+            if self.kind_cov is not None:
+                kt = sum(rk_sums)
+                sc = (u / kt) if kt > 1e-9 else 0.0
+                self.root_kind_result: tuple[float, ...] | None = (
+                    u, u, root_std_um2, root_std_um2, root_plc_um2,
+                    min(100.0, rk_sums[0] * sc), min(100.0, rk_sums[1] * sc),
+                    min(100.0, rk_sums[2] * sc), min(100.0, rk_sums[3] * sc),
+                )
+            else:
+                self.root_kind_result = (u, u, root_std_um2, root_std_um2, root_plc_um2, -1.0, -1.0, -1.0, -1.0)
         else:
             self.root_result = None
+            self.root_kind_result = None
 
     def _eval_one(
         self,
@@ -655,8 +709,9 @@ class _PyStdUtilContext:
 
         labels = [0] * sub_n
         next_label = 0
-        islands: list[tuple[int, int, float, float]] = []
+        islands: list[tuple[int, int, float, float, list[float]]] = []
         queue: deque[int] = deque()
+        kcov = self.kind_cov
 
         for ly in range(sub_h):
             row = ly * sub_w
@@ -671,15 +726,22 @@ class _PyStdUtilContext:
                 px_count = 0
                 self_sum = 0.0
                 total_sum = 0.0
+                ksums = [0.0, 0.0, 0.0, 0.0]
                 while queue:
                     cur = queue.popleft()
                     cy = cur // sub_w
                     cx = cur - cy * sub_w
                     px_count += 1
                     sc = float(self_cov[cur])
-                    tc = float(self.total_std_cov[(y_off + cy) * self.rw + (x_off + cx)])
+                    gi = (y_off + cy) * self.rw + (x_off + cx)
+                    tc = float(self.total_std_cov[gi])
                     self_sum += sc
                     total_sum += sc if sc >= tc else tc
+                    if kcov is not None:
+                        ksums[0] += float(kcov[0][gi])
+                        ksums[1] += float(kcov[1][gi])
+                        ksums[2] += float(kcov[2][gi])
+                        ksums[3] += float(kcov[3][gi])
                     for dy in (-1, 0, 1):
                         ny = cy + dy
                         if ny < 0 or ny >= sub_h:
@@ -696,7 +758,7 @@ class _PyStdUtilContext:
                                 labels[n_idx] = label
                                 queue.append(n_idx)
                 if self_sum > 0.0:
-                    islands.append((label, px_count, self_sum, total_sum))
+                    islands.append((label, px_count, self_sum, total_sum, ksums))
 
         if not islands:
             return None
@@ -706,7 +768,8 @@ class _PyStdUtilContext:
         sum_plc_px = 0
         sum_total_std_cov = 0.0
         sum_self_std_cov = 0.0
-        for idx, (_lbl, px_count, self_sum, total_sum) in enumerate(islands):
+        sum_kind_cov = [0.0, 0.0, 0.0, 0.0]
+        for idx, (_lbl, px_count, self_sum, total_sum, ksums) in enumerate(islands):
             share_frac = (self_sum / island_self_total) if island_self_total > 0.0 else 0.0
             share_pct = share_frac * 100.0
             est_cells = (
@@ -721,19 +784,25 @@ class _PyStdUtilContext:
                 sum_plc_px += px_count
                 sum_total_std_cov += total_sum
                 sum_self_std_cov += self_sum
+                for k in range(4):
+                    sum_kind_cov[k] += ksums[k]
 
         placeable_area_um2 = sum_plc_px * self.pix_area
         if placeable_area_um2 <= 1e-4:
             return None
         total_std_area_um2 = sum_total_std_cov * self.pix_area
         self_std_area_um2 = sum_self_std_cov * self.pix_area
-        return (
-            min(100.0, (total_std_area_um2 / placeable_area_um2) * 100.0),
-            min(100.0, (self_std_area_um2 / placeable_area_um2) * 100.0),
-            total_std_area_um2,
-            self_std_area_um2,
-            placeable_area_um2,
-        )
+        tot_u = min(100.0, (total_std_area_um2 / placeable_area_um2) * 100.0)
+        self_u = min(100.0, (self_std_area_um2 / placeable_area_um2) * 100.0)
+        if kcov is not None:
+            kt = sum(sum_kind_cov)
+            sc = (tot_u / kt) if kt > 1e-9 else 0.0
+            return (
+                tot_u, self_u, total_std_area_um2, self_std_area_um2, placeable_area_um2,
+                min(100.0, sum_kind_cov[0] * sc), min(100.0, sum_kind_cov[1] * sc),
+                min(100.0, sum_kind_cov[2] * sc), min(100.0, sum_kind_cov[3] * sc),
+            )
+        return (tot_u, self_u, total_std_area_um2, self_std_area_um2, placeable_area_um2, -1.0, -1.0, -1.0, -1.0)
 
     def evaluate_batch(
         self,
@@ -742,17 +811,40 @@ class _PyStdUtilContext:
         outlier_max_share_pct: float = DEFAULT_OUTLIER_MAX_SHARE_PCT,
         outlier_max_cells: int = DEFAULT_OUTLIER_MAX_CELLS,
     ) -> list[tuple[float, float, float, float, float] | None]:
+        full = self.evaluate_batch_with_kinds(queries, merge_radius_um, outlier_max_share_pct, outlier_max_cells)
+        return [None if item is None else item[:5] for item in full]  # type: ignore[misc]
+
+    def evaluate_batch_with_kinds(
+        self,
+        queries: Sequence[tuple[bool, Sequence[int], int]],
+        merge_radius_um: float = DEFAULT_MERGE_RADIUS_UM,
+        outlier_max_share_pct: float = DEFAULT_OUTLIER_MAX_SHARE_PCT,
+        outlier_max_cells: int = DEFAULT_OUTLIER_MAX_CELLS,
+    ) -> list[tuple[float, ...] | None]:
         mr = max(2.0, min(60.0, float(merge_radius_um)))
         os_pct = max(0.0, min(25.0, float(outlier_max_share_pct)))
         oc = max(0, min(5000, int(outlier_max_cells)))
-        return [self._eval_one(is_root, ids, tc, mr, os_pct, oc) for is_root, ids, tc in queries]
+        out = []
+        for is_root, ids, tc in queries:
+            if is_root:
+                out.append(self.root_kind_result)
+            else:
+                out.append(self._eval_one(False, ids, tc, mr, os_pct, oc))
+        return out
 
 
 # ── High-Level Cached Context & Path Resolution ──────────────────────────────
 
 
-def _build_cell_pack_tree_lookup(index: CellPackIndex) -> tuple[dict[str, tuple[tuple[int, ...], int]], dict[str, tuple[tuple[int, ...], int]]]:
-    """Build exact and lower-case lookup maps `path -> (descendant_node_ids, subtree_cell_count)`."""
+def _build_cell_pack_tree_lookup(
+    index: CellPackIndex,
+) -> tuple[
+    dict[str, tuple[tuple[int, ...], int]],
+    dict[str, tuple[tuple[int, ...], int]],
+    dict[str, tuple[float, float, float, float]],
+    dict[str, tuple[float, float, float, float]],
+]:
+    """Build exact/lower-case maps `path -> (descendant_node_ids, subtree_cell_count)` & kind areas."""
     children: dict[int, list[int]] = {}
     by_id: dict[int, Any] = {}
     for nd in index.nodes:
@@ -760,30 +852,48 @@ def _build_cell_pack_tree_lookup(index: CellPackIndex) -> tuple[dict[str, tuple[
         children.setdefault(nd.parent, []).append(nd.id)
 
     cov_ids = {blk[0] for blk in index.coverage.blocks}
-    memo: dict[int, tuple[tuple[int, ...], int]] = {}
+    has_node_kind_areas = any(nd.ff_area_um2 is not None for nd in index.nodes)
+    memo: dict[int, tuple[tuple[int, ...], int, float, float, float, float]] = {}
 
-    def _collect(nid: int) -> tuple[tuple[int, ...], int]:
+    def _collect(nid: int) -> tuple[tuple[int, ...], int, float, float, float, float]:
         hit = memo.get(nid)
         if hit is not None:
             return hit
         nd = by_id[nid]
         ids: list[int] = [nid] if nid in cov_ids else []
         cells = int(nd.cell_count)
+        if has_node_kind_areas:
+            ff_a = float(nd.ff_area_um2 or 0.0)
+            lat_a = float(nd.lat_area_um2 or 0.0)
+            clk_a = float(nd.clk_area_um2 or 0.0)
+            comb_a = max(0.0, float(nd.cell_area_um2) - ff_a - lat_a - clk_a)
+        else:
+            comb_a = ff_a = lat_a = clk_a = 0.0
         for cid in children.get(nid, ()):
-            c_ids, c_cells = _collect(cid)
+            c_ids, c_cells, c_comb, c_ff, c_lat, c_clk = _collect(cid)
             ids.extend(c_ids)
             cells += c_cells
-        res = (tuple(ids), cells)
+            comb_a += c_comb
+            ff_a += c_ff
+            lat_a += c_lat
+            clk_a += c_clk
+        res = (tuple(ids), cells, comb_a, ff_a, lat_a, clk_a)
         memo[nid] = res
         return res
 
     exact: dict[str, tuple[tuple[int, ...], int]] = {}
     lower: dict[str, tuple[tuple[int, ...], int]] = {}
+    kind_exact: dict[str, tuple[float, float, float, float]] = {}
+    kind_lower: dict[str, tuple[float, float, float, float]] = {}
     for nd in index.nodes:
-        entry = _collect(nd.id)
-        exact[nd.path] = entry
-        lower.setdefault(nd.path.lower(), entry)
-    return exact, lower
+        nids, cells, comb_a, ff_a, lat_a, clk_a = _collect(nd.id)
+        exact[nd.path] = (nids, cells)
+        lower.setdefault(nd.path.lower(), (nids, cells))
+        if has_node_kind_areas:
+            ka = (comb_a, ff_a, lat_a, clk_a)
+            kind_exact[nd.path] = ka
+            kind_lower.setdefault(nd.path.lower(), ka)
+    return exact, lower, kind_exact, kind_lower
 
 
 class FloorplanStdUtilContext:
@@ -800,6 +910,9 @@ class FloorplanStdUtilContext:
         tree_by_path: dict[str, tuple[tuple[int, ...], int]],
         tree_by_lower: dict[str, tuple[tuple[int, ...], int]],
         region_paths: list[tuple[str, str, int, int]],
+        kind_area_by_path: dict[str, tuple[float, float, float, float]] | None = None,
+        kind_area_by_lower: dict[str, tuple[float, float, float, float]] | None = None,
+        root_kind_areas: tuple[float, float, float, float] | None = None,
     ) -> None:
         self.source: Literal["cell_pack", "module_regions"] = source
         self.fp_version_id = fp_version_id
@@ -809,6 +922,9 @@ class FloorplanStdUtilContext:
         self._tree_by_path = tree_by_path
         self._tree_by_lower = tree_by_lower
         self._region_paths = region_paths
+        self._kind_area_by_path = kind_area_by_path or {}
+        self._kind_area_by_lower = kind_area_by_lower or {}
+        self._root_kind_areas = root_kind_areas
         self._cache_lock = threading.Lock()
         self._eval_cache: dict[tuple[str, ...], StdUtilMeasurement | None] = {}
 
@@ -821,6 +937,7 @@ class FloorplanStdUtilContext:
         design_stage: str | None = None,
         cell_pack_index: CellPackIndex | None = None,
         coverage_blocks: list[tuple[int, int, int, int, int, bytes]] | None = None,
+        kind_blocks: list[tuple[int, int, int, int, int, bytes]] | None = None,
     ) -> "FloorplanStdUtilContext | None":
         raw_die = scene.get("die_bbox")
         if not isinstance(raw_die, (list, tuple)) or len(raw_die) < 4:
@@ -916,7 +1033,7 @@ class FloorplanStdUtilContext:
         rs_mod = get_rust_accel()
         rs_cls = getattr(rs_mod, "RsStdUtilContext", None) if rs_mod is not None else None
         backend_cls = rs_cls if rs_cls is not None else _PyStdUtilContext
-        backend = backend_cls(
+        backend_args = (
             rw,
             rh,
             die_x0,
@@ -935,18 +1052,43 @@ class FloorplanStdUtilContext:
             density_grid,
             region_payloads,
         )
+        if kind_blocks:
+            try:
+                backend = backend_cls(*backend_args, kind_blocks)
+            except TypeError:
+                backend = backend_cls(*backend_args)
+        else:
+            backend = backend_cls(*backend_args)
 
         actual_cp = bool(backend.source_is_cell_pack)
+        kind_exact: dict[str, tuple[float, float, float, float]] = {}
+        kind_lower: dict[str, tuple[float, float, float, float]] = {}
+        root_kind_areas: tuple[float, float, float, float] | None = None
         if actual_cp and cell_pack_index is not None:
-            tree_by_path, tree_by_lower = _build_cell_pack_tree_lookup(cell_pack_index)
+            tree_by_path, tree_by_lower, kind_exact, kind_lower = _build_cell_pack_tree_lookup(cell_pack_index)
             hier_sep = cell_pack_index.hier_separator or "/"
             source: Literal["cell_pack", "module_regions"] = "cell_pack"
+            if cell_pack_index.totals.ff_area_um2 is not None:
+                t_ff = float(cell_pack_index.totals.ff_area_um2 or 0.0)
+                t_lat = float(cell_pack_index.totals.lat_area_um2 or 0.0)
+                t_clk = float(cell_pack_index.totals.clk_area_um2 or 0.0)
+                t_comb = max(0.0, float(cell_pack_index.totals.cell_area_um2) - t_ff - t_lat - t_clk)
+                root_kind_areas = (t_comb, t_ff, t_lat, t_clk)
         else:
             if not region_paths and not density_grid:
                 return None
             tree_by_path, tree_by_lower = {}, {}
             hier_sep = "/"
             source = "module_regions"
+        if root_kind_areas is None and isinstance(scene.get("stats"), dict):
+            st = scene["stats"]
+            if st.get("ff_area_um2") is not None and st.get("comb_area_um2") is not None:
+                root_kind_areas = (
+                    float(st.get("comb_area_um2") or 0.0),
+                    float(st.get("ff_area_um2") or 0.0),
+                    float(st.get("lat_area_um2") or 0.0),
+                    float(st.get("clk_area_um2") or 0.0),
+                )
 
         return cls(
             source=source,
@@ -957,6 +1099,9 @@ class FloorplanStdUtilContext:
             tree_by_path=tree_by_path,
             tree_by_lower=tree_by_lower,
             region_paths=region_paths,
+            kind_area_by_path=kind_exact,
+            kind_area_by_lower=kind_lower,
+            root_kind_areas=root_kind_areas,
         )
 
     def _normalize_rel_path(self, path: str, root_path: str, csv_sep: str) -> str:
@@ -1027,14 +1172,47 @@ class FloorplanStdUtilContext:
                 return None
         return (False, all_rids, total_cells) if all_rids else None
 
+    def _resolve_kind_areas(
+        self,
+        paths: Sequence[str],
+        root_path: str,
+        csv_sep: str,
+    ) -> tuple[float, float, float, float] | None:
+        if not paths:
+            return None
+        if len(paths) == 1 and root_path and paths[0] == root_path:
+            return self._root_kind_areas
+        if not self._kind_area_by_path:
+            return None
+        c_sum = f_sum = l_sum = k_sum = 0.0
+        target_sep = self._hier_separator
+        for p in paths:
+            if root_path and p == root_path:
+                return self._root_kind_areas
+            rel = self._normalize_rel_path(p, root_path, csv_sep)
+            if not rel:
+                return None
+            hit = self._kind_area_by_path.get(rel) or self._kind_area_by_lower.get(rel.lower())
+            if hit is None and root_path:
+                alt = f"{root_path}{target_sep}{rel}"
+                hit = self._kind_area_by_path.get(alt) or self._kind_area_by_lower.get(alt.lower())
+            if hit is None:
+                return None
+            c_sum += hit[0]
+            f_sum += hit[1]
+            l_sum += hit[2]
+            k_sum += hit[3]
+        return (c_sum, f_sum, l_sum, k_sum)
+
     def evaluate_paths_batch(
         self,
         path_groups: Sequence[tuple[Sequence[str], str, str]],
     ) -> dict[tuple[str, ...], StdUtilMeasurement | None]:
-        """Evaluate STD utilization for a page of path groups in one Rust/Rayon batch."""
+        """Evaluate STD utilization & Combi/F/F metrics for a page of path groups in one Rust/Rayon batch."""
         results: dict[tuple[str, ...], StdUtilMeasurement | None] = {}
         pending_keys: list[tuple[str, ...]] = []
         pending_queries: list[tuple[bool, list[int], int]] = []
+        pending_kind_areas: list[tuple[float, float, float, float] | None] = []
         unresolved_keys: list[tuple[str, ...]] = []
 
         seen_batch: set[tuple[str, ...]] = set()
@@ -1054,20 +1232,48 @@ class FloorplanStdUtilContext:
                 else:
                     pending_keys.append(key)
                     pending_queries.append(q)
+                    pending_kind_areas.append(self._resolve_kind_areas(paths, root_path, csv_sep))
 
-        raw_out = self._backend.evaluate_batch(pending_queries) if pending_queries else []
+        if pending_queries:
+            if hasattr(self._backend, "evaluate_batch_with_kinds"):
+                raw_out = self._backend.evaluate_batch_with_kinds(pending_queries)
+            else:
+                raw_out = [
+                    None if it is None else (*it, -1.0, -1.0, -1.0, -1.0)
+                    for it in self._backend.evaluate_batch(pending_queries)
+                ]
+        else:
+            raw_out = []
         computed: dict[tuple[str, ...], StdUtilMeasurement | None] = {}
-        for key, item in zip(pending_keys, raw_out):
+        for key, item, k_areas in zip(pending_keys, raw_out, pending_kind_areas):
             if item is None:
                 computed[key] = None
             else:
-                tot_u, self_u, tot_a, self_a, plc_a = item
+                tot_u, self_u, tot_a, self_a, plc_a, comb_u, ff_u, lat_u, clk_u = item
+                has_ku = comb_u >= 0.0 and ff_u >= 0.0
+                comb_a_d = ff_a_d = ff_share_d = None
+                if k_areas is not None:
+                    c_a, f_a, l_a, k_a = k_areas
+                    tot_ka = c_a + f_a + l_a + k_a
+                    comb_a_d = _to_dec2(c_a)
+                    ff_a_d = _to_dec2(f_a)
+                    if tot_ka > 1e-6:
+                        ff_share_d = _to_dec2((f_a / tot_ka) * 100.0, clamp_pct=True)
+                elif has_ku and tot_u > 1e-6:
+                    ff_share_d = _to_dec2((ff_u / tot_u) * 100.0, clamp_pct=True)
                 computed[key] = StdUtilMeasurement(
                     total_util_pct=_to_dec2(tot_u, clamp_pct=True),
                     self_util_pct=_to_dec2(self_u, clamp_pct=True),
                     total_std_area_um2=_to_dec2(tot_a),
                     self_std_area_um2=_to_dec2(self_a),
                     placeable_area_um2=_to_dec2(plc_a),
+                    comb_util_pct=_to_dec2(comb_u, clamp_pct=True) if has_ku else None,
+                    ff_util_pct=_to_dec2(ff_u, clamp_pct=True) if has_ku else None,
+                    lat_util_pct=_to_dec2(lat_u, clamp_pct=True) if has_ku else None,
+                    clk_util_pct=_to_dec2(clk_u, clamp_pct=True) if has_ku else None,
+                    comb_area_um2=comb_a_d,
+                    ff_area_um2=ff_a_d,
+                    ff_area_share_pct=ff_share_d,
                 )
 
         with self._cache_lock:
@@ -1153,8 +1359,12 @@ def _load_cell_pack_coverage_blocks(
     schema: str,
     table_exists: bool,
     cell_pack_meta: dict[str, Any],
-) -> tuple[CellPackIndex, list[tuple[int, int, int, int, int, bytes]]] | None:
-    """Load ONLY the `CellPackIndex` and L0 `coverage.blocks` slices (never per-cell chunks)."""
+) -> tuple[
+    CellPackIndex,
+    list[tuple[int, int, int, int, int, bytes]],
+    list[tuple[int, int, int, int, int, bytes]],
+] | None:
+    """Load ONLY the `CellPackIndex`, L0 `coverage.blocks`, and optional `kind_raster.blocks` slices."""
     idx_raw_id = cell_pack_meta.get("index_artifact_id")
     raw_parts = cell_pack_meta.get("parts") or []
     if not idx_raw_id or not isinstance(raw_parts, list):
@@ -1183,11 +1393,25 @@ def _load_cell_pack_coverage_blocks(
         except (ValueError, TypeError):
             continue
 
-    by_part: dict[int, list[int]] = {}
+    _KIND_NAME_TO_IDX = {"comb": 0, "ff": 1, "lat": 2, "clk": 3}
+    kind_entries: list[tuple[int, int, int, int, int, int, int, int]] = []
+    if index.kind_raster is not None and index.kind_raster.raster == index.coverage.raster:
+        for blk in index.kind_raster.blocks:
+            cidx = blk[0]
+            if 0 <= cidx < len(index.kind_raster.channels):
+                kcode = _KIND_NAME_TO_IDX.get(index.kind_raster.channels[cidx])
+                if kcode is not None:
+                    kind_entries.append((kcode, blk[1], blk[2], blk[3], blk[4], blk[5], blk[6], blk[7]))
+
+    by_part: dict[int, list[tuple[bool, int]]] = {}
     for bi, blk in enumerate(index.coverage.blocks):
         pno = blk[1]
         if pno in part_aid_by_no:
-            by_part.setdefault(pno, []).append(bi)
+            by_part.setdefault(pno, []).append((False, bi))
+    for ki, kblk in enumerate(kind_entries):
+        pno = kblk[1]
+        if pno in part_aid_by_no:
+            by_part.setdefault(pno, []).append((True, ki))
     if not by_part:
         return None
 
@@ -1249,8 +1473,11 @@ def _load_cell_pack_coverage_blocks(
             else:
                 total_len = int(trow.get("total_length") or 0)
                 req_slices = [
-                    (CELL_PACK_HEADER_SIZE + index.coverage.blocks[bi][2], index.coverage.blocks[bi][3])
-                    for bi in bidxs
+                    (
+                        CELL_PACK_HEADER_SIZE + (kind_entries[idx][2] if is_k else index.coverage.blocks[idx][2]),
+                        kind_entries[idx][3] if is_k else index.coverage.blocks[idx][3],
+                    )
+                    for is_k, idx in bidxs
                 ]
                 merged_spans, mapping = _coalesce_plain_slices(req_slices, total_len)
                 base_si = len(span_aids)
@@ -1326,23 +1553,26 @@ def _load_cell_pack_coverage_blocks(
                 span_bytes_by_idx[int(r["ord"]) - 1] = bytes(r["chunk"])
 
     cov_blocks: list[tuple[int, int, int, int, int, bytes]] = []
+    kind_blocks: list[tuple[int, int, int, int, int, bytes]] = []
     for pno, bidxs in by_part.items():
         aid = part_aid_by_no[pno]
         if aid in full_body_by_aid:
             body = full_body_by_aid[aid]
-            for bi in bidxs:
-                nid, _pno, off, ln, bx, by, bw, bh = index.coverage.blocks[bi]
+            for is_k, idx in bidxs:
+                rec = kind_entries[idx] if is_k else index.coverage.blocks[idx]
+                nid, _pno, off, ln, bx, by, bw, bh = rec
                 if off + ln <= len(body):
-                    cov_blocks.append((nid, bx, by, bw, bh, body[off:off + ln]))
+                    (kind_blocks if is_k else cov_blocks).append((nid, bx, by, bw, bh, body[off:off + ln]))
         elif pno in span_plan:
-            for bi, (si, rel, ln) in zip(bidxs, span_plan[pno]):
+            for (is_k, idx), (si, rel, ln) in zip(bidxs, span_plan[pno]):
                 sb = span_bytes_by_idx.get(si)
                 if sb is None or rel + ln > len(sb):
                     continue
-                nid, _pno, _off, _ln, bx, by, bw, bh = index.coverage.blocks[bi]
-                cov_blocks.append((nid, bx, by, bw, bh, sb[rel:rel + ln]))
+                rec = kind_entries[idx] if is_k else index.coverage.blocks[idx]
+                nid, _pno, _off, _ln, bx, by, bw, bh = rec
+                (kind_blocks if is_k else cov_blocks).append((nid, bx, by, bw, bh, sb[rel:rel + ln]))
 
-    return (index, cov_blocks) if cov_blocks else None
+    return (index, cov_blocks, kind_blocks) if cov_blocks else None
 
 
 def _select_matching_fp_version(rows: Sequence[dict[str, Any]], upload: dict[str, Any]) -> dict[str, Any] | None:
@@ -1406,12 +1636,13 @@ def load_floorplan_std_util_context(
 
                     cp_index: CellPackIndex | None = None
                     cov_blocks: list[tuple[int, int, int, int, int, bytes]] | None = None
+                    kind_blocks: list[tuple[int, int, int, int, int, bytes]] | None = None
                     if cp_meta and schema:
                         table_exists = design_artifact_table_exists(conn, schema)
                         try:
                             loaded = _load_cell_pack_coverage_blocks(conn, schema, table_exists, cp_meta)
                             if loaded is not None:
-                                cp_index, cov_blocks = loaded
+                                cp_index, cov_blocks, kind_blocks = loaded
                         except Exception as exc:
                             LOG.warning(
                                 "Floorplan cell_pack coverage load failed for fp_version=%s (%s); falling back to module_regions.",
@@ -1425,6 +1656,7 @@ def load_floorplan_std_util_context(
                         design_stage=str(fp_stage) if fp_stage else None,
                         cell_pack_index=cp_index,
                         coverage_blocks=cov_blocks,
+                        kind_blocks=kind_blocks,
                     )
                     with _CTX_CACHE_LOCK:
                         _CTX_CACHE[cache_key] = ctx

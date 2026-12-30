@@ -488,23 +488,42 @@ export function executeGpuLiveHeatmapDraw(
   } = cam
 
   if (hasHmOv && hmOv) {
-    const needAttrs = hmOv.mode !== 'cell_fc'
+    const effectiveKindMask = hmOv.scopeMask !== undefined ? hmOv.scopeMask : kindMask
+    const scopeNeedsClockAttr = (effectiveKindMask & 9) === 1 || (effectiveKindMask & 9) === 8
+    const needAttrs = hmOv.mode !== 'cell_fc' || (scopeNeedsClockAttr && store.hasCellAttrs)
+    const isScoped = Boolean(hmOv.cellScope && hmOv.cellScope !== 'all')
+    const hasScopedRaster =
+      !isScoped
+        ? true
+        : hmOv.mode === 'cell_fc'
+          ? store.hasKindRaster
+          : hmOv.mode === 'vt_ratio'
+            ? (store.hasKindVtRaster && (hmOv.cellScope === 'comb' || hmOv.cellScope === 'ff'))
+            : (store.hasKindDriveRaster && (hmOv.cellScope === 'comb' || hmOv.cellScope === 'ff'))
     const attrRasterPxUm = hmOv.mode === 'vt_ratio'
-      ? (index.vt_raster?.pixel_um ?? 0)
+      ? (isScoped ? (index.kind_vt_raster?.pixel_um ?? 0) : (index.vt_raster?.pixel_um ?? 0))
       : hmOv.mode === 'drive_strength'
-        ? (index.drive_raster?.pixel_um ?? 0)
-        : Math.min(index.coverage.pixel_um, index.vt_raster?.pixel_um || Infinity, index.drive_raster?.pixel_um || Infinity)
+        ? (isScoped ? (index.kind_drive_raster?.pixel_um ?? 0) : (index.drive_raster?.pixel_um ?? 0))
+        : (isScoped
+            ? (index.kind_raster?.pixel_um ?? 0)
+            : Math.min(index.coverage.pixel_um, index.vt_raster?.pixel_um || Infinity, index.drive_raster?.pixel_um || Infinity))
     const attrRasterLong = hmOv.mode === 'vt_ratio'
-      ? (index.vt_raster ? Math.max(index.vt_raster.raster[0], index.vt_raster.raster[1]) : 0)
+      ? (isScoped
+          ? (index.kind_vt_raster ? Math.max(index.kind_vt_raster.raster[0], index.kind_vt_raster.raster[1]) : 0)
+          : (index.vt_raster ? Math.max(index.vt_raster.raster[0], index.vt_raster.raster[1]) : 0))
       : hmOv.mode === 'drive_strength'
-        ? (index.drive_raster ? Math.max(index.drive_raster.raster[0], index.drive_raster.raster[1]) : 0)
-        : Math.max(
-            index.coverage.raster[0],
-            index.coverage.raster[1],
-            index.vt_raster ? Math.max(index.vt_raster.raster[0], index.vt_raster.raster[1]) : 0,
-            index.drive_raster ? Math.max(index.drive_raster.raster[0], index.drive_raster.raster[1]) : 0,
-          )
-    const isLowResLegacyPack = attrRasterLong < 1024
+        ? (isScoped
+            ? (index.kind_drive_raster ? Math.max(index.kind_drive_raster.raster[0], index.kind_drive_raster.raster[1]) : 0)
+            : (index.drive_raster ? Math.max(index.drive_raster.raster[0], index.drive_raster.raster[1]) : 0))
+        : (isScoped
+            ? (index.kind_raster ? Math.max(index.kind_raster.raster[0], index.kind_raster.raster[1]) : 0)
+            : Math.max(
+                index.coverage.raster[0],
+                index.coverage.raster[1],
+                index.vt_raster ? Math.max(index.vt_raster.raster[0], index.vt_raster.raster[1]) : 0,
+                index.drive_raster ? Math.max(index.drive_raster.raster[0], index.drive_raster.raster[1]) : 0,
+              ))
+    const isLowResLegacyPack = !hasScopedRaster || attrRasterLong < 1024
     const totalPackCells = index.totals.cell_count || 0
     const allowOverviewGpuUpgrade = isLowResLegacyPack && totalPackCells > 0 && totalPackCells <= 3_000_000
     const wantGpuLive = allowOverviewGpuUpgrade || (zoomVal >= 1.9 && (
@@ -512,7 +531,7 @@ export function executeGpuLiveHeatmapDraw(
       || (attrRasterPxUm > 0 && k < attrRasterPxUm * 0.6)
       || (attrRasterPxUm === 0 && zoomVal >= 1.9)
     ))
-    const isDeepCellMode = needAttrs && (avgCellHeightCssPx >= 2.2 || (attrRasterPxUm > 0 && k < Math.min(0.65, attrRasterPxUm * 0.14)))
+    const isDeepCellMode = hmOv.mode !== 'cell_fc' && (avgCellHeightCssPx >= 2.2 || (attrRasterPxUm > 0 && k < Math.min(0.65, attrRasterPxUm * 0.14)))
     if (wantGpuLive) {
       const hmBatchRes = ctx.resolveCellBatch({
         cacheKey: '__hm__',
@@ -525,7 +544,7 @@ export function executeGpuLiveHeatmapDraw(
         vbH,
         maxCells: allowOverviewGpuUpgrade ? 3_200_000 : (isDeepCellMode ? 1_200_000 : 1_000_000),
         maxChunks: allowOverviewGpuUpgrade ? 24_000 : (isDeepCellMode ? 10_000 : 8_000),
-        kindMask,
+        kindMask: effectiveKindMask,
         requireAttrs: needAttrs,
         deferChunkFetch,
         onDataReady,
@@ -588,7 +607,7 @@ export function executeGpuLiveHeatmapDraw(
           gl.uniform1f(progs.uCellDrive.opacity, hmOpacity)
           gl.uniform1f(progs.uCellDrive.borderPx, Math.max(1.0, dpr))
           drawBatchVisible(ctx, hmBatch, vx0, vy0, vx1, vy1)
-        } else if (ctx.rawFbo && ctx.blurFbo && ctx.accumFbo && (!needAttrs || ctx.ensureRgbaAccumTarget())) {
+        } else if (ctx.rawFbo && ctx.blurFbo && ctx.accumFbo && (hmOv.mode === 'cell_fc' || ctx.ensureRgbaAccumTarget())) {
           ctx.ensureAccumTarget()
           gpuHeatmapActive = true
           gpuHeatmapKind = 'gpu_heatmap'
@@ -647,7 +666,7 @@ export function executeGpuLiveHeatmapDraw(
               : fc === 'lvt_llp' ? 5 : fc === 'rvt_llp' ? 6 : fc === 'hvt_llp' ? 7 : 0
           const vtFocusCode = hmOv.vtSplitLlp ? rawFocusCode : (rawFocusCode >= 5 ? rawFocusCode - 4 : rawFocusCode)
           const rgba = ctx.getRgbaTargets()
-          if (needAttrs && rgba.rgbaRawFbo && rgba.rgbaBlurFbo && rgba.rgbaAccumFbo) {
+          if (hmOv.mode !== 'cell_fc' && rgba.rgbaRawFbo && rgba.rgbaBlurFbo && rgba.rgbaAccumFbo) {
             const attrMode = hmOv.mode === 'vt_ratio' ? 1 : (drvBucketCode === 6 ? 3 : 2)
             gl.bindFramebuffer(gl.FRAMEBUFFER, rgba.rgbaRawFbo)
             gl.viewport(0, 0, fbW, fbH)
@@ -707,7 +726,7 @@ export function executeGpuLiveHeatmapDraw(
           gl.bindTexture(gl.TEXTURE_2D, ctx.accumTex)
           gl.uniform1i(progs.uHeatmapShade.occBlurTex, 1)
           gl.activeTexture(gl.TEXTURE2)
-          gl.bindTexture(gl.TEXTURE_2D, needAttrs && rgba.rgbaAccumTex ? rgba.rgbaAccumTex : ctx.accumTex)
+          gl.bindTexture(gl.TEXTURE_2D, hmOv.mode !== 'cell_fc' && rgba.rgbaAccumTex ? rgba.rgbaAccumTex : ctx.accumTex)
           gl.uniform1i(progs.uHeatmapShade.attrBlurTex, 2)
           gl.activeTexture(gl.TEXTURE0)
           gl.uniform1i(progs.uHeatmapShade.mode, hmOv.mode === 'cell_fc' ? 0 : (hmOv.mode === 'vt_ratio' ? 1 : 2))

@@ -428,6 +428,7 @@ class CellClassification:
     cell_kind: CellKind | None = None
     drive_class: DriveClass | None = None
     pmk_kind: PmkKind | None = None
+    is_clock: bool | None = None
 
 
 class FloorplanMacroClassifier(ABC):

@@ -258,10 +258,10 @@ def _resolve_drive_code(cres: CellClassification, master: str) -> int:
     else:
         drv = infer_drive_class_from_master(master)
         cls_code = _DRIVE_CLASS_TO_CODE.get(drv, 0) if drv else 0
+    is_clk = 8 if (cres.is_clock if cres.is_clock is not None else infer_clock_cell_from_master(master)) else 0
     if cls_code == 0:
-        return 0
+        return is_clk
     is_d8 = 4 if (val is not None and val >= 8.0 and cls_code == 3) else 0
-    is_clk = 8 if infer_clock_cell_from_master(master) else 0
     if val is not None:
         x10 = max(1, min(480, int(round(val * 10.0))))
     else:

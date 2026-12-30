@@ -40,17 +40,30 @@ def total(rows: dict, paths: list[str], metric: str):
 
 def metric_value(rows, paths, metric):
     if metric.endswith('_pct'):
-        d = total(rows, paths, 'logic_area')
-        if metric == 'cts_area_pct':
-            n = total(rows, paths, 'cts_area')
-        elif d is None:
+        if metric in ('cts_area_pct', 'comb_area_pct', 'seq_area_pct'):
+            d = total(rows, paths, 'logic_area')
+            num_key = metric[:-4]  # cts_area / comb_area / seq_area
+            n = total(rows, paths, num_key)
+            return (D(100) * n / d if n is not None and d else None), n, d
+        if metric.startswith(('comb_vt_', 'comb_drv_')):
+            den_key = 'comb_area'
+        elif metric.startswith(('seq_vt_', 'seq_drv_')):
+            den_key = 'seq_area'
+        else:
+            den_key = 'logic_area'
+        d = total(rows, paths, den_key)
+        if d is None:
             n = None
         elif metric in COMPOSITE_PCT_MEMBERS:
             members = COMPOSITE_PCT_MEMBERS[metric]
             contributions = []
             missing = False
             for path in paths:
-                area = D(rows[path]['logic_area'])
+                raw_area = rows[path].get(den_key)
+                if raw_area is None:
+                    missing = True
+                    break
+                area = D(raw_area)
                 if area == 0:
                     continue
                 member_values = [rows[path].get(member) for member in members]
@@ -60,9 +73,22 @@ def metric_value(rows, paths, metric):
                 contributions.append(sum((D(value) for value in member_values), D(0)) * area / D(100))
             n = None if missing else sum(contributions, D(0))
         else:
-            contributions = [D(rows[path][metric]) * D(rows[path]['logic_area']) / D(100)
-                             for path in paths if D(rows[path]['logic_area']) != 0 and rows[path].get(metric) is not None]
-            n = None if any(D(rows[path]['logic_area']) != 0 and rows[path].get(metric) is None for path in paths) else sum(contributions, D(0))
+            contributions = []
+            missing = False
+            for path in paths:
+                raw_area = rows[path].get(den_key)
+                if raw_area is None:
+                    missing = True
+                    break
+                area = D(raw_area)
+                if area == 0:
+                    continue
+                val = rows[path].get(metric)
+                if val is None:
+                    missing = True
+                    break
+                contributions.append(D(val) * area / D(100))
+            n = None if missing else sum(contributions, D(0))
         return (D(100) * n / d if n is not None and d else None), n, d
     return total(rows, paths, metric), None, None
 
@@ -100,7 +126,7 @@ def comparability(metric, group, cm, bm, current, baseline, cu, bu, *, current_u
         if bytes(current.condition_key) != bytes(baseline.condition_key):
             return 'contextual', 'power_conditions_different'
         return 'comparable', None
-    if metric.startswith(('vt_', 'drv_', 'vth_', 'drive_')):
+    if metric.startswith(('vt_', 'drv_', 'vth_', 'drive_', 'comb_vt_', 'seq_vt_', 'comb_drv_', 'seq_drv_')):
         if not known_metadata(cm.library) or not known_metadata(bm.library) or cm.library != bm.library or not known_metadata(cm.classification) or not known_metadata(bm.classification) or cm.classification != bm.classification:
             return 'contextual', 'library_or_classification_mapping_unconfirmed'
     checks = ('design_stage', 'constraint_context', 'classification', 'library')
@@ -152,21 +178,30 @@ def evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, policy, pa
             if (current_util is not None and current_paths)
             else None
         )
-        if metric == 'std_util_pct':
-            b = b_meas.total_util_pct if b_meas is not None else None
-            bn = b_meas.total_std_area_um2 if b_meas is not None else None
-            c = c_meas.total_util_pct if c_meas is not None else None
-            cn = c_meas.total_std_area_um2 if c_meas is not None else None
-        else:
-            b = b_meas.self_util_pct if b_meas is not None else None
-            bn = b_meas.self_std_area_um2 if b_meas is not None else None
-            c = c_meas.self_util_pct if c_meas is not None else None
-            cn = c_meas.self_std_area_um2 if c_meas is not None else None
-        bd = b_meas.placeable_area_um2 if b_meas is not None else None
-        cd = c_meas.placeable_area_um2 if c_meas is not None else None
+        def _pick_fp_metric(meas, mkey):
+            if meas is None:
+                return None, None, None
+            if mkey == 'std_util_pct':
+                return meas.total_util_pct, meas.total_std_area_um2, meas.placeable_area_um2
+            if mkey == 'std_self_util_pct':
+                return meas.self_util_pct, meas.self_std_area_um2, meas.placeable_area_um2
+            if mkey == 'fp_comb_util_pct':
+                return meas.comb_util_pct, meas.comb_area_um2, meas.placeable_area_um2
+            if mkey == 'fp_ff_util_pct':
+                return meas.ff_util_pct, meas.ff_area_um2, meas.placeable_area_um2
+            if mkey == 'fp_comb_area':
+                return meas.comb_area_um2, None, None
+            if mkey == 'fp_ff_area':
+                return meas.ff_area_um2, None, None
+            if mkey == 'fp_ff_area_pct':
+                return meas.ff_area_share_pct, meas.ff_area_um2, meas.self_std_area_um2
+            return None, None, None
+
+        b, bn, bd = _pick_fp_metric(b_meas, metric)
+        c, cn, cd = _pick_fp_metric(c_meas, metric)
         delta = c - b if c is not None and b is not None else None
         relative = delta / abs(b) * D(100) if delta is not None and b else None
-        pp = delta
+        pp = delta if metric.endswith('_pct') else None
     elif metric in DISTRIBUTIONS:
         if metric.startswith('vth'):
             prefixes = VT

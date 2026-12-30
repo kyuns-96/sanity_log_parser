@@ -15,6 +15,8 @@
 import {
   CELL_PACK_KIND_SHIFT,
   CELL_PACK_SIZE_MASK,
+  CELL_SCOPE_MASK_ALL,
+  cellMatchesScopeMask,
   type CellPackStore,
 } from './cellPack'
 import { metalColorHex } from './ctsPack'
@@ -802,7 +804,7 @@ export class PinOverlayRenderer {
         const qUm = cellPackStore.index.pos_quantum_dbu * invDbu
         const sizeTable = cellPackStore.index.size_table_dbu
         const hasKinds = cellPackStore.hasCellKinds
-        const kindMask = params.kindMask ?? 7
+        const kindMask = params.kindMask ?? CELL_SCOPE_MASK_ALL
 
         for (let ci = 0; ci < metas.length && (rectCount < MAX_RECTS || triVertCount < MAX_TRI_VERTS); ci++) {
           const meta = metas[ci]
@@ -816,12 +818,13 @@ export class PinOverlayRenderer {
           const origX = (dx0 + cellBlk.cx * spanX) * invDbu
           const origY = (dy0 + cellBlk.cy * spanY) * invDbu
           const n = cellBlk.cellCount
+          const cellAttrs = cellBlk.attrs
           for (let i = 0; i < n && (rectCount < MAX_RECTS || triVertCount < MAX_TRI_VERTS); i++) {
             const rawSid = cellBlk.sizeIdx[i]
             let sid = rawSid
             if (hasKinds) {
               const kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
-              if (((kindMask >> kindCode) & 1) === 0) continue
+              if (!cellMatchesScopeMask(kindCode, cellAttrs ? cellAttrs[i] : undefined, kindMask)) continue
               sid = rawSid & CELL_PACK_SIZE_MASK
             }
             const tid = pinBlk.templateIds[i]
@@ -1122,7 +1125,7 @@ export class PinOverlayRenderer {
       params.showPhysicalPins ? 1 : 0,
       params.colorMode,
       params.opacity ?? 0.88,
-      params.kindMask ?? 7,
+      params.kindMask ?? CELL_SCOPE_MASK_ALL,
       params.focusedMatchedPinId ?? '',
       params.darkMode ? 1 : 0,
       params.showPhysicalPins ? (params.dataRev ?? 0) : 0,

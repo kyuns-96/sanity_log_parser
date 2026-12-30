@@ -3,7 +3,7 @@ import aiCommandCatalog from './aiCommandCatalog.json'
 import type { CanvasLayerKey, CanvasTool } from '../FloorplanCanvas'
 import type { PtTimingControlCommand } from '../canvas/types'
 import type { BlockageKind, ColorBy, Orient } from '../floorplanApi'
-import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
+import type { DensityMapMode, DriveFocusBucket, HeatmapCellScope, VtFilterMode, VtFocusClass } from '../densityMap'
 import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
 import type { CellKindFilter } from '../cellNamePack'
 import type { PmkKind } from '../pmkPack'
@@ -94,6 +94,7 @@ export type FloorplanAction =
   | {
       type: 'heatmap.set'
       mode: DensityMapMode
+      cellScope?: HeatmapCellScope
       vtMinLvtPct?: number
       vtSplitLlp?: boolean
       vtFocusClass?: VtFocusClass
@@ -878,6 +879,14 @@ export type FloorplanQuery =
   | { type: 'query.datapath_flow'; includeEdges?: boolean; onlyDetours?: boolean; limit?: number }
   | { type: 'query.workspace_catalog'; section?: 'all' | 'projects' | 'presets' | 'uploads' }
   | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | {
+      type: 'query.cell_composition'
+      pattern?: string
+      sortBy?: 'ff_area' | 'ff_area_pct' | 'comb_area' | 'total_area' | 'ff_count'
+      maxDepth?: number
+      limit?: number
+      pane?: PaneTarget
+    }
   | { type: 'query.ppa_deltas'; pattern?: string; metric?: 'power' | 'area'; limit?: number }
   | { type: 'query.ppa_triage'; verdict?: 'all' | 'unexpected' | 'needs_review' | 'expected' | 'minor'; limit?: number }
   | { type: 'query.ppa_tracking' }

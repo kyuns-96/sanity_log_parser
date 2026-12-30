@@ -24,6 +24,119 @@ export const CELL_PACK_VT_MASK = 0x0f
 export const CELL_PACK_DRIVE_SHIFT = 4
 export const CELL_PACK_DRIVE_MASK = 0x07
 export const CELL_PACK_CLOCK_BIT = 0x80
+export const CELL_SCOPE_BIT_COMB = 1
+export const CELL_SCOPE_BIT_FF = 2
+export const CELL_SCOPE_BIT_LAT = 4
+export const CELL_SCOPE_BIT_CLK = 8
+export const CELL_SCOPE_MASK_ALL = 15
+
+export function cellMatchesScopeMask(kindCode: number, rawAttr: number | undefined, scopeMask: number): boolean {
+  const mask = scopeMask & CELL_SCOPE_MASK_ALL
+  if (mask === CELL_SCOPE_MASK_ALL) return true
+  if (kindCode === 1) return (mask & CELL_SCOPE_BIT_FF) !== 0
+  if (kindCode === 2) return (mask & CELL_SCOPE_BIT_LAT) !== 0
+  if (rawAttr !== undefined && (rawAttr & CELL_PACK_CLOCK_BIT) !== 0) {
+    return (mask & CELL_SCOPE_BIT_CLK) !== 0
+  }
+  return (mask & CELL_SCOPE_BIT_COMB) !== 0
+}
+
+export type CellPackKindChannelName = 'comb' | 'ff' | 'lat' | 'clk'
+
+export interface CellPackKindRasterIndex {
+  raster: [number, number]
+  pixel_um: number
+  channels: CellPackKindChannelName[]
+  blocks: [number, number, number, number, number, number, number, number][]
+}
+
+export interface KindRasterBlockMeta {
+  channelIdx: number
+  channel: CellPackKindChannelName
+  partNo: number
+  offset: number
+  length: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+export interface DecodedKindRasterBlock {
+  channelIdx: number
+  channel: CellPackKindChannelName
+  bx: number
+  by: number
+  bw: number
+  bh: number
+  data: Uint8Array
+}
+
+export type CellPackKindVtChannelName =
+  | 'comb_lvt' | 'comb_lvt_llp' | 'comb_rvt' | 'comb_rvt_llp' | 'comb_hvt' | 'comb_hvt_llp' | 'comb_slvt' | 'comb_slvt_llp' | 'comb_other'
+  | 'ff_lvt' | 'ff_lvt_llp' | 'ff_rvt' | 'ff_rvt_llp' | 'ff_hvt' | 'ff_hvt_llp' | 'ff_slvt' | 'ff_slvt_llp' | 'ff_other'
+
+export interface CellPackKindVtRasterIndex {
+  raster: [number, number]
+  pixel_um: number
+  channels: CellPackKindVtChannelName[]
+  blocks: [number, number, number, number, number, number, number, number][]
+}
+
+export interface KindVtRasterBlockMeta {
+  channelIdx: number
+  channel: CellPackKindVtChannelName
+  partNo: number
+  offset: number
+  length: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+export interface DecodedKindVtRasterBlock {
+  channelIdx: number
+  channel: CellPackKindVtChannelName
+  bx: number
+  by: number
+  bw: number
+  bh: number
+  data: Uint8Array
+}
+
+export type CellPackKindDriveChannelName =
+  | 'comb_sub1x' | 'comb_d1_d3' | 'comb_d4_d7' | 'comb_d8_plus' | 'comb_other'
+  | 'ff_sub1x' | 'ff_d1_d3' | 'ff_d4_d7' | 'ff_d8_plus' | 'ff_other'
+
+export interface CellPackKindDriveRasterIndex {
+  raster: [number, number]
+  pixel_um: number
+  channels: CellPackKindDriveChannelName[]
+  blocks: [number, number, number, number, number, number, number, number][]
+}
+
+export interface KindDriveRasterBlockMeta {
+  channelIdx: number
+  channel: CellPackKindDriveChannelName
+  partNo: number
+  offset: number
+  length: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+export interface DecodedKindDriveRasterBlock {
+  channelIdx: number
+  channel: CellPackKindDriveChannelName
+  bx: number
+  by: number
+  bw: number
+  bh: number
+  data: Uint8Array
+}
 
 export type CellPackDriveChannelName =
   | 'sub1x'
@@ -128,6 +241,10 @@ export interface CellPackNode {
   cell_area_um2: number
   ff_count?: number
   lat_count?: number
+  ff_area_um2?: number
+  lat_area_um2?: number
+  clk_count?: number
+  clk_area_um2?: number
 }
 
 export interface CellPackPartRef {
@@ -159,6 +276,9 @@ export interface CellPackIndex {
   }
   vt_raster?: CellPackVtRasterIndex | null
   drive_raster?: CellPackDriveRasterIndex | null
+  kind_raster?: CellPackKindRasterIndex | null
+  kind_vt_raster?: CellPackKindVtRasterIndex | null
+  kind_drive_raster?: CellPackKindDriveRasterIndex | null
   // [node_id, cx, cy, part_no, offset, length, cell_count]
   chunks: [number, number, number, number, number, number, number][]
   parts: CellPackPartRef[]
@@ -168,6 +288,10 @@ export interface CellPackIndex {
     uncompressed_bytes: number
     ff_count?: number
     lat_count?: number
+    ff_area_um2?: number
+    lat_area_um2?: number
+    clk_count?: number
+    clk_area_um2?: number
   }
 }
 
@@ -178,6 +302,12 @@ export interface CellTreeNode {
   subtreeAreaUm2: number
   subtreeFfCount: number
   subtreeLatCount: number
+  subtreeClkCount: number
+  subtreeFfAreaUm2: number
+  subtreeLatAreaUm2: number
+  subtreeClkAreaUm2: number
+  subtreeCombAreaUm2: number
+  hasSubtreeKindAreas: boolean
   descendantIds: number[]
 }
 
@@ -280,6 +410,13 @@ export function buildCellTree(nodes: CellPackNode[]): {
   const byId = new Map<number, CellTreeNode>()
   const byPath = new Map<string, CellTreeNode>()
   for (const node of nodes) {
+    const hasKindArea =
+      node.ff_area_um2 !== undefined
+      || node.lat_area_um2 !== undefined
+      || node.clk_area_um2 !== undefined
+    const ffA = node.ff_area_um2 ?? 0
+    const latA = node.lat_area_um2 ?? 0
+    const clkA = node.clk_area_um2 ?? 0
     const entry: CellTreeNode = {
       node,
       children: [],
@@ -287,6 +424,12 @@ export function buildCellTree(nodes: CellPackNode[]): {
       subtreeAreaUm2: node.cell_area_um2,
       subtreeFfCount: node.ff_count ?? 0,
       subtreeLatCount: node.lat_count ?? 0,
+      subtreeClkCount: node.clk_count ?? 0,
+      subtreeFfAreaUm2: ffA,
+      subtreeLatAreaUm2: latA,
+      subtreeClkAreaUm2: clkA,
+      subtreeCombAreaUm2: hasKindArea ? Math.max(0, node.cell_area_um2 - ffA - latA - clkA) : 0,
+      hasSubtreeKindAreas: hasKindArea,
       descendantIds: [node.id],
     }
     byId.set(node.id, entry)
@@ -304,6 +447,11 @@ export function buildCellTree(nodes: CellPackNode[]): {
     let area = t.node.cell_area_um2
     let ffs = t.node.ff_count ?? 0
     let lats = t.node.lat_count ?? 0
+    let clks = t.node.clk_count ?? 0
+    let ffA = t.node.ff_area_um2 ?? 0
+    let latA = t.node.lat_area_um2 ?? 0
+    let clkA = t.node.clk_area_um2 ?? 0
+    let hasKindA = t.hasSubtreeKindAreas
     const desc: number[] = [t.node.id]
     for (const ch of t.children) {
       rollup(ch)
@@ -311,6 +459,11 @@ export function buildCellTree(nodes: CellPackNode[]): {
       area += ch.subtreeAreaUm2
       ffs += ch.subtreeFfCount
       lats += ch.subtreeLatCount
+      clks += ch.subtreeClkCount
+      ffA += ch.subtreeFfAreaUm2
+      latA += ch.subtreeLatAreaUm2
+      clkA += ch.subtreeClkAreaUm2
+      if (ch.hasSubtreeKindAreas) hasKindA = true
       for (const id of ch.descendantIds) desc.push(id)
     }
     t.children.sort((a, b) => b.subtreeAreaUm2 - a.subtreeAreaUm2 || a.node.name.localeCompare(b.node.name))
@@ -318,6 +471,12 @@ export function buildCellTree(nodes: CellPackNode[]): {
     t.subtreeAreaUm2 = area
     t.subtreeFfCount = ffs
     t.subtreeLatCount = lats
+    t.subtreeClkCount = clks
+    t.subtreeFfAreaUm2 = ffA
+    t.subtreeLatAreaUm2 = latA
+    t.subtreeClkAreaUm2 = clkA
+    t.subtreeCombAreaUm2 = hasKindA ? Math.max(0, area - ffA - latA - clkA) : 0
+    t.hasSubtreeKindAreas = hasKindA
     t.descendantIds = desc
   }
   for (const r of roots) rollup(r)
@@ -357,6 +516,9 @@ export class CellPackStore {
   readonly hasCellAttrs: boolean
   readonly hasVtRaster: boolean
   readonly hasDriveRaster: boolean
+  readonly hasKindRaster: boolean
+  readonly hasKindVtRaster: boolean
+  readonly hasKindDriveRaster: boolean
   readonly avgCellHeightUm: number
   readonly treeRoots: CellTreeNode[]
   readonly treeById: Map<number, CellTreeNode>
@@ -364,6 +526,9 @@ export class CellPackStore {
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
   readonly vtRasterMetaByChannel = new Map<CellPackVtChannelName, VtRasterBlockMeta>()
   readonly driveRasterMetaByChannel = new Map<CellPackDriveChannelName, DriveRasterBlockMeta>()
+  readonly kindRasterMetaByChannel = new Map<CellPackKindChannelName, KindRasterBlockMeta>()
+  readonly kindVtRasterMetaByChannel = new Map<CellPackKindVtChannelName, KindVtRasterBlockMeta>()
+  readonly kindDriveRasterMetaByChannel = new Map<CellPackKindDriveChannelName, KindDriveRasterBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
   readonly chunksMetaByIndex: ChunkBlockMeta[] = []
   readonly partArtifactIds: Map<number, string>
@@ -379,6 +544,12 @@ export class CellPackStore {
   private readonly vtRasterInflight = new Set<CellPackVtChannelName>()
   private readonly driveRasterCache = new Map<CellPackDriveChannelName, DecodedDriveRasterBlock>()
   private readonly driveRasterInflight = new Set<CellPackDriveChannelName>()
+  private readonly kindRasterCache = new Map<CellPackKindChannelName, DecodedKindRasterBlock>()
+  private readonly kindRasterInflight = new Set<CellPackKindChannelName>()
+  private readonly kindVtRasterCache = new Map<CellPackKindVtChannelName, DecodedKindVtRasterBlock>()
+  private readonly kindVtRasterInflight = new Set<CellPackKindVtChannelName>()
+  private readonly kindDriveRasterCache = new Map<CellPackKindDriveChannelName, DecodedKindDriveRasterBlock>()
+  private readonly kindDriveRasterInflight = new Set<CellPackKindDriveChannelName>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
   private readonly chunkInflight = new Set<string>()
   private readonly chunkSpatialCache = new WeakMap<DecodedChunkBlock, ChunkSpatialIndex>()
@@ -406,6 +577,9 @@ export class CellPackStore {
     this.hasCellAttrs = index.format_version >= 3
     this.hasVtRaster = Boolean(index.vt_raster && index.vt_raster.channels.length > 0 && index.vt_raster.blocks.length > 0)
     this.hasDriveRaster = Boolean(index.drive_raster && index.drive_raster.channels.length > 0 && index.drive_raster.blocks.length > 0)
+    this.hasKindRaster = Boolean(index.kind_raster && index.kind_raster.channels.length > 0 && index.kind_raster.blocks.length > 0)
+    this.hasKindVtRaster = Boolean(index.kind_vt_raster && index.kind_vt_raster.channels.length > 0 && index.kind_vt_raster.blocks.length > 0)
+    this.hasKindDriveRaster = Boolean(index.kind_drive_raster && index.kind_drive_raster.channels.length > 0 && index.kind_drive_raster.blocks.length > 0)
     const sizes = index.size_table_dbu
     if (sizes.length > 0) {
       let sumH = 0
@@ -453,6 +627,33 @@ export class CellPackStore {
         const channel = chs[channelIdx]
         if (!channel) continue
         this.driveRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
+      }
+    }
+    if (index.kind_raster) {
+      const chs = index.kind_raster.channels
+      for (const blk of index.kind_raster.blocks) {
+        const [channelIdx, partNo, offset, length, bx, by, bw, bh] = blk
+        const channel = chs[channelIdx]
+        if (!channel) continue
+        this.kindRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
+      }
+    }
+    if (index.kind_vt_raster) {
+      const chs = index.kind_vt_raster.channels
+      for (const blk of index.kind_vt_raster.blocks) {
+        const [channelIdx, partNo, offset, length, bx, by, bw, bh] = blk
+        const channel = chs[channelIdx]
+        if (!channel) continue
+        this.kindVtRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
+      }
+    }
+    if (index.kind_drive_raster) {
+      const chs = index.kind_drive_raster.channels
+      for (const blk of index.kind_drive_raster.blocks) {
+        const [channelIdx, partNo, offset, length, bx, by, bw, bh] = blk
+        const channel = chs[channelIdx]
+        if (!channel) continue
+        this.kindDriveRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
       }
     }
     const [gx] = index.chunk_grid
@@ -682,6 +883,9 @@ export class CellPackStore {
   private chunkReadyListeners = new Set<() => void>()
   private vtRasterReadyListeners = new Set<() => void>()
   private driveRasterReadyListeners = new Set<() => void>()
+  private kindRasterReadyListeners = new Set<() => void>()
+  private kindVtRasterReadyListeners = new Set<() => void>()
+  private kindDriveRasterReadyListeners = new Set<() => void>()
 
   private notifyCovReady(): void {
     if (!this.covReadyListeners.size) return
@@ -711,6 +915,27 @@ export class CellPackStore {
     for (const cb of list) cb()
   }
 
+  private notifyKindRasterReady(): void {
+    if (!this.kindRasterReadyListeners.size) return
+    const list = Array.from(this.kindRasterReadyListeners)
+    this.kindRasterReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
+  private notifyKindVtRasterReady(): void {
+    if (!this.kindVtRasterReadyListeners.size) return
+    const list = Array.from(this.kindVtRasterReadyListeners)
+    this.kindVtRasterReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
+  private notifyKindDriveRasterReady(): void {
+    if (!this.kindDriveRasterReadyListeners.size) return
+    const list = Array.from(this.kindDriveRasterReadyListeners)
+    this.kindDriveRasterReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
   dispose(): void {
     this.disposed = true
     this.parts.dispose()
@@ -725,6 +950,15 @@ export class CellPackStore {
     this.driveRasterCache.clear()
     this.driveRasterInflight.clear()
     this.driveRasterReadyListeners.clear()
+    this.kindRasterCache.clear()
+    this.kindRasterInflight.clear()
+    this.kindRasterReadyListeners.clear()
+    this.kindVtRasterCache.clear()
+    this.kindVtRasterInflight.clear()
+    this.kindVtRasterReadyListeners.clear()
+    this.kindDriveRasterCache.clear()
+    this.kindDriveRasterInflight.clear()
+    this.kindDriveRasterReadyListeners.clear()
     this.chunkCache.clear()
     this.chunkInflight.clear()
     this.notifyPendingLoads()
@@ -737,6 +971,9 @@ export class CellPackStore {
       || this.covInflight.size > 0
       || this.vtRasterInflight.size > 0
       || this.driveRasterInflight.size > 0
+      || this.kindRasterInflight.size > 0
+      || this.kindVtRasterInflight.size > 0
+      || this.kindDriveRasterInflight.size > 0
       || this.chunkInflight.size > 0
     )
   }
@@ -1033,6 +1270,174 @@ export class CellPackStore {
       commitDecoded: commitDrive,
       decodeItem: async (m, slice) => commitDrive(m, await inflateZlib(slice, m.bw * m.bh)),
       onReady: () => this.notifyDriveRasterReady(),
+    })
+  }
+
+  getKindRasterChannel(channel: CellPackKindChannelName): DecodedKindRasterBlock | undefined {
+    return this.kindRasterCache.get(channel)
+  }
+
+  get loadedKindRasterCount(): number {
+    return this.kindRasterCache.size
+  }
+
+  get isKindRasterReady(): boolean {
+    return this.hasKindRaster && this.kindRasterMetaByChannel.size > 0 && this.kindRasterCache.size >= this.kindRasterMetaByChannel.size
+  }
+
+  /** Request all Combi/FF/Latch/Clock coverage raster blocks (pixel-aligned with coverage.raster). */
+  ensureKindRaster(onReady: () => void): void {
+    if (!this.hasKindRaster || !this.parts.hasFetchers || this.disposed) return
+    const missing: KindRasterBlockMeta[] = []
+    let hasInflight = false
+    for (const meta of this.kindRasterMetaByChannel.values()) {
+      if (this.kindRasterCache.has(meta.channel)) continue
+      if (this.kindRasterInflight.has(meta.channel)) {
+        hasInflight = true
+        continue
+      }
+      missing.push(meta)
+    }
+    if (hasInflight || missing.length > 0) {
+      this.kindRasterReadyListeners.add(onReady)
+    }
+    if (!missing.length) return
+
+    const commitKind = (m: KindRasterBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+      this.kindRasterCache.set(m.channel, {
+        channelIdx: m.channelIdx,
+        channel: m.channel,
+        bx: m.bx,
+        by: m.by,
+        bw: m.bw,
+        bh: m.bh,
+        data: raw,
+      })
+      this.parts.addCachedBytes(raw.byteLength)
+      return true
+    }
+
+    this.parts.dispatchSliceBatch({
+      items: missing,
+      inflight: this.kindRasterInflight,
+      getKey: m => m.channel,
+      expectedLength: m => m.bw * m.bh,
+      commitDecoded: commitKind,
+      decodeItem: async (m, slice) => commitKind(m, await inflateZlib(slice, m.bw * m.bh)),
+      onReady: () => this.notifyKindRasterReady(),
+    })
+  }
+
+  getKindVtRasterChannel(channel: CellPackKindVtChannelName): DecodedKindVtRasterBlock | undefined {
+    return this.kindVtRasterCache.get(channel)
+  }
+
+  get loadedKindVtRasterCount(): number {
+    return this.kindVtRasterCache.size
+  }
+
+  get isKindVtRasterReady(): boolean {
+    return this.hasKindVtRaster && this.kindVtRasterMetaByChannel.size > 0 && this.kindVtRasterCache.size >= this.kindVtRasterMetaByChannel.size
+  }
+
+  /** Request on-demand Combi/FF-split Vth raster channel blocks. */
+  ensureKindVtRaster(onReady: () => void): void {
+    if (!this.hasKindVtRaster || !this.parts.hasFetchers || this.disposed) return
+    const missing: KindVtRasterBlockMeta[] = []
+    let hasInflight = false
+    for (const meta of this.kindVtRasterMetaByChannel.values()) {
+      if (this.kindVtRasterCache.has(meta.channel)) continue
+      if (this.kindVtRasterInflight.has(meta.channel)) {
+        hasInflight = true
+        continue
+      }
+      missing.push(meta)
+    }
+    if (hasInflight || missing.length > 0) {
+      this.kindVtRasterReadyListeners.add(onReady)
+    }
+    if (!missing.length) return
+
+    const commitKindVt = (m: KindVtRasterBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+      this.kindVtRasterCache.set(m.channel, {
+        channelIdx: m.channelIdx,
+        channel: m.channel,
+        bx: m.bx,
+        by: m.by,
+        bw: m.bw,
+        bh: m.bh,
+        data: raw,
+      })
+      this.parts.addCachedBytes(raw.byteLength)
+      return true
+    }
+
+    this.parts.dispatchSliceBatch({
+      items: missing,
+      inflight: this.kindVtRasterInflight,
+      getKey: m => m.channel,
+      expectedLength: m => m.bw * m.bh,
+      commitDecoded: commitKindVt,
+      decodeItem: async (m, slice) => commitKindVt(m, await inflateZlib(slice, m.bw * m.bh)),
+      onReady: () => this.notifyKindVtRasterReady(),
+    })
+  }
+
+  getKindDriveRasterChannel(channel: CellPackKindDriveChannelName): DecodedKindDriveRasterBlock | undefined {
+    return this.kindDriveRasterCache.get(channel)
+  }
+
+  get loadedKindDriveRasterCount(): number {
+    return this.kindDriveRasterCache.size
+  }
+
+  get isKindDriveRasterReady(): boolean {
+    return this.hasKindDriveRaster && this.kindDriveRasterMetaByChannel.size > 0 && this.kindDriveRasterCache.size >= this.kindDriveRasterMetaByChannel.size
+  }
+
+  /** Request on-demand Combi/FF-split Drive raster channel blocks. */
+  ensureKindDriveRaster(onReady: () => void): void {
+    if (!this.hasKindDriveRaster || !this.parts.hasFetchers || this.disposed) return
+    const missing: KindDriveRasterBlockMeta[] = []
+    let hasInflight = false
+    for (const meta of this.kindDriveRasterMetaByChannel.values()) {
+      if (this.kindDriveRasterCache.has(meta.channel)) continue
+      if (this.kindDriveRasterInflight.has(meta.channel)) {
+        hasInflight = true
+        continue
+      }
+      missing.push(meta)
+    }
+    if (hasInflight || missing.length > 0) {
+      this.kindDriveRasterReadyListeners.add(onReady)
+    }
+    if (!missing.length) return
+
+    const commitKindDrive = (m: KindDriveRasterBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+      this.kindDriveRasterCache.set(m.channel, {
+        channelIdx: m.channelIdx,
+        channel: m.channel,
+        bx: m.bx,
+        by: m.by,
+        bw: m.bw,
+        bh: m.bh,
+        data: raw,
+      })
+      this.parts.addCachedBytes(raw.byteLength)
+      return true
+    }
+
+    this.parts.dispatchSliceBatch({
+      items: missing,
+      inflight: this.kindDriveRasterInflight,
+      getKey: m => m.channel,
+      expectedLength: m => m.bw * m.bh,
+      commitDecoded: commitKindDrive,
+      decodeItem: async (m, slice) => commitKindDrive(m, await inflateZlib(slice, m.bw * m.bh)),
+      onReady: () => this.notifyKindDriveRasterReady(),
     })
   }
 
@@ -1385,7 +1790,7 @@ export class CellPackStore {
 
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
-    const kindMask = opts.kindMask ?? 7
+    const kindMask = opts.kindMask ?? CELL_SCOPE_MASK_ALL
 
     type CandidateHit = {
       layerIndex: number
@@ -1423,7 +1828,7 @@ export class CellPackStore {
         let sid = rawSid
         if (hasKinds) {
           kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
-          if (((kindMask >> kindCode) & 1) === 0) return
+          if (!cellMatchesScopeMask(kindCode, dec.attrs?.[i], kindMask)) return
           sid = rawSid & CELL_PACK_SIZE_MASK
         }
         const sz = sizeTable[sid]
@@ -1601,7 +2006,7 @@ export class CellPackStore {
 
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
-    const kindMask = opts.kindMask ?? 7
+    const kindMask = opts.kindMask ?? CELL_SCOPE_MASK_ALL
     const enclose = opts.enclose
     const maxCells = Math.max(1, opts.maxCells ?? MAX_MULTI_SELECT_CELLS)
     const onlyChunkKeys = opts.onlyChunkKeys
@@ -1659,7 +2064,7 @@ export class CellPackStore {
             let sid = rawSid
             if (hasKinds) {
               kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
-              if (((kindMask >> kindCode) & 1) === 0) continue
+              if (!cellMatchesScopeMask(kindCode, attrs?.[i], kindMask)) continue
               sid = rawSid & CELL_PACK_SIZE_MASK
             }
             const sz = sizeTable[sid]
@@ -1750,7 +2155,7 @@ export class CellPackStore {
 
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
-    const kindMask = opts.kindMask ?? 7
+    const kindMask = opts.kindMask ?? CELL_SCOPE_MASK_ALL
     const enclose = opts.enclose
     const seenChunks = new Set<string>()
     const missingChunks: ChunkBlockMeta[] = []
@@ -1790,13 +2195,14 @@ export class CellPackStore {
           const xs = dec.xs
           const ys = dec.ys
           const sids = dec.sizeIdx
+          const attrs = dec.attrs
 
           for (let i = 0; i < n; i++) {
             const rawSid = sids[i]
             let sid = rawSid
             if (hasKinds) {
               const kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
-              if (((kindMask >> kindCode) & 1) === 0) continue
+              if (!cellMatchesScopeMask(kindCode, attrs?.[i], kindMask)) continue
               sid = rawSid & CELL_PACK_SIZE_MASK
             }
             const sz = sizeTable[sid]

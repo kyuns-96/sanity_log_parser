@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ._service_common import _load_master_scene
 from .artifact_service import read_artifact_binary, read_multi_artifact_slices_packed
+from .cell_composition_service import get_version_cell_composition
 from .cell_search_service import search_version_cells
 from .confluence_service import (
     execute_confluence_publish,
@@ -132,6 +133,7 @@ __all__ = [
     "get_top_catalog",
     "get_top_plan_drawing",
     "get_top_subblock_bundle",
+    "get_version_cell_composition",
     "get_version_detail",
     "get_version_ppa_context",
     "get_block_overview",

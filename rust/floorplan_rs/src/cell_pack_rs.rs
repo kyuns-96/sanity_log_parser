@@ -14,6 +14,85 @@ const MAX_CHUNK_CELLS_PER_BLOCK: usize = 32_768;
 pub(crate) const COVERAGE_LONG_SIDE: usize = 1024;
 pub(crate) const VT_RASTER_LONG_SIDE: usize = 512;
 pub(crate) const ATTR_RASTER_MAX_LONG_SIDE: usize = 2048;
+pub(crate) const KIND_ATTR_RASTER_LONG_SIDE: usize = 512;
+
+/// Square-pixel dimensions for on-demand Combi/FF split Vth & Drive rasters (long side <= 512px).
+pub(crate) fn compute_kind_attr_raster_dims(die_w_dbu: i64, die_h_dbu: i64) -> (usize, usize) {
+    let dw = die_w_dbu.max(1) as f64;
+    let dh = die_h_dbu.max(1) as f64;
+    let long_side = KIND_ATTR_RASTER_LONG_SIDE;
+    if die_w_dbu >= die_h_dbu {
+        (
+            long_side,
+            ((long_side as f64 * (dh / dw)).round_ties_even() as usize).max(1),
+        )
+    } else {
+        (
+            ((long_side as f64 * (dw / dh)).round_ties_even() as usize).max(1),
+            long_side,
+        )
+    }
+}
+
+/// Canonical 4-way cell kind raster channels (mutually exclusive partition of std-cells):
+/// 0=comb (kind==0 && !clk), 1=ff (kind==1), 2=lat (kind==2), 3=clk (kind==0 && clk).
+pub(crate) const KIND_RASTER_CHANNELS: [(&str, u8); 4] = [
+    ("comb", 0),
+    ("ff", 1),
+    ("lat", 2),
+    ("clk", 3),
+];
+
+/// Split Combi vs F/F Vth raster channels `(name, is_ff, vt_code)`.
+pub(crate) const KIND_VT_RASTER_CHANNELS: [(&str, bool, u8); 18] = [
+    ("comb_lvt", false, 1),
+    ("comb_lvt_llp", false, 5),
+    ("comb_rvt", false, 2),
+    ("comb_rvt_llp", false, 6),
+    ("comb_hvt", false, 3),
+    ("comb_hvt_llp", false, 7),
+    ("comb_slvt", false, 4),
+    ("comb_slvt_llp", false, 8),
+    ("comb_other", false, 0),
+    ("ff_lvt", true, 1),
+    ("ff_lvt_llp", true, 5),
+    ("ff_rvt", true, 2),
+    ("ff_rvt_llp", true, 6),
+    ("ff_hvt", true, 3),
+    ("ff_hvt_llp", true, 7),
+    ("ff_slvt", true, 4),
+    ("ff_slvt_llp", true, 8),
+    ("ff_other", true, 0),
+];
+
+/// Split Combi vs F/F Drive raster channels `(name, is_ff, drv_code)` where drv_code:
+/// 1=sub1x, 2=d1_d3, 3=d4_d7, 4=d8_plus, 0=other.
+pub(crate) const KIND_DRIVE_RASTER_CHANNELS: [(&str, bool, u8); 10] = [
+    ("comb_sub1x", false, 1),
+    ("comb_d1_d3", false, 2),
+    ("comb_d4_d7", false, 3),
+    ("comb_d8_plus", false, 4),
+    ("comb_other", false, 0),
+    ("ff_sub1x", true, 1),
+    ("ff_d1_d3", true, 2),
+    ("ff_d4_d7", true, 3),
+    ("ff_d8_plus", true, 4),
+    ("ff_other", true, 0),
+];
+
+#[inline]
+pub(crate) fn classify_cell_kind_bucket(packed_sid: u16, attr: u8, has_cell_kinds: bool, has_cell_attrs: bool) -> usize {
+    let kind = if has_cell_kinds { ((packed_sid >> 14) & 3) as u8 } else { 0 };
+    if kind == 1 {
+        1 // ff
+    } else if kind == 2 {
+        2 // lat
+    } else if has_cell_attrs && (attr & 0x80) != 0 {
+        3 // clk
+    } else {
+        0 // comb
+    }
+}
 
 /// Aspect-ratio-matched square-pixel Vth/Drive raster dimensions targeting <= ~5.0 um/px.
 /// Matches `common.floorplan.cell_pack.compute_attr_raster_dims` verbatim.
@@ -735,6 +814,424 @@ pub(crate) fn compute_drive_raster_blocks_pub(
         .into_iter()
         .map(|(_, nm, bx, by, bw, bh, comp)| (nm, bx, by, bw, bh, comp))
         .collect())
+}
+
+/// Shared filtered channel rasterizer producing `(bx, by, bw, bh, zlib_bytes)` for one predicate.
+#[allow(clippy::too_many_arguments)]
+fn rasterize_filtered_channel<F>(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16], &[u8])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    size_area_ratio: &[f64],
+    raster: (usize, usize),
+    compress_level: u32,
+    sid_mask: u16,
+    pred: F,
+) -> Result<Option<(usize, usize, usize, usize, Vec<u8>)>, String>
+where
+    F: Fn(u16, u8) -> bool,
+{
+    let (rw, rh) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let die_w = (x1 - x0).max(1) as f64;
+    let die_h = (y1 - y0).max(1) as f64;
+    let pix_w = die_w / (rw as f64);
+    let pix_h = die_h / (rh as f64);
+    let inv_pix_w = (rw as f64) / die_w;
+    let inv_pix_h = (rh as f64) / die_h;
+    let pix_area = (pix_w * pix_h).max(1.0);
+    let (span_x, span_y) = chunk_span_dbu;
+    let q = pos_quantum_dbu;
+    let max_x_i = (rw as i32) - 1;
+    let max_y_i = (rh as i32) - 1;
+
+    let mut cov_buf = vec![0.0f32; rw * rh];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut min_px = rw as i32;
+    let mut max_px = -1i32;
+    let mut min_py = rh as i32;
+    let mut max_py = -1i32;
+
+    for &(cx, cy, xs, ys, sids, attrs) in chunks {
+        let has_attrs = attrs.len() == xs.len();
+        let base_x = (cx as i64) * span_x;
+        let base_y = (cy as i64) * span_y;
+        for i in 0..xs.len() {
+            let a = if has_attrs { attrs[i] } else { 0 };
+            if !pred(sids[i], a) {
+                continue;
+            }
+            let sid = (sids[i] & sid_mask) as usize;
+            if sid >= size_table_dbu.len() {
+                continue;
+            }
+            let (w_dbu, h_dbu) = size_table_dbu[sid];
+            let lx = (base_x + (xs[i] as i64) * q) as f64;
+            let ly = (base_y + (ys[i] as i64) * q) as f64;
+            if (w_dbu as f64) <= pix_w && (h_dbu as f64) <= pix_h {
+                let px = (((lx + ((w_dbu >> 1) as f64)) * inv_pix_w) as i32).clamp(0, max_x_i);
+                let py = (((ly + ((h_dbu >> 1) as f64)) * inv_pix_h) as i32).clamp(0, max_y_i);
+                let pidx = (py as usize) * rw + (px as usize);
+                if cov_buf[pidx] == 0.0 {
+                    touched.push(pidx);
+                }
+                cov_buf[pidx] = ((cov_buf[pidx] as f64) + size_area_ratio[sid]) as f32;
+                if px < min_px { min_px = px; }
+                if px > max_px { max_px = px; }
+                if py < min_py { min_py = py; }
+                if py > max_py { max_py = py; }
+            } else {
+                let rx = lx + (w_dbu as f64);
+                let ty = ly + (h_dbu as f64);
+                let px0 = ((lx * inv_pix_w) as i32).clamp(0, max_x_i);
+                let px1 = ((rx * inv_pix_w) as i32).clamp(0, max_x_i);
+                let py0 = ((ly * inv_pix_h) as i32).clamp(0, max_y_i);
+                let py1 = ((ty * inv_pix_h) as i32).clamp(0, max_y_i);
+                for py in py0..=py1 {
+                    let py_lo = (py as f64) * pix_h;
+                    let oy = ty.min(py_lo + pix_h) - ly.max(py_lo);
+                    if oy <= 0.0 {
+                        continue;
+                    }
+                    let row_off = (py as usize) * rw;
+                    for px in px0..=px1 {
+                        let px_lo = (px as f64) * pix_w;
+                        let ox = rx.min(px_lo + pix_w) - lx.max(px_lo);
+                        if ox > 0.0 {
+                            let pidx = row_off + (px as usize);
+                            if cov_buf[pidx] == 0.0 {
+                                touched.push(pidx);
+                            }
+                            cov_buf[pidx] = ((cov_buf[pidx] as f64) + (ox * oy) / pix_area) as f32;
+                        }
+                    }
+                }
+                if px0 < min_px { min_px = px0; }
+                if px1 > max_px { max_px = px1; }
+                if py0 < min_py { min_py = py0; }
+                if py1 > max_py { max_py = py1; }
+            }
+        }
+    }
+
+    if max_px < min_px || max_py < min_py {
+        return Ok(None);
+    }
+    let min_px_u = min_px as usize;
+    let min_py_u = min_py as usize;
+    let bw = (max_px - min_px + 1) as usize;
+    let bh = (max_py - min_py + 1) as usize;
+    let mut out = vec![0u8; bw * bh];
+    for pidx in touched {
+        let val = cov_buf[pidx] as f64;
+        if val > 0.0 {
+            let py = pidx / rw;
+            let px = pidx - py * rw;
+            let iv = (val * 255.0).round_ties_even() as i32;
+            out[(py - min_py_u) * bw + (px - min_px_u)] = iv.clamp(1, 255) as u8;
+        }
+    }
+    let comp = zlib_compress(&out, compress_level)?;
+    Ok(Some((min_px_u, min_py_u, bw, bh, comp)))
+}
+
+/// Compute pixel-aligned 4-channel cell-kind coverage raster (`comb`, `ff`, `lat`, `clk`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_kind_raster_blocks_pub(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16], &[u8])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Vec<(String, usize, usize, usize, usize, Vec<u8>)>, String> {
+    if !has_cell_kinds || chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (rw, rh) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let pix_area = (((x1 - x0).max(1) as f64 / rw as f64) * ((y1 - y0).max(1) as f64 / rh as f64)).max(1.0);
+    let size_area_ratio: Vec<f64> = size_table_dbu
+        .iter()
+        .map(|&(w, h)| ((w as f64) * (h as f64)) / pix_area)
+        .collect();
+    let per_ch: Result<Vec<Option<(String, usize, usize, usize, usize, Vec<u8>)>>, String> =
+        KIND_RASTER_CHANNELS
+            .par_iter()
+            .map(|&(ch_name, target_b)| {
+                let b_u = target_b as usize;
+                let res = rasterize_filtered_channel(
+                    chunks,
+                    die_bbox_dbu,
+                    chunk_span_dbu,
+                    pos_quantum_dbu,
+                    size_table_dbu,
+                    &size_area_ratio,
+                    raster,
+                    compress_level,
+                    CELL_PACK_SIZE_MASK,
+                    |sid, attr| classify_cell_kind_bucket(sid, attr, true, true) == b_u,
+                )?;
+                Ok(res.map(|(bx, by, bw, bh, comp)| (ch_name.to_string(), bx, by, bw, bh, comp)))
+            })
+            .collect();
+    Ok(per_ch?.into_iter().flatten().collect())
+}
+
+/// Compute on-demand Combi vs F/F split Vth raster blocks (512px max long side).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_kind_vt_raster_blocks_pub(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16], &[u8])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Vec<(String, usize, usize, usize, usize, Vec<u8>)>, String> {
+    if !has_cell_kinds || chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (rw, rh) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let pix_area = (((x1 - x0).max(1) as f64 / rw as f64) * ((y1 - y0).max(1) as f64 / rh as f64)).max(1.0);
+    let size_area_ratio: Vec<f64> = size_table_dbu
+        .iter()
+        .map(|&(w, h)| ((w as f64) * (h as f64)) / pix_area)
+        .collect();
+    let per_ch: Result<Vec<Option<(u8, String, usize, usize, usize, usize, Vec<u8>)>>, String> =
+        KIND_VT_RASTER_CHANNELS
+            .par_iter()
+            .map(|&(ch_name, is_ff, vt_target)| {
+                let target_b = if is_ff { 1usize } else { 0usize };
+                let res = rasterize_filtered_channel(
+                    chunks,
+                    die_bbox_dbu,
+                    chunk_span_dbu,
+                    pos_quantum_dbu,
+                    size_table_dbu,
+                    &size_area_ratio,
+                    raster,
+                    compress_level,
+                    CELL_PACK_SIZE_MASK,
+                    |sid, attr| {
+                        (attr & 0x0F) == vt_target
+                            && classify_cell_kind_bucket(sid, attr, true, true) == target_b
+                    },
+                )?;
+                Ok(res.map(|(bx, by, bw, bh, comp)| (vt_target, ch_name.to_string(), bx, by, bw, bh, comp)))
+            })
+            .collect();
+    let items: Vec<_> = per_ch?.into_iter().flatten().collect();
+    if !items.iter().any(|(vt, _, _, _, _, _, _)| *vt != 0) {
+        return Ok(Vec::new());
+    }
+    Ok(items
+        .into_iter()
+        .map(|(_, nm, bx, by, bw, bh, comp)| (nm, bx, by, bw, bh, comp))
+        .collect())
+}
+
+/// Compute on-demand Combi vs F/F split Drive raster blocks (512px max long side).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_kind_drive_raster_blocks_pub(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16], &[u8])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Vec<(String, usize, usize, usize, usize, Vec<u8>)>, String> {
+    if !has_cell_kinds || chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (rw, rh) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let pix_area = (((x1 - x0).max(1) as f64 / rw as f64) * ((y1 - y0).max(1) as f64 / rh as f64)).max(1.0);
+    let size_area_ratio: Vec<f64> = size_table_dbu
+        .iter()
+        .map(|&(w, h)| ((w as f64) * (h as f64)) / pix_area)
+        .collect();
+    let per_ch: Result<Vec<Option<(u8, String, usize, usize, usize, usize, Vec<u8>)>>, String> =
+        KIND_DRIVE_RASTER_CHANNELS
+            .par_iter()
+            .map(|&(ch_name, is_ff, drv_target)| {
+                let target_b = if is_ff { 1usize } else { 0usize };
+                let res = rasterize_filtered_channel(
+                    chunks,
+                    die_bbox_dbu,
+                    chunk_span_dbu,
+                    pos_quantum_dbu,
+                    size_table_dbu,
+                    &size_area_ratio,
+                    raster,
+                    compress_level,
+                    CELL_PACK_SIZE_MASK,
+                    |sid, attr| {
+                        let drv = (attr >> 4) & 0x07;
+                        let matched_drv = if drv_target == 0 { drv == 0 || drv > 4 } else { drv == drv_target };
+                        matched_drv && classify_cell_kind_bucket(sid, attr, true, true) == target_b
+                    },
+                )?;
+                Ok(res.map(|(bx, by, bw, bh, comp)| (drv_target, ch_name.to_string(), bx, by, bw, bh, comp)))
+            })
+            .collect();
+    let items: Vec<_> = per_ch?.into_iter().flatten().collect();
+    if !items.iter().any(|(d, _, _, _, _, _, _)| *d != 0) {
+        return Ok(Vec::new());
+    }
+    Ok(items
+        .into_iter()
+        .map(|(_, nm, bx, by, bw, bh, comp)| (nm, bx, by, bw, bh, comp))
+        .collect())
+}
+
+#[derive(Clone)]
+struct KindCompAcc {
+    counts: [u64; 4],
+    areas: [f64; 4],
+    vt_areas: [[f64; 9]; 4],
+    drv_areas: [[f64; 5]; 4],
+}
+
+impl Default for KindCompAcc {
+    fn default() -> Self {
+        Self {
+            counts: [0; 4],
+            areas: [0.0; 4],
+            vt_areas: [[0.0; 9]; 4],
+            drv_areas: [[0.0; 5]; 4],
+        }
+    }
+}
+
+impl KindCompAcc {
+    fn merge_from(&mut self, other: &KindCompAcc) {
+        for k in 0..4 {
+            self.counts[k] += other.counts[k];
+            self.areas[k] += other.areas[k];
+            for v in 0..9 {
+                self.vt_areas[k][v] += other.vt_areas[k][v];
+            }
+            for d in 0..5 {
+                self.drv_areas[k][d] += other.drv_areas[k][d];
+            }
+        }
+    }
+}
+
+/// Fast Rayon-parallel streaming composition aggregator over existing `DAFPCELL` v2/v3 chunks.
+/// Decodes only `size_idx` and optional `attr` arrays to compute exact global & per-node
+/// `comb / ff / lat / clk` counts, areas (`um2`), Vth breakdown, and Drive breakdown.
+#[pyfunction]
+#[pyo3(signature = (chunks, size_table_dbu, dbu, has_cell_kinds, has_cell_attrs, num_threads=4))]
+pub fn aggregate_cell_pack_composition_rs<'py>(
+    py: Python<'py>,
+    chunks: Vec<(usize, Vec<u8>, usize)>,
+    size_table_dbu: Vec<(i64, i64)>,
+    dbu: f64,
+    has_cell_kinds: bool,
+    has_cell_attrs: bool,
+    num_threads: usize,
+) -> PyResult<PyObject> {
+    let inv_dbu2 = 1.0 / (dbu.max(1.0) * dbu.max(1.0));
+    let size_area_um2: Vec<f64> = size_table_dbu
+        .iter()
+        .map(|&(w, h)| (w as f64) * (h as f64) * inv_dbu2)
+        .collect();
+    let sid_mask: u16 = if has_cell_kinds { CELL_PACK_SIZE_MASK } else { 0xFFFF };
+    let n_threads = num_threads.clamp(1, 16);
+
+    let agg_res = py.allow_threads(|| -> Result<(KindCompAcc, FxHashMap<usize, KindCompAcc>), String> {
+        let pool = build_pool(n_threads)?;
+        pool.install(|| {
+            let per_chunk: Result<Vec<(usize, KindCompAcc)>, String> = chunks
+                .par_iter()
+                .map(|(nid, comp_bytes, cell_count)| {
+                    let n = *cell_count;
+                    if n == 0 || comp_bytes.is_empty() {
+                        return Ok((*nid, KindCompAcc::default()));
+                    }
+                    let max_raw = n.saturating_mul(7).saturating_add(64);
+                    let mut dec = ZlibDecoder::new(comp_bytes.as_slice());
+                    let mut raw = Vec::with_capacity(n * if has_cell_attrs { 7 } else { 6 });
+                    let mut limited = dec.by_ref().take((max_raw + 1) as u64);
+                    limited.read_to_end(&mut raw).map_err(|e| format!("Chunk zlib decode failed: {e}"))?;
+                    if raw.len() > max_raw {
+                        return Err("Chunk decompressed payload exceeds expected cell-pack size".to_string());
+                    }
+                    let min_len = n * 6;
+                    if raw.len() < min_len {
+                        return Err(format!("Truncated chunk payload: {} < {}", raw.len(), min_len));
+                    }
+                    let chunk_has_attrs = has_cell_attrs && raw.len() >= n * 7;
+                    let sid_base = n * 4;
+                    let attr_base = n * 6;
+                    let mut acc = KindCompAcc::default();
+                    let st_len = size_area_um2.len();
+                    for i in 0..n {
+                        let off = sid_base + i * 2;
+                        let raw_sid = u16::from_le_bytes([raw[off], raw[off + 1]]);
+                        let sid = (raw_sid & sid_mask) as usize;
+                        if sid >= st_len {
+                            continue;
+                        }
+                        let area = size_area_um2[sid];
+                        let attr = if chunk_has_attrs { raw[attr_base + i] } else { 0 };
+                        let kb = classify_cell_kind_bucket(raw_sid, attr, has_cell_kinds, chunk_has_attrs);
+                        acc.counts[kb] += 1;
+                        acc.areas[kb] += area;
+                        if chunk_has_attrs {
+                            let vt = (attr & 0x0F) as usize;
+                            acc.vt_areas[kb][if vt <= 8 { vt } else { 0 }] += area;
+                            let drv = ((attr >> 4) & 0x07) as usize;
+                            acc.drv_areas[kb][if drv <= 4 { drv } else { 0 }] += area;
+                        }
+                    }
+                    Ok((*nid, acc))
+                })
+                .collect();
+            let items = per_chunk?;
+            let mut totals = KindCompAcc::default();
+            let mut by_node: FxHashMap<usize, KindCompAcc> = FxHashMap::default();
+            for (nid, acc) in items {
+                totals.merge_from(&acc);
+                by_node.entry(nid).or_default().merge_from(&acc);
+            }
+            Ok((totals, by_node))
+        })
+    });
+
+    let (totals, by_node) = agg_res.map_err(PyValueError::new_err)?;
+    let acc_to_py = |acc: &KindCompAcc| -> PyResult<PyObject> {
+        let d = PyDict::new(py);
+        d.set_item("counts", acc.counts.to_vec())?;
+        d.set_item("areas", acc.areas.to_vec())?;
+        d.set_item(
+            "vt_areas",
+            acc.vt_areas.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "drv_areas",
+            acc.drv_areas.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+        )?;
+        Ok(d.unbind().into_any())
+    };
+    let out = PyDict::new(py);
+    out.set_item("totals", acc_to_py(&totals)?)?;
+    let py_nodes = PyDict::new(py);
+    for (nid, acc) in &by_node {
+        py_nodes.set_item(*nid, acc_to_py(acc)?)?;
+    }
+    out.set_item("nodes", py_nodes)?;
+    Ok(out.unbind().into_any())
 }
 
 struct NodeInput {
