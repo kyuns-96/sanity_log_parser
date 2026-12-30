@@ -1982,8 +1982,8 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           question: '새 블랙박스의 이름과 크기(예: 600×500µm)를 선택하거나 입력해 주세요.',
           reason: 'missing_parameter',
           options: [
-            { label: "u_new_blk (600×500µm)", value: "블랙박스 'u_new_blk' 600x500 추가해줘" },
-            { label: "u_npu (800×600µm)", value: "블랙박스 'u_npu' 800x600 추가해줘" },
+            { label: "u_new_blk (600×500µm)", value: /* i18n-ignore */ "블랙박스 'u_new_blk' 600x500 추가해줘" },
+            { label: "u_npu (800×600µm)", value: /* i18n-ignore */ "블랙박스 'u_npu' 800x600 추가해줘" },
           ],
           allow_free_text: true,
         },
@@ -2032,7 +2032,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           question: '어떤 블록들을 정렬할까요?',
           reason: 'ambiguous_target',
           options: [
-            { label: `전체 잠금 해제 블록 ${edge} 정렬`, value: `전체 블록 ${edge} 정렬해줘` },
+            { label: `전체 잠금 해제 블록 ${edge} 정렬`, value: /* i18n-ignore */ `전체 블록 ${edge} 정렬해줘` },
           ],
           allow_free_text: true,
         },
@@ -2063,7 +2063,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           question: '어떤 블록들을 쌓을까요?',
           reason: 'ambiguous_target',
           options: [
-            { label: `전체 블록 ${axis === 'x' ? '가로' : '세로'} ${gapUm}µm 간격 쌓기`, value: `전체 블록 ${axis === 'x' ? '가로' : '세로'}로 ${gapUm}um 간격으로 쌓아줘` },
+            { label: `전체 블록 ${axis === 'x' ? '가로' : '세로'} ${gapUm}µm 간격 쌓기`, value: /* i18n-ignore */ `전체 블록 ${axis === 'x' ? '가로' : '세로'}로 ${gapUm}um 간격으로 쌓아줘` },
           ],
           allow_free_text: true,
         },
@@ -2129,7 +2129,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           reason: 'ambiguous_target',
           options: (plan?.subblocks || []).slice(0, 5).map(s => ({
             label: `${s.inst_name} (${pct}% 자동 맞춤)`,
-            value: `${s.inst_name} target util ${pct}%로 자동 맞춤해줘`,
+            value: /* i18n-ignore */ `${s.inst_name} target util ${pct}%로 자동 맞춤해줘`,
           })),
           allow_free_text: true,
         },
@@ -2164,10 +2164,10 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           question: '어느 블록을 실제 DB로 교체할까요?',
           reason: 'ambiguous_target',
           options: [
-            { label: '실제 DB 있는 전체 Sub-block 일괄 교체', value: '전체 블록 실제 DB로 교체해줘' },
+            { label: '실제 DB 있는 전체 Sub-block 일괄 교체', value: /* i18n-ignore */ '전체 블록 실제 DB로 교체해줘' },
             ...(plan?.subblocks || []).filter(s => s.kind === 'subblock').slice(0, 4).map(s => ({
               label: `${s.inst_name} 실제 DB 교체`,
-              value: `${s.inst_name} 실제 DB로 교체해줘`,
+              value: /* i18n-ignore */ `${s.inst_name} 실제 DB로 교체해줘`,
             })),
           ],
           allow_free_text: true,
@@ -2228,7 +2228,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           reason: 'ambiguous_target',
           options: (plan?.subblocks || []).slice(0, 5).map(s => ({
             label: `${s.inst_name} 90° 회전`,
-            value: `${s.inst_name} 90도 회전해줘`,
+            value: /* i18n-ignore */ `${s.inst_name} 90도 회전해줘`,
           })),
           allow_free_text: true,
         },
@@ -2258,12 +2258,12 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!targetSb || (!absM && (!distM || !hasDir))) {
       const opts = targetSb
         ? [
-            { label: `${targetSb.inst_name} 오른쪽 +100µm`, value: `${targetSb.inst_name} 오른쪽으로 100um 이동해줘` },
-            { label: `${targetSb.inst_name} 위로 +100µm`, value: `${targetSb.inst_name} 위로 100um 이동해줘` },
+            { label: `${targetSb.inst_name} 오른쪽 +100µm`, value: /* i18n-ignore */ `${targetSb.inst_name} 오른쪽으로 100um 이동해줘` },
+            { label: `${targetSb.inst_name} 위로 +100µm`, value: /* i18n-ignore */ `${targetSb.inst_name} 위로 100um 이동해줘` },
           ]
         : (plan?.subblocks || []).slice(0, 4).map(s => ({
             label: `${s.inst_name} 오른쪽 +100µm`,
-            value: `${s.inst_name} 오른쪽으로 100um 이동해줘`,
+            value: /* i18n-ignore */ `${s.inst_name} 오른쪽으로 100um 이동해줘`,
           }))
       return {
         mode: 'clarify',
@@ -2314,7 +2314,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
           reason: targetSb ? 'missing_parameter' : 'ambiguous_target',
           options: (plan?.subblocks || []).slice(0, 4).map(s => ({
             label: `${s.inst_name} 1.1배 확대`,
-            value: `${s.inst_name} 1.1배 키워줘`,
+            value: /* i18n-ignore */ `${s.inst_name} 1.1배 키워줘`,
           })),
           allow_free_text: true,
         },
@@ -2352,9 +2352,9 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       question: '어떤 TOP Planning 작업을 실행할까요?',
       reason: 'ambiguous_target',
       options: [
-        { label: '현재 TOP 계획 전체 진단', value: '전체 진단해줘' },
-        { label: '포트 자동 매칭 실행', value: '포트 자동 매칭 돌려줘' },
-        { label: 'AXI 버스만 보기', value: 'AXI 버스만 보여줘' },
+        { label: '현재 TOP 계획 전체 진단', value: /* i18n-ignore */ '전체 진단해줘' },
+        { label: '포트 자동 매칭 실행', value: /* i18n-ignore */ '포트 자동 매칭 돌려줘' },
+        { label: 'AXI 버스만 보기', value: /* i18n-ignore */ 'AXI 버스만 보여줘' },
       ],
       allow_free_text: true,
     },

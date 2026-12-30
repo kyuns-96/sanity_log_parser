@@ -18,6 +18,7 @@ import { ClusterPanel } from './ClusterPanel'
 import { RawEvidence } from './RawEvidence'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
+import { LanguageToggle } from '@/components/layout/LanguageToggle'
 import { SidebarModeSwitch } from '@/components/layout/SidebarModeSwitch'
 import { SidebarResizer, useSidebarLayout } from '@/components/layout/SidebarResizer'
 import { modeUrl, useDashboardNavigation, useDashboardSidebarState } from '@/lib/dashboardMode'
@@ -240,7 +241,7 @@ export default function App({ routePage, initialAuth, initialLegacy = false, onE
       <div className="sidebar-footer"><div className="avatar">{session.reviewer.slice(0, 1)}</div><div><strong>{session.reviewer}</strong><small>{session.writable ? '검토자' : '읽기 전용'}</small></div><Button variant="ghost" size="icon-sm" aria-label="연결 종료" disabled={busy} onClick={logout}><LogOut size={17} /></Button></div>
       {!collapsed && !isMobile && <SidebarResizer layout={sidebarLayout} />}
     </aside>}
-    <div className="main-shell" style={atlas ? { marginLeft: 0, width: '100%' } : undefined} inert={!atlas && isMobile && mobile} aria-hidden={!atlas && isMobile && mobile}>{!atlas && <header className="topbar"><div className="breadcrumb"><button ref={triggerRef} className="mobile-menu" aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="workspace-menu" onClick={() => setMobile(true)}><Menu /></button><span>Design Atlas</span><ChevronRight size={13} /><strong>Sanity 검토</strong></div><div className="topbar-right"><ColorModeControl />{readySSO && <PersonalAiToken key={session.user_id} />}<span className="connection"><span className="online-dot" />연결됨</span><Separator orientation="vertical" /><span className="avatar avatar-small">{session.reviewer.slice(0, 1)}</span></div></header>}
+    <div className="main-shell" style={atlas ? { marginLeft: 0, width: '100%' } : undefined} inert={!atlas && isMobile && mobile} aria-hidden={!atlas && isMobile && mobile}>{!atlas && <header className="topbar"><div className="breadcrumb"><button ref={triggerRef} className="mobile-menu" aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="workspace-menu" onClick={() => setMobile(true)}><Menu /></button><span>Design Atlas</span><ChevronRight size={13} /><strong>Sanity 검토</strong></div><div className="topbar-right"><LanguageToggle /><ColorModeControl />{readySSO && <PersonalAiToken key={session.user_id} />}<span className="connection"><span className="online-dot" />연결됨</span><Separator orientation="vertical" /><span className="avatar avatar-small">{session.reviewer.slice(0, 1)}</span></div></header>}
     <main className="workspace" id="workspace-main" tabIndex={-1}>
       {atlas && <div className="notice-banner" role="status"><FileSearch size={16} /><span>기존 접수 실행 대장은 프로젝트·블록·버전 필터를 지원하지 않습니다. 현재 계정에 허용된 실행을 표시합니다.</span><Button variant="outline" size="sm" onClick={() => { if (onExitLegacy) onExitLegacy(); else setLegacyReview(false) }}>선택 범위의 Sanity 수신 대장으로 돌아가기</Button></div>}
       {(!session.writable || readySSO && detail && !canReview) && <div className="notice-banner" role="status"><LockKeyhole size={16} />{readySSO ? '현재 결과는 조회만 가능합니다. 검토하려면 해당 프로젝트의 멤버 권한이 필요합니다.' : '읽기 전용 세션입니다. 검토와 수신 작업은 비활성화됩니다.'}</div>}

@@ -692,7 +692,7 @@ export async function executeViewCellsAndColoringAction(
           record(false, '스타일을 변경할 색칠 레이어가 없습니다.')
           return
         }
-        const applyAll = !targetStr || targetStr === '*' || targetStr.toLowerCase() === 'all' || targetStr === '전체'
+        const applyAll = !targetStr || targetStr === '*' || targetStr.toLowerCase() === 'all' || targetStr === /* i18n-ignore */ '전체'
         const m = applyAll ? null : compileWildcardMatcher(targetStr)
         const matchesStyle = (l: ModuleLayer) => applyAll
           || l.path.toLowerCase() === targetStr.toLowerCase()

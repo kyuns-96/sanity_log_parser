@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { BookOpen, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
+import { LanguageToggle } from '@/components/layout/LanguageToggle'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
@@ -145,6 +146,7 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
           onMouseLeave={hideRailTooltip}
         >{auth.session.reviewer.slice(0, 2)}</span>
         <div><strong>{auth.session.reviewer}</strong><small>{modeLabel}</small></div>
+        <LanguageToggle />
         <ColorModeControl />
         <button
           disabled={auth.signingOut}

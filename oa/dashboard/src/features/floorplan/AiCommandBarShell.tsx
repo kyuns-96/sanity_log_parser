@@ -8,6 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { getLanguage } from '@/lib/i18n'
 import {
   AlertTriangle,
   Ban,
@@ -960,7 +961,7 @@ export function AiCommandBarShell<
         })
         const contextDigest = buildContextDigest()
         const payload: Record<string, unknown> = {
-          message: text,
+          message: getLanguage() === 'en' ? `${text}\n\n(Write every user-facing text in English.)` : text,
           workspace_mode: workspaceMode,
           context_digest: contextDigest,
           conversation_history: history,

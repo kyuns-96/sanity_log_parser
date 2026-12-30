@@ -780,13 +780,13 @@ export function resolveRoutingLayerId(store: RoutingPackStore | null, spec?: str
     return store.layerById.has(spec) ? spec : store.getDefaultLayerId()
   }
   const s = spec.trim().toLowerCase()
-  if (!s || s === 'all' || s === '전체') {
+  if (!s || s === 'all' || s === /* i18n-ignore */ '전체') {
     return store.index.layers.find(l => l.kind === 'all')?.id ?? store.getDefaultLayerId()
   }
-  if (s === 'h' || s === 'horizontal' || s === '가로' || s === '수평') {
+  if (s === 'h' || s === 'horizontal' || s === /* i18n-ignore */ '가로' || s === /* i18n-ignore */ '수평') {
     return store.index.layers.find(l => l.kind === 'horizontal')?.id ?? store.getDefaultLayerId()
   }
-  if (s === 'v' || s === 'vertical' || s === '세로' || s === '수직') {
+  if (s === 'v' || s === 'vertical' || s === /* i18n-ignore */ '세로' || s === /* i18n-ignore */ '수직') {
     return store.index.layers.find(l => l.kind === 'vertical')?.id ?? store.getDefaultLayerId()
   }
   const exact = store.index.layers.find(l => l.name.toLowerCase() === s)
@@ -805,7 +805,7 @@ export function resolveRoutingLayerId(store: RoutingPackStore | null, spec?: str
 export function resolveClockId(store: CtsPackStore | null, query?: string | null): number | null {
   if (!store || !query) return null
   const q = query.trim().toLowerCase()
-  if (!q || q === 'all' || q === '전체') return null
+  if (!q || q === 'all' || q === /* i18n-ignore */ '전체') return null
   for (const clk of store.index.clocks) {
     if (clk.name.toLowerCase() === q) return clk.id
   }
@@ -895,14 +895,14 @@ export function resolveVersionByStepOrId(
   if (!queryText) return null
   const s = queryText.toLowerCase().replace(/번$/, '').trim()
 
-  if (s === 'current' || s === '현재' || s === '지금') {
+  if (s === 'current' || s === /* i18n-ignore */ '현재' || s === /* i18n-ignore */ '지금') {
     if (!host.selectedFpId) return null
     const cur = host.versions.find(v => v.id === host.selectedFpId)
     return { id: host.selectedFpId, label: cur ? formatVersionLabel(cur) : (host.detail?.fp_version?.fp_ver || host.selectedFpId) }
   }
 
   // Handle relative "prev" / "이전" step
-  if (s === 'prev' || s === 'previous' || s === '이전' || s === '직전') {
+  if (s === 'prev' || s === 'previous' || s === /* i18n-ignore */ '이전' || s === /* i18n-ignore */ '직전') {
     const siblings = host.detail?.sibling_steps || []
     const idx = siblings.findIndex(st => st.id === host.selectedFpId)
     if (idx > 0) {

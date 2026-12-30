@@ -161,7 +161,7 @@ export function TopAiCommandBar({
 
   const quickPrompts = useMemo(() => {
     if (sortingDrawing) {
-      return ['추정 모두 확정', '꺼 둔 레이어 보이기', '되돌려', '계획에 적용'].map(prompt => ({ label: prompt, prompt }))
+      return [/* i18n-ignore */ '추정 모두 확정', /* i18n-ignore */ '꺼 둔 레이어 보이기', /* i18n-ignore */ '되돌려', /* i18n-ignore */ '계획에 적용'].map(prompt => ({ label: prompt, prompt }))
     }
     const focusName = selectedInst || 'u_gpu'
     return [
