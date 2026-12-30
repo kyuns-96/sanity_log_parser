@@ -11,6 +11,7 @@ import { type PtTimingPath } from '../ptTiming'
 import type { CellNamePackStore } from '../cellNamePack'
 import { KIND_LABEL, TOOL_HINT, type CanvasTool } from './types'
 import { formatUm } from './helpers'
+import { useTranslation } from 'react-i18next'
 
 export interface FloorplanCanvasFooterProps {
   isOffscreenCapture: boolean
@@ -69,6 +70,7 @@ export function FloorplanCanvasFooter({
   ptPaths,
   handleApplyPtPaths,
 }: FloorplanCanvasFooterProps) {
+  const { t } = useTranslation()
   return (
     <>
       {!isOffscreenCapture && (
@@ -85,9 +87,9 @@ export function FloorplanCanvasFooter({
         <div className="fp-readout">
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
           {densityDeltaResult ? (
-            <span className="fp-readout-density">Δ 밀도 <b ref={densityReadoutRef}>—</b></span>
+            <span className="fp-readout-density">{t('Δ 밀도')} <b ref={densityReadoutRef}>—</b></span>
           ) : routingHeatmapResult ? (
-            <span className="fp-readout-density">배선({routingHeatmapResult.layer.name}) <b ref={densityReadoutRef}>—</b></span>
+            <span className="fp-readout-density">{t('배선({{name}})', { name: routingHeatmapResult.layer.name })} <b ref={densityReadoutRef}>—</b></span>
           ) : densityMapResult ? (
             <span className="fp-readout-density">
               {densityMapResult.vtBreakdown
@@ -104,30 +106,30 @@ export function FloorplanCanvasFooter({
               className={`fp-lod-badge ${vtCellsActive || gpuHeatmapKind !== 'none' || cellRenderMode === 'cells' ? 'is-detail' : cellRenderMode === 'coverage' ? 'is-regional' : ''}`}
               title={
                 vtCellsActive || (gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'vt_ratio')
-                  ? 'DAFPCELL v3 개별 Std-cell Vth 컬러링 모드 (줌아웃: 고해상도 Vth 래스터 · 줌인: GPU 실시간 → 개별 셀 Vth)'
+                  ? t('DAFPCELL v3 개별 Std-cell Vth 컬러링 모드 (줌아웃: 고해상도 Vth 래스터 · 줌인: GPU 실시간 → 개별 셀 Vth)')
                   : gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'drive_strength'
-                    ? 'DAFPCELL v3 개별 Std-cell Drive Strength 컬러링 모드 (줌아웃: 고해상도 Drive 래스터 · 줌인: GPU 실시간 → 개별 셀 Drive)'
+                    ? t('DAFPCELL v3 개별 Std-cell Drive Strength 컬러링 모드 (줌아웃: 고해상도 Drive 래스터 · 줌인: GPU 실시간 → 개별 셀 Drive)')
                     : gpuHeatmapKind === 'gpu_heatmap'
-                      ? 'WebGL2 GPU 뷰포트 해상도 실시간 합성 히트맵 (확대 시 실제 Std-cell 좌표에서 실시간 합성)'
-                      : '실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)'
+                      ? t('WebGL2 GPU 뷰포트 해상도 실시간 합성 히트맵 (확대 시 실제 Std-cell 좌표에서 실시간 합성)')
+                      : t('실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)')
               }
             >
               {vtCellsActive || (gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'vt_ratio') ? (
-                <>셀 뷰 <b>Vth 셀</b></>
+                <>{t('셀 뷰')} <b>{t('Vth 셀')}</b></>
               ) : gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'drive_strength' ? (
-                <>셀 뷰 <b>Drive 셀</b></>
+                <>{t('셀 뷰')} <b>{t('Drive 셀')}</b></>
               ) : gpuHeatmapKind === 'gpu_heatmap' ? (
-                <>셀 뷰 <b>GPU 맵</b></>
+                <>{t('셀 뷰')} <b>{t('GPU 맵')}</b></>
               ) : cellRenderMode === 'cells' ? (
-                <>셀 뷰 <b>셀</b></>
+                <>{t('셀 뷰')} <b>{t('셀')}</b></>
               ) : cellRenderMode === 'coverage' ? (
-                <>셀 뷰 <b>L0 개요</b></>
+                <>{t('셀 뷰')} <b>{t('L0 개요')}</b></>
               ) : (
-                <>셀 팩 <b>{cellPackStore.index.totals.cell_count.toLocaleString()}</b></>
+                <>{t('셀 팩')} <b>{cellPackStore.index.totals.cell_count.toLocaleString()}</b></>
               )}
             </span>
           ) : (
-            <span className={`fp-lod-badge is-${lod}`} title="줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다">LOD <b>{LOD_LABEL[lod]}</b></span>
+            <span className={`fp-lod-badge is-${lod}`} title={t('줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다')}>LOD <b>{LOD_LABEL[lod]}</b></span>
           )}
           <span><b ref={zoomPctRef}>{Math.round(view.zoom * 100).toLocaleString()}</b>%</span>
         </div>

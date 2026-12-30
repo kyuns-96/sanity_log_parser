@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatKoNumber as n } from '@/lib/utils'
+import { useTranslation } from 'react-i18next'
 
 export interface PaginationBarProps {
   offset: number
@@ -25,8 +26,9 @@ export function PaginationBar({
   disabled = false,
   statusText,
 }: PaginationBarProps) {
-  const prevLabel = label ? `이전 ${label} 페이지` : '이전 페이지'
-  const nextLabel = label ? `다음 ${label} 페이지` : '다음 페이지'
+  const { t } = useTranslation()
+  const prevLabel = label ? t('이전 {{label}} 페이지', { label }) : t('이전 페이지')
+  const nextLabel = label ? t('다음 {{label}} 페이지', { label }) : t('다음 페이지')
   const summary = statusText
     ?? (total === null
       ? '— / —'

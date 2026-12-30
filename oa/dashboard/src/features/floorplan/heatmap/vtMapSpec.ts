@@ -7,6 +7,7 @@ import type { CellPackStore } from '../cellPack'
 import type { ComputedDensityMap } from '../densityMap'
 import type { FloorplanMetricsData, FloorplanScene } from '../floorplanApi'
 import { pickVthDetailPct, sampleColorRampInto } from '../heatmapRasterCommon'
+import i18n from '@/lib/i18n'
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
 export type VtDetailKey = 'lvt' | 'lvt_llp' | 'rvt' | 'rvt_llp' | 'hvt' | 'hvt_llp'
@@ -187,8 +188,8 @@ export function buildVtLegendSpec(
         targetStopPct: 58,
         ticks: [
           { label: '0%' },
-          { label: `근접 ${formatVtPct(nearPct)}%` },
-          { label: `목표 ${formatVtPct(targetPct)}%`, isTarget: true },
+          { label: i18n.t('근접 {{nearPct}}%', { nearPct: formatVtPct(nearPct) }) },
+          { label: i18n.t('목표 {{targetPct}}%', { targetPct: formatVtPct(targetPct) }), isTarget: true },
           { label: hiLabel },
         ],
       }
@@ -206,8 +207,8 @@ export function buildVtLegendSpec(
         targetStopPct: 58,
         ticks: [
           { label: '0%' },
-          { label: `근접 ${formatVtPct(nearPct)}%` },
-          { label: `목표 ${formatVtPct(targetPct)}%`, isTarget: true },
+          { label: i18n.t('근접 {{nearPct}}%', { nearPct: formatVtPct(nearPct) }) },
+          { label: i18n.t('목표 {{targetPct}}%', { targetPct: formatVtPct(targetPct) }), isTarget: true },
           { label: hiLabel },
         ],
       }
@@ -234,8 +235,8 @@ export function buildVtLegendSpec(
     ticks: [
       { label: 'HVT' },
       { label: 'RVT' },
-      { label: `근접 ${formatVtPct(nearPct)}%` },
-      { label: `목표 ${formatVtPct(targetPct)}%`, isTarget: true },
+      { label: i18n.t('근접 {{nearPct}}%', { nearPct: formatVtPct(nearPct) }) },
+      { label: i18n.t('목표 {{targetPct}}%', { targetPct: formatVtPct(targetPct) }), isTarget: true },
       { label: hiLabel },
     ],
   }

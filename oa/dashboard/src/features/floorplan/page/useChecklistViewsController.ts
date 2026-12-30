@@ -12,6 +12,7 @@ import { createInitialWindowTab, type ViewerTabRecord } from './pageHelpers'
 import { type OffscreenCaptureHostHandle } from './OffscreenCaptureHost'
 import { buildDefaultHardMacroView } from './checklistViewDefaults'
 import { captureAllChecklistViewsOffscreen } from './checklistCapture'
+import { useTranslation } from 'react-i18next'
 
 export interface UseChecklistViewsControllerParams {
   flushActiveTabSnapshot: (tabs: ViewerTabRecord[], activeId: string, opts?: { skipWindowSnapshot?: boolean; }) => { tabs: ViewerTabRecord[]; checklistViews: Record<string, ChecklistViewConfig[]>; customViews: ChecklistViewConfig[]; }
@@ -116,6 +117,7 @@ export function useChecklistViewsController({
   canvasHandleRef,
   activeChecklistTpl,
 }: UseChecklistViewsControllerParams) {
+  const { t } = useTranslation()
   function handleSelectChecklistView(
     itemId: string,
     viewId: string,
@@ -237,7 +239,7 @@ export function useChecklistViewsController({
     setInspectorTab('review')
     const itemIdx = activeChecklistItems.findIndex(i => i.id === itemId)
     if (itemIdx >= 0) setWizardStep(itemIdx)
-    setNotice(`'${itemTitle}' 항목에 Cell 뷰어 뷰 '${newView.caption}'을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.`)
+    setNotice(t('\'{{itemTitle}}\' 항목에 Cell 뷰어 뷰 \'{{caption}}\'을 추가했습니다. 도면을 원하는 위치로 맞추면 자동 저장됩니다.', { itemTitle, caption: newView.caption }))
     return newView
   }
 
@@ -345,7 +347,7 @@ export function useChecklistViewsController({
     setInspectorTab('review')
     setInspectorWidthOverride('auto')
     setWizardStep('summary')
-    setNotice(`Confluence Floorplan 추가 뷰 '${caption}'을 추가했습니다. 도면 변경은 자동 반영됩니다.`)
+    setNotice(t('Confluence Floorplan 추가 뷰 \'{{caption}}\'을 추가했습니다. 도면 변경은 자동 반영됩니다.', { caption }))
     return newView
   }
 

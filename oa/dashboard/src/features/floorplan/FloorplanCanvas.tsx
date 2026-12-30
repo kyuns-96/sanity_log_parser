@@ -57,6 +57,7 @@ import { FloorplanCanvasHeader } from './canvas/FloorplanCanvasHeader'
 import { FloorplanSvgWorld } from './canvas/FloorplanSvgWorld'
 import { FloorplanStageOverlays } from './canvas/FloorplanStageOverlays'
 import { FloorplanCanvasFooter } from './canvas/FloorplanCanvasFooter'
+import { useTranslation } from 'react-i18next'
 
 export type {
   ActiveChecklistBanner, CanvasAuxStateSnapshot, CanvasCameraSnapshot, CanvasCaptureFn,
@@ -281,6 +282,7 @@ export function FloorplanCanvas({
   selectedBlockageId: controlledSelectedBlockageId, onSelectBlockage: onSelectBlockageProp,
   blockageDrawKind: controlledBlockageDrawKind, onBlockageDrawKindChange: onBlockageDrawKindChangeProp,
 }: FloorplanCanvasProps) {
+  const { t } = useTranslation()
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDarkTheme = colorTheme === 'dark'
@@ -698,7 +700,7 @@ export function FloorplanCanvas({
     cellOpacity, cellBlurStrength, cellLabelMode, groupPillOffsets, setGroupPillOffsets,
     groupFlowArcOffsets, setGroupFlowArcOffsets, hoveredModule, setHoveredModule, moduleLayers,
     setHoveredName, setHoveredPinId, setSelectedSet, overrides, userBlockages, userBounds, versionKey, histRef, setHistTick,
-    onEditsDeleted: what => setHistoryNotice(canWrite ? `${what} 삭제 · ${shortcutLabel('mod+Z')}로 되돌리기` : ''),
+    onEditsDeleted: what => setHistoryNotice(canWrite ? t('{{what}} 삭제 · {{shortcutLabel}}로 되돌리기', { what, shortcutLabel: shortcutLabel('mod+Z') }) : ''),
     setRulerState, resetRulerToolTransient, resetFlowInteractionState, utilDraftStore,
     stageRef, subbarRef, dragRef, currentViewStateRef, emitViewStateFnRef, stopArrowPanFnRef,
     cameraMovingUntilRef, clearHoveredCellFnRef, onViewStateChange, onCameraChange,
@@ -966,7 +968,7 @@ export function FloorplanCanvas({
 
   // Derived UI layout flags & z-indices
   const baseLayerItems = allowReviewTools ? LAYER_ITEMS : LAYER_ITEMS.filter(item => item.key !== 'reviewPins' && item.key !== 'datapaths')
-  const layerItems = compareScene ? [...baseLayerItems, { key: 'diffOverlay' as const, label: `이전 버전 윤곽 (${compareScene.fp_ver})` }] : baseLayerItems
+  const layerItems = compareScene ? [...baseLayerItems, { key: 'diffOverlay' as const, label: t('이전 버전 윤곽 ({{fpVer}})', { fpVer: compareScene.fp_ver }) }] : baseLayerItems
   const layersOn = layerItems.filter(item => layers[item.key]).length
   const hasWarnings = sandbox.outOfBounds.size > 0 || sandbox.overlapping.size > 0
   const hasModLegend = Boolean(cellPackStore && cellLegendItems.length > 0) || Boolean(!cellPackStore && moduleShapes.length > 0) || Boolean(!ctsActive && colorBy === 'bist' && bistVisualGroups.length > 0)

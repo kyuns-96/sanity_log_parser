@@ -13,6 +13,7 @@ import { cornerSpecId, type CornerSpec, type TrackingOverviewData } from '../tra
 import { BlockExpectationsSection } from './BlockExpectationsSection'
 import { CornerChipListEditor } from './CornerChipListEditor'
 import { formatBlockBaselineVersion, parseCornerSpecList, uploadMatchesCorner, versionEcoNumbers } from './trackingUtils'
+import { useTranslation } from 'react-i18next'
 
 interface BlockTrackingConfigCardProps {
   auth: Auth
@@ -45,6 +46,7 @@ export function BlockTrackingConfigCard({
   runAction,
   onReload,
 }: BlockTrackingConfigCardProps) {
+  const { t } = useTranslation()
   const [selectedBlockId, setSelectedBlockId] = useState(initialBlockId || '')
   useEffect(() => {
     if (initialBlockId) setSelectedBlockId(initialBlockId)
@@ -144,7 +146,7 @@ export function BlockTrackingConfigCard({
   }, [uploads, blockKind, areaProjectId, baselineAreaProjectId, selectedBlockId, baselineBlockId, baselineVersionId])
 
   async function saveBlockSettings() {
-    if (!selectedBlockId) throw new Error('설정할 블록을 선택하세요.')
+    if (!selectedBlockId) throw new Error(t('설정할 블록을 선택하세요.'))
     const resolvedMap: Record<string, string> = {}
     for (const c of effectiveBlockCorners) {
       const cid = cornerSpecId(c)
@@ -177,11 +179,11 @@ export function BlockTrackingConfigCard({
   }
 
   return (
-    <section className="panel" aria-label="블록별 비교 기준 및 담당자">
+    <section className="panel" aria-label={t('블록별 비교 기준 및 담당자')}>
       <div className="section-heading">
         <div>
-          <h2>블록별 비교 기준 (NET_VER · REVISION) · 담당자</h2>
-          <p>블록 행을 선택해 기준 블록, 기준 NET_VER·REVISION, 결과 메일 담당자를 설정하세요. 선택한 기준 버전의 코너 CSV가 자동으로 연결됩니다.</p>
+          <h2>{t('블록별 비교 기준 (NET_VER · REVISION) · 담당자')}</h2>
+          <p>{t('블록 행을 선택해 기준 블록, 기준 NET_VER·REVISION, 결과 메일 담당자를 설정하세요. 선택한 기준 버전의 코너 CSV가 자동으로 연결됩니다.')}</p>
         </div>
       </div>
 
@@ -189,11 +191,11 @@ export function BlockTrackingConfigCard({
         <table>
           <thead>
             <tr>
-              <th>블록</th>
-              <th>기준 블록</th>
-              <th>기준 NET_VER · REVISION</th>
-              <th>담당자 메일</th>
-              <th>자동 분석</th>
+              <th>{t('블록')}</th>
+              <th>{t('기준 블록')}</th>
+              <th>{t('기준 NET_VER · REVISION')}</th>
+              <th>{t('담당자 메일')}</th>
+              <th>{t('자동 분석')}</th>
             </tr>
           </thead>
           <tbody>
@@ -205,8 +207,8 @@ export function BlockTrackingConfigCard({
               const kind = text(cfg.comparison_kind)
               const baseBlk = baselineProject?.blocks.find(b => b.area_id === text(cfg.baseline_block_id))
               const baseLabel = kind === 'previous_version'
-                ? '같은 블록 이전 버전'
-                : baseBlk ? `${baselineProject?.name} · ${baseBlk.name}` : '미지정'
+                ? t('같은 블록 이전 버전')
+                : baseBlk ? `${baselineProject?.name} · ${baseBlk.name}` : t('미지정')
               const baseVerLabel = formatBlockBaselineVersion(cfg, bid, project, baselineProject)
               const recips = array(cfg.recipients).map(text).filter(Boolean)
               const isEnabled = cfg.enabled !== false
@@ -216,15 +218,15 @@ export function BlockTrackingConfigCard({
                     <strong>{block.name}</strong>
                     {isFc && <span className="side-tag">Full-chip</span>}
                   </td>
-                  <td className={baseLabel === '미지정' ? 'text-muted' : ''}>{baseLabel}</td>
-                  <td className={baseVerLabel === '미지정' ? 'text-muted' : 'tracking-version-tag'}>{baseVerLabel}</td>
-                  <td className={!recips.length ? 'text-muted' : ''}>{recips.length ? recips.join(', ') : '미지정'}</td>
-                  <td><Badge value={isEnabled ? '사용' : '제외'} /></td>
+                  <td className={baseLabel === t('미지정') ? 'text-muted' : ''}>{baseLabel}</td>
+                  <td className={baseVerLabel === t('미지정') ? 'text-muted' : 'tracking-version-tag'}>{baseVerLabel}</td>
+                  <td className={!recips.length ? 'text-muted' : ''}>{recips.length ? recips.join(', ') : t('미지정')}</td>
+                  <td><Badge value={isEnabled ? t('사용') : t('제외')} /></td>
                 </tr>
               )
             })}
             {!areaBlocks.length && (
-              <tr><td colSpan={5} className="text-muted">연결된 블록이 없습니다.</td></tr>
+              <tr><td colSpan={5} className="text-muted">{t('연결된 블록이 없습니다.')}</td></tr>
             )}
           </tbody>
         </table>
@@ -234,17 +236,16 @@ export function BlockTrackingConfigCard({
         <div className="settings-block-editor">
           <div className="section-heading">
             <h3>
-              {selectedBlock.name}
-              {isProjectTopBlock(project, selectedBlock) ? ' (Full-chip)' : ''} 기준 설정
+              {t('{{name}}{{project}} 기준 설정', { name: selectedBlock.name, project: isProjectTopBlock(project, selectedBlock) ? ' (Full-chip)' : '' })}
             </h3>
             <label className="checkbox">
               <input type="checkbox" checked={blockEnabled} disabled={!project.can_write} onChange={e => setBlockEnabled(e.target.checked)} />
-              <span>이 블록 자동 분석 사용</span>
+              <span>{t('이 블록 자동 분석 사용')}</span>
             </label>
           </div>
 
           <div className="tracking-settings-grid">
-            <Field label="비교 방식">
+            <Field label={t('비교 방식')}>
               <select
                 value={blockKind}
                 disabled={!project.can_write}
@@ -253,11 +254,11 @@ export function BlockTrackingConfigCard({
                   setBlockKind(nextKind); setBaselineNetVer(''); setBaselineRevKey(''); setBaselineVersionId(''); setApprovedBaselines({})
                 }}
               >
-                <option value="previous_project">기준 프로젝트 ({baselineProject?.name || '미설정'})</option>
-                <option value="previous_version">같은 프로젝트의 이전 버전</option>
+                <option value="previous_project">{t('기준 프로젝트 ({{name}})', { name: baselineProject?.name || t('미설정') })}</option>
+                <option value="previous_version">{t('같은 프로젝트의 이전 버전')}</option>
               </select>
             </Field>
-            <Field label="기준 블록">
+            <Field label={t('기준 블록')}>
               <select
                 value={blockKind === 'previous_version' ? '' : baselineBlockId}
                 disabled={!project.can_write || !baselineProject || blockKind === 'previous_version'}
@@ -274,13 +275,13 @@ export function BlockTrackingConfigCard({
                   setApprovedBaselines({})
                 }}
               >
-                <option value="">{blockKind === 'previous_version' ? '같은 블록' : '기준 블록 선택'}</option>
+                <option value="">{blockKind === 'previous_version' ? t('같은 블록') : t('기준 블록 선택')}</option>
                 {(baselineProject?.blocks || []).filter(b => Boolean(b.area_id)).map(b => (
                   <option key={b.area_id!} value={b.area_id!}>{b.name}</option>
                 ))}
               </select>
             </Field>
-            <Field label="기준 NET_VER">
+            <Field label={t('기준 NET_VER')}>
               <select
                 value={baselineNetVer}
                 disabled={!project.can_write || !selectedBaselineBlock}
@@ -294,11 +295,11 @@ export function BlockTrackingConfigCard({
                   setApprovedBaselines({})
                 }}
               >
-                <option value="">기준 NET_VER 선택</option>
+                <option value="">{t('기준 NET_VER 선택')}</option>
                 {baselineNetVerOptions.map(nv => <option key={nv} value={nv}>{nv}</option>)}
               </select>
             </Field>
-            <Field label="기준 REVISION">
+            <Field label={t('기준 REVISION')}>
               <select
                 value={activeBaselineRevKey}
                 disabled={!project.can_write || !baselineNetVer}
@@ -311,19 +312,19 @@ export function BlockTrackingConfigCard({
                   setApprovedBaselines({})
                 }}
               >
-                <option value="">기준 REVISION 선택</option>
+                <option value="">{t('기준 REVISION 선택')}</option>
                 {baselineRevisionGroups.map(group => (
                   <option key={group.key} value={group.key}>{group.label}</option>
                 ))}
               </select>
             </Field>
-            <Field label="기준 ECO_NUM">
+            <Field label={t('기준 ECO_NUM')}>
               <select
                 value={baselineVersionId}
                 disabled={!project.can_write || !baselineNetVer || !activeBaselineRevKey}
                 onChange={e => { setBaselineVersionId(e.target.value); setApprovedBaselines({}) }}
               >
-                <option value="">기준 ECO_NUM 선택</option>
+                <option value="">{t('기준 ECO_NUM 선택')}</option>
                 {baselineEcoOptions.map(v => (
                   <option key={v.area_id!} value={v.area_id!}>
                     {formatEcoOptionLabel(versionEcoNumbers(v), v.id === selectedBaselineBlock?.por?.version_id)}
@@ -331,14 +332,14 @@ export function BlockTrackingConfigCard({
                 ))}
               </select>
             </Field>
-            <Field label="블록 담당자 메일 (쉼표 구분)">
+            <Field label={t('블록 담당자 메일 (쉼표 구분)')}>
               <input type="text" value={blockRecipients} disabled={!project.can_write} onChange={e => setBlockRecipients(e.target.value)} placeholder="owner@company.com" />
             </Field>
           </div>
 
           {effectiveBlockCorners.length > 0 && (
             <div className="tracking-subblock">
-              <h3>기준 버전의 코너 매칭 상태</h3>
+              <h3>{t('기준 버전의 코너 매칭 상태')}</h3>
               <div className="tracking-corner-chips">
                 {effectiveBlockCorners.map(c => {
                   const cid = cornerSpecId(c)
@@ -347,7 +348,7 @@ export function BlockTrackingConfigCard({
                   return (
                     <span key={cid} className={`tracking-chip ${matched ? 'status-completed' : 'status-waiting_upload'}`}>
                       {matched && <CheckCircle2 size={12} aria-hidden="true" />}
-                      {c.label}: {matched ? uploadName(matched) : baselineVersionId ? '해당 버전에 CSV 없음 (도착 시 자동 매칭)' : '기준 NET_VER·REVISION을 선택하세요'}
+                      {c.label}: {matched ? uploadName(matched) : baselineVersionId ? t('해당 버전에 CSV 없음 (도착 시 자동 매칭)') : t('기준 NET_VER·REVISION을 선택하세요')}
                     </span>
                   )
                 })}
@@ -359,21 +360,21 @@ export function BlockTrackingConfigCard({
             <details className="settings-advanced">
               <summary>
                 <ChevronRight size={15} className="chevron" aria-hidden="true" />
-                <span>코너별 기준 파일 직접 지정 (같은 코너에 파일이 여러 개일 때)</span>
-                <small>{candidateBaselineUploads.length}개 후보</small>
+                <span>{t('코너별 기준 파일 직접 지정 (같은 코너에 파일이 여러 개일 때)')}</span>
+                <small>{t('{{count}}개 후보', { count: candidateBaselineUploads.length })}</small>
               </summary>
               <div className="settings-advanced-body">
                 <div className="tracking-settings-grid">
                   {effectiveBlockCorners.map(c => {
                     const cid = cornerSpecId(c)
                     return (
-                      <Field key={cid} label={`${c.label} 기준 파일`}>
+                      <Field key={cid} label={t('{{label}} 기준 파일', { label: c.label })}>
                         <select
                           value={approvedBaselines[cid] || ''}
                           disabled={!project.can_write}
                           onChange={e => setApprovedBaselines(prev => ({ ...prev, [cid]: e.target.value }))}
                         >
-                          <option value="">선택한 기준 버전에서 자동 매칭</option>
+                          <option value="">{t('선택한 기준 버전에서 자동 매칭')}</option>
                           {candidateBaselineUploads.map(u => (
                             <option key={u.id} value={u.id}>{uploadName(u)}</option>
                           ))}
@@ -389,8 +390,8 @@ export function BlockTrackingConfigCard({
           <details className="settings-advanced">
             <summary>
               <ChevronRight size={15} className="chevron" aria-hidden="true" />
-              <span>이 블록 전용 필수 코너</span>
-              <small>{blockCorners.length ? `전용 코너 ${blockCorners.length}개` : `프로젝트 기본 코너 상속 (${defaultCorners.map(c => c.label).join(', ') || '없음'})`}</small>
+              <span>{t('이 블록 전용 필수 코너')}</span>
+              <small>{blockCorners.length ? t('전용 코너 {{count}}개', { count: blockCorners.length }) : t('프로젝트 기본 코너 상속 ({{defaultCorners}})', { defaultCorners: defaultCorners.map(c => c.label).join(', ') || t('없음') })}</small>
             </summary>
             <div className="settings-advanced-body">
               <CornerChipListEditor
@@ -398,8 +399,8 @@ export function BlockTrackingConfigCard({
                 onChange={setBlockCorners}
                 canWrite={true}
                 allowPvtDetail={true}
-                emptyText="비워 두면 프로젝트 기본 필수 코너를 그대로 사용합니다."
-                placeholder="블록 전용 코너명 (예: SS)"
+                emptyText={t('비워 두면 프로젝트 기본 필수 코너를 그대로 사용합니다.')}
+                placeholder={t('블록 전용 코너명 (예: SS)')}
               />
             </div>
           </details>
@@ -417,8 +418,8 @@ export function BlockTrackingConfigCard({
           />
 
           <div className="form-actions">
-            <Button size="sm" disabled={busy} onClick={() => runAction(saveBlockSettings, '블록 기준 설정을 저장했습니다.')}>
-              {selectedBlock.name} 설정 저장
+            <Button size="sm" disabled={busy} onClick={() => runAction(saveBlockSettings, t('블록 기준 설정을 저장했습니다.'))}>
+              {t('{{name}} 설정 저장', { name: selectedBlock.name })}
             </Button>
           </div>
         </div>

@@ -11,6 +11,7 @@ import {
   type ScanPanelTab,
   type ScanViewState,
 } from './scanPack'
+import { Trans, useTranslation } from 'react-i18next'
 
 export interface ScanAnalyzerDockProps {
   scanPackStore: ScanPackStore | null
@@ -41,6 +42,7 @@ export function ScanAnalyzerDock({
   onFocusBbox,
   onFocusPoint,
 }: ScanAnalyzerDockProps) {
+  const { t } = useTranslation()
   const [chainQuery, setChainQuery] = useState('')
   const [chainSort, setChainSort] = useState<ChainSortKey>('cross_macro')
   const [elQuery, setElQuery] = useState('')
@@ -120,7 +122,7 @@ export function ScanAnalyzerDock({
   if (loading) {
     return (
       <div className="fp-scan-dock" style={{ padding: 14, fontSize: 12, opacity: 0.8 }}>
-        Scan 팩(`DAFPSCAN`)을 불러오는 중…
+        {t('Scan 팩(`DAFPSCAN`)을 불러오는 중…')}
       </div>
     )
   }
@@ -128,11 +130,9 @@ export function ScanAnalyzerDock({
   if (!scanPackStore || !occResult) {
     return (
       <div className="fp-scan-dock" style={{ padding: 14, fontSize: 12, lineHeight: 1.55 }}>
-        <div style={{ fontWeight: 700, marginBottom: 6 }}>Scan / DFT 데이터가 아직 업로드되지 않았습니다</div>
+        <div style={{ fontWeight: 700, marginBottom: 6 }}>{t('Scan / DFT 데이터가 아직 업로드되지 않았습니다')}</div>
         <p style={{ margin: '0 0 8px', opacity: 0.8 }}>
-          VWP CLI에서 <code>--scan-def &lt;file.scandef&gt;</code>, <code>--scan-map &lt;map.json&gt;</code> 또는 사내{' '}
-          <code>--use-corporate-scan-resolver</code>로 추출하면 OCC 군집, Scan Chain Flyline/Reorder 품질, EDT·WBR·Lockup 배치를
-          이 패널에서 바로 검토할 수 있습니다.
+          <Trans t={t} i18nKey="VWP CLI에서 <code>--scan-def <file.scandef></code>, <code2>--scan-map <map.json></code2> 또는 사내 <code3>--use-corporate-scan-resolver</code3>로 추출하면 OCC 군집, Scan Chain Flyline/Reorder 품질, EDT·WBR·Lockup 배치를 이 패널에서 바로 검토할 수 있습니다." components={{ code: <code />, code2: <code />, code3: <code /> }} />
         </p>
       </div>
     )
@@ -234,7 +234,7 @@ export function ScanAnalyzerDock({
           }}
           onClick={() => onChangeScanView({ enabled: !scanView.enabled })}
         >
-          <StableLabel reserve="오버레이 OFF">{scanView.enabled ? '오버레이 ON' : '오버레이 OFF'}</StableLabel>
+          <StableLabel reserve={t('오버레이 OFF')}>{scanView.enabled ? t('오버레이 ON') : t('오버레이 OFF')}</StableLabel>
         </button>
       </div>
 
@@ -244,7 +244,7 @@ export function ScanAnalyzerDock({
           OCC ({occSum.occ_count})
         </button>
         <button type="button" style={chipStyle(scanView.showOccClusters)} onClick={() => onChangeScanView({ enabled: true, showOcc: true, showOccClusters: !scanView.showOccClusters })}>
-          군집 링 ({occSum.cluster_count})
+          {t('군집 링 ({{clusterCount}})', { clusterCount: occSum.cluster_count })}
         </button>
         <button type="button" style={chipStyle(scanView.showOccCtsLinks)} onClick={() => onChangeScanView({ enabled: true, showOcc: true, showOccCtsLinks: !scanView.showOccCtsLinks })}>
           OCC↔CTS
@@ -253,7 +253,7 @@ export function ScanAnalyzerDock({
           Chain ({totals.chain_count})
         </button>
         <button type="button" style={chipStyle(scanView.showLongHops)} onClick={() => onChangeScanView({ enabled: true, showLongHops: !scanView.showLongHops })}>
-          이상 홉 ({index.long_hops.length})
+          {t('이상 홉 ({{longHopCount}})', { longHopCount: index.long_hops.length })}
         </button>
         <button type="button" style={chipStyle(scanView.showDftElements)} onClick={() => onChangeScanView({ enabled: true, showDftElements: !scanView.showDftElements })}>
           EDT/WBR/Lockup ({index.dft_elements.length})
@@ -264,9 +264,9 @@ export function ScanAnalyzerDock({
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
         {(
           [
-            ['occ', `OCC 군집 (${occSum.cluster_count}/${occSum.occ_count})`],
+            ['occ', t('OCC 군집 ({{clusterCount}}/{{occCount}})', { clusterCount: occSum.cluster_count, occCount: occSum.occ_count })],
             ['chains', `Chains (${totals.chain_count})`],
-            ['elements', `DFT 요소 (${index.dft_elements.length})`],
+            ['elements', t('DFT 요소 ({{dftElementCount}})', { dftElementCount: index.dft_elements.length })],
           ] as [ScanPanelTab, string][]
         ).map(([tid, label]) => (
           <button
@@ -294,34 +294,34 @@ export function ScanAnalyzerDock({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {occSum.occ_count === 0 ? (
             <div style={{ padding: 10, borderRadius: 6, border: '1px dashed var(--border, rgba(148,163,184,0.35))', opacity: 0.8 }}>
-              식별된 OCC Controller가 없습니다. 사내 <code>FloorplanScanResolver</code> 또는 <code>--scan-map</code>으로 OCC 인스턴스를 지정하세요.
+              <Trans t={t} i18nKey="식별된 OCC Controller가 없습니다. 사내 <code>FloorplanScanResolver</code> 또는 <code2>--scan-map</code2>으로 OCC 인스턴스를 지정하세요." components={{ code: <code />, code2: <code /> }} />
             </div>
           ) : (
             <>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                 <div style={kpiCardStyle(occSum.cluster_count > 0)}>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>OCC 군집 수</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('OCC 군집 수')}</div>
                   <div style={{ fontSize: 15, fontWeight: 800, color: occSum.cluster_count > 0 ? '#ef4444' : '#10b981' }}>
-                    {occSum.cluster_count}개
+                    {t('{{count}}개', { count: occSum.cluster_count })}
                   </div>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>{occSum.clustered_occ_count}/{occSum.occ_count} 뭉침</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('{{clusteredOccCount}}/{{occCount}} 뭉침', { clusteredOccCount: occSum.clustered_occ_count, occCount: occSum.occ_count })}</div>
                 </div>
                 <div style={kpiCardStyle(occSum.min_pair_um !== null && occSum.min_pair_um < effectiveThresholdUm)}>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>최소 OCC 간격</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('최소 OCC 간격')}</div>
                   <div style={{ fontSize: 14, fontWeight: 700 }}>{fmtUm(occSum.min_pair_um)}</div>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>중앙 NND {fmtUm(occSum.median_nnd_um)}</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('중앙 NND {{medianNndUm}}', { medianNndUm: fmtUm(occSum.median_nnd_um) })}</div>
                 </div>
                 <div style={kpiCardStyle(occSum.occ_count >= 3 && occSum.spread_area_ratio < 0.05)}>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>OCC 분포 면적비</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('OCC 분포 면적비')}</div>
                   <div style={{ fontSize: 14, fontWeight: 700 }}>{(occSum.spread_area_ratio * 100).toFixed(1)}%</div>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>최대 간격 {fmtUm(occSum.max_pair_um)}</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('최대 간격 {{maxPairUm}}', { maxPairUm: fmtUm(occSum.max_pair_um) })}</div>
                 </div>
               </div>
 
               {/* Interactive Threshold Control */}
               <div style={{ padding: '8px 10px', borderRadius: 6, border: '1px solid var(--border, rgba(148,163,184,0.24))', display: 'flex', flexDirection: 'column', gap: 5 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
-                  <span style={{ fontWeight: 600 }}>군집 판정 거리 임계값</span>
+                  <span style={{ fontWeight: 600 }}>{t('군집 판정 거리 임계값')}</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     <input
                       type="number"
@@ -351,11 +351,11 @@ export function ScanAnalyzerDock({
               {/* Detected Clusters */}
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 5 }}>
-                  탐지된 OCC 뭉침 군집 ({occSum.clusters.length})
+                  {t('탐지된 OCC 뭉침 군집 ({{clusterCount}})', { clusterCount: occSum.clusters.length })}
                 </div>
                 {occSum.clusters.length === 0 ? (
                   <div style={{ fontSize: 11.5, padding: '8px 10px', borderRadius: 6, background: 'rgba(16, 185, 129, 0.1)', color: '#10b981', fontWeight: 600 }}>
-                    임계 거리({effectiveThresholdUm.toFixed(0)}μm) 이내에 뭉친 OCC 군집이 없습니다.
+                    {t('임계 거리({{effectiveThresholdUm}}μm) 이내에 뭉친 OCC 군집이 없습니다.', { effectiveThresholdUm: effectiveThresholdUm.toFixed(0) })}
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -378,7 +378,7 @@ export function ScanAnalyzerDock({
                           }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-                            <strong style={{ color: '#ef4444' }}>Cluster #{cl.cluster_id + 1} · OCC {cl.size}개</strong>
+                            <strong style={{ color: '#ef4444' }}>{t('Cluster #{{clusterId}} · OCC {{count}}개', { clusterId: cl.cluster_id + 1, count: cl.size })}</strong>
                             <span style={{ fontSize: 10.5, opacity: 0.85 }}>
                               span {fmtUm(cl.span_um)} · min {fmtUm(cl.min_pair_um)}
                             </span>
@@ -401,7 +401,7 @@ export function ScanAnalyzerDock({
               {/* Per-OCC list */}
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 5 }}>
-                  OCC Controller 목록 ({index.occ_elements.length})
+                  {t('OCC Controller 목록 ({{occElementCount}})', { occElementCount: index.occ_elements.length })}
                 </div>
                 <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {index.occ_elements
@@ -436,7 +436,7 @@ export function ScanAnalyzerDock({
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 10.5, opacity: 0.78, marginTop: 2 }}>
                             <span>NND {fmtUm(occ.nearest_peer_um)}</span>
-                            <span>내부 {fmtUm(occ.intra_span_um)}</span>
+                            <span>{t('내부 {{intraSpanUm}}', { intraSpanUm: fmtUm(occ.intra_span_um) })}</span>
                             {occ.clock_domain && <span>CLK {occ.clock_domain}</span>}
                             {occ.cts_dist_um !== null && <span>CTS {fmtUm(occ.cts_dist_um)}</span>}
                           </div>
@@ -455,31 +455,30 @@ export function ScanAnalyzerDock({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {!index.has_scan_def ? (
             <div style={{ padding: 10, borderRadius: 6, border: '1px dashed var(--border, rgba(148,163,184,0.35))', opacity: 0.8 }}>
-              Scan DEF(`SCANCHAINS`) 데이터가 포함되지 않았습니다. VWP CLI에서 <code>--scan-def &lt;file.scandef&gt;</code>를 지정하면 체인 Flyline·Reorder Detour·Macro 횡단 분석이 활성화됩니다.
+              <Trans t={t} i18nKey="Scan DEF(`SCANCHAINS`) 데이터가 포함되지 않았습니다. VWP CLI에서 <code>--scan-def <file.scandef></code>를 지정하면 체인 Flyline·Reorder Detour·Macro 횡단 분석이 활성화됩니다." components={{ code: <code /> }} />
             </div>
           ) : (
             <>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                 <div style={kpiCardStyle(totals.mean_detour_ratio >= 2.2)}>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>평균 Detour</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('평균 Detour')}</div>
                   <div style={{ fontSize: 15, fontWeight: 800, color: totals.mean_detour_ratio >= 2.2 ? '#ef4444' : '#10b981' }}>
                     {totals.mean_detour_ratio.toFixed(2)}x
                   </div>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>총 WL {fmtUm(totals.total_wirelength_um)}</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('총 WL {{totalWirelengthUm}}', { totalWirelengthUm: fmtUm(totals.total_wirelength_um) })}</div>
                 </div>
                 <div style={kpiCardStyle(totals.total_cross_macro_hops > 0)}>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>Macro 횡단 홉</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('Macro 횡단 홉')}</div>
                   <div style={{ fontSize: 15, fontWeight: 800, color: totals.total_cross_macro_hops > 0 ? '#ef4444' : '#10b981' }}>
                     {totals.total_cross_macro_hops}
                   </div>
-                  <div style={{ fontSize: 10, opacity: 0.72 }}>장거리 {totals.total_long_hops} (max {fmtUm(totals.max_hop_um)})</div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>{t('장거리 {{totalLongHops}} (max {{maxHopUm}})', { totalLongHops: totals.total_long_hops, maxHopUm: fmtUm(totals.max_hop_um) })}</div>
                 </div>
                 <div style={kpiCardStyle(totals.imbalance_pct >= 15)}>
                   <div style={{ fontSize: 10, opacity: 0.72 }}>Bit Balance</div>
                   <div style={{ fontSize: 14, fontWeight: 700 }}>{totals.min_chain_bits}~{totals.max_chain_bits}</div>
                   <div style={{ fontSize: 10, opacity: 0.72 }}>
-                    편차 {totals.imbalance_pct.toFixed(1)}%
-                    {totals.scan_coverage_pct !== null ? ` · Cov ${totals.scan_coverage_pct.toFixed(1)}%` : ''}
+                    {t('편차 {{imbalancePct}}%{{scanCoveragePct}}', { imbalancePct: totals.imbalance_pct.toFixed(1), scanCoveragePct: totals.scan_coverage_pct !== null ? ` · Cov ${totals.scan_coverage_pct.toFixed(1)}%` : '' })}
                   </div>
                 </div>
               </div>
@@ -488,7 +487,7 @@ export function ScanAnalyzerDock({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
                 <input
                   type="text"
-                  placeholder="체인/파티션 검색…"
+                  placeholder={t('체인/파티션 검색…')}
                   value={chainQuery}
                   onChange={e => setChainQuery(e.target.value)}
                   style={{ flex: '1 1 110px', padding: '4px 7px', fontSize: 11, borderRadius: 5, border: '1px solid var(--border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit' }}
@@ -499,7 +498,7 @@ export function ScanAnalyzerDock({
                     onChange={e => onChangeScanView({ enabled: true, partition: e.target.value || null })}
                     style={{ padding: '4px 6px', fontSize: 11, borderRadius: 5, border: '1px solid var(--border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit' }}
                   >
-                    <option value="">전체 Partition</option>
+                    <option value="">{t('전체 Partition')}</option>
                     {index.partitions.map(p => (
                       <option key={p.name} value={p.name}>{p.name} ({p.chain_count})</option>
                     ))}
@@ -510,11 +509,11 @@ export function ScanAnalyzerDock({
                   onChange={e => setChainSort(e.target.value as ChainSortKey)}
                   style={{ padding: '4px 6px', fontSize: 11, borderRadius: 5, border: '1px solid var(--border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit' }}
                 >
-                  <option value="cross_macro">Macro 횡단순</option>
-                  <option value="detour">Detour 높은순</option>
-                  <option value="wl">총 WL 긴순</option>
-                  <option value="long_hops">장거리 홉순</option>
-                  <option value="bits">Bit 수순</option>
+                  <option value="cross_macro">{t('Macro 횡단순')}</option>
+                  <option value="detour">{t('Detour 높은순')}</option>
+                  <option value="wl">{t('총 WL 긴순')}</option>
+                  <option value="long_hops">{t('장거리 홉순')}</option>
+                  <option value="bits">{t('Bit 수순')}</option>
                 </select>
               </div>
 
@@ -524,14 +523,14 @@ export function ScanAnalyzerDock({
                   style={chipStyle(scanView.showCrossMacroOnly)}
                   onClick={() => onChangeScanView({ enabled: true, showCrossMacroOnly: !scanView.showCrossMacroOnly })}
                 >
-                  Macro 횡단만
+                  {t('Macro 횡단만')}
                 </button>
                 <button
                   type="button"
                   style={chipStyle(false)}
                   onClick={() => onChangeScanView({ enabled: true, showChains: true, selectedChainIds: filteredChains.slice(0, 12).map(c => c.id) })}
                 >
-                  상위 12개 Flyline
+                  {t('상위 12개 Flyline')}
                 </button>
                 <button
                   type="button"
@@ -540,7 +539,7 @@ export function ScanAnalyzerDock({
                   style={chipStyle(false)}
                   onClick={() => onChangeScanView({ selectedChainIds: [], highlightedHop: null })}
                 >
-                  <StableLabel reserve="선택 초기화 (99)">선택 초기화 ({scanView.selectedChainIds.length})</StableLabel>
+                  <StableLabel reserve={t('선택 초기화 (99)')}>{t('선택 초기화 ({{selectedChainIdCount}})', { selectedChainIdCount: scanView.selectedChainIds.length })}</StableLabel>
                 </button>
               </div>
 
@@ -575,7 +574,7 @@ export function ScanAnalyzerDock({
                               {ch.detour_ratio.toFixed(2)}x
                             </span>
                             {ch.cross_macro_hop_count > 0 && (
-                              <span style={{ color: '#ef4444', fontWeight: 700 }}>횡단 {ch.cross_macro_hop_count}</span>
+                              <span style={{ color: '#ef4444', fontWeight: 700 }}>{t('횡단 {{crossMacroHopCount}}', { crossMacroHopCount: ch.cross_macro_hop_count })}</span>
                             )}
                           </div>
                         </div>
@@ -594,7 +593,7 @@ export function ScanAnalyzerDock({
                             onFocusBbox(ch.bbox_um!, 0.28)
                           }}
                         >
-                          보기
+                          {t('보기')}
                         </button>
                       )}
                     </div>
@@ -606,7 +605,7 @@ export function ScanAnalyzerDock({
               {filteredLongHops.length > 0 && (
                 <div>
                   <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
-                    Macro 횡단 · 장거리 이상 홉 ({filteredLongHops.length})
+                    {t('Macro 횡단 · 장거리 이상 홉 ({{filteredLongHopCount}})', { filteredLongHopCount: filteredLongHops.length })}
                   </div>
                   <div style={{ maxHeight: 160, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {filteredLongHops.slice(0, 40).map(hop => {
@@ -638,7 +637,7 @@ export function ScanAnalyzerDock({
                           </div>
                           {hop.crosses_macro && (
                             <div style={{ fontSize: 10, opacity: 0.78, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              Macro 횡단: {hop.crossed_macro_name || 'Hard Macro'}
+                              {t('Macro 횡단: {{crossedMacroName}}', { crossedMacroName: hop.crossed_macro_name || 'Hard Macro' })}
                             </div>
                           )}
                         </button>
@@ -658,7 +657,7 @@ export function ScanAnalyzerDock({
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
             {(
               [
-                ['all', `전체 (${index.dft_elements.length})`],
+                ['all', t('전체 ({{enrichedCount}})', { enrichedCount: index.dft_elements.length })],
                 ['edt', `EDT (${totals.edt_count})`],
                 ['wbr', `WBR (${totals.wbr_count})`],
                 ['lockup', `Lockup (${totals.lockup_count})`],
@@ -680,7 +679,7 @@ export function ScanAnalyzerDock({
           <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
             <input
               type="text"
-              placeholder="EDT/WBR/Lockup 검색…"
+              placeholder={t('EDT/WBR/Lockup 검색…')}
               value={elQuery}
               onChange={e => setElQuery(e.target.value)}
               style={{ flex: 1, padding: '4px 7px', fontSize: 11, borderRadius: 5, border: '1px solid var(--border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit' }}
@@ -690,17 +689,17 @@ export function ScanAnalyzerDock({
               onChange={e => setElSort(e.target.value as ElementSortKey)}
               style={{ padding: '4px 6px', fontSize: 11, borderRadius: 5, border: '1px solid var(--border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit' }}
             >
-              <option value="pin_dist">핀 거리 먼순</option>
-              <option value="intra_span">내부 분산 큰순</option>
-              <option value="name">이름순</option>
+              <option value="pin_dist">{t('핀 거리 먼순')}</option>
+              <option value="intra_span">{t('내부 분산 큰순')}</option>
+              <option value="name">{t('이름순')}</option>
             </select>
             <button type="button" style={chipStyle(onlyMacroChannel)} onClick={() => setOnlyMacroChannel(v => !v)}>
-              채널 끼임
+              {t('채널 끼임')}
             </button>
           </div>
 
           {filteredElements.length === 0 ? (
-            <div style={{ padding: 10, fontSize: 11.5, opacity: 0.75 }}>조건에 맞는 DFT 요소가 없습니다.</div>
+            <div style={{ padding: 10, fontSize: 11.5, opacity: 0.75 }}>{t('조건에 맞는 DFT 요소가 없습니다.')}</div>
           ) : (
             <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
               {filteredElements.slice(0, 120).map(el => {
@@ -729,12 +728,12 @@ export function ScanAnalyzerDock({
                       </span>
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 10.5, opacity: 0.78, marginTop: 2 }}>
-                      <span>셀 {el.cell_count}</span>
+                      <span>{t('셀 {{cellCount}}', { cellCount: el.cell_count })}</span>
                       <span>span {fmtUm(el.intra_span_um)}</span>
                       {el.nearest_pin_um !== null && (
-                        <span>핀 {el.nearest_pin_name ? `${el.nearest_pin_name} ` : ''}{fmtUm(el.nearest_pin_um)}</span>
+                        <span>{t('핀 {{nearestPinName}}{{nearestPinUm}}', { nearestPinName: el.nearest_pin_name ? `${el.nearest_pin_name} ` : '', nearestPinUm: fmtUm(el.nearest_pin_um) })}</span>
                       )}
-                      {el.in_macro_channel && <span style={{ color: '#ef4444', fontWeight: 700 }}>Macro 채널 끼임</span>}
+                      {el.in_macro_channel && <span style={{ color: '#ef4444', fontWeight: 700 }}>{t('Macro 채널 끼임')}</span>}
                     </div>
                   </button>
                 )

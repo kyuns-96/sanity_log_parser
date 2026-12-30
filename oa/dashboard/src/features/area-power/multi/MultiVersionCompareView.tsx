@@ -24,6 +24,7 @@ import {
 import { MultiVersionBrowser } from './MultiVersionBrowser'
 import { MultiVersionSelector } from './MultiVersionSelector'
 import { MultiVersionTrendChart, type GateBasisEntry } from './MultiVersionTrendChart'
+import { useTranslation } from 'react-i18next'
 
 interface MultiVersionCompareViewProps {
   auth: Auth
@@ -88,6 +89,7 @@ export function MultiVersionCompareView({
   onOpenFloorplan,
   onOpenPairwise,
 }: MultiVersionCompareViewProps) {
+  const { t } = useTranslation()
   const atlas = useAtlas()!
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -296,13 +298,13 @@ export function MultiVersionCompareView({
         color: VERSION_SLOT_COLORS[slotIndex % VERSION_SLOT_COLORS.length],
       }
     })
-  }, [selectedUploadIds, uploadById, versionByAreaId, block?.por?.version_id, response?.uploads, customNames])
+  }, [selectedUploadIds, uploadById, versionByAreaId, block?.por?.version_id, response?.uploads, customNames, t])
 
   const gateBases = useMemo<GateBasisEntry[] | null>(() => {
     if (!gateCount) return null
     const defs = atlas.catalog?.processes || []
     return versionColumns.map(v => gateBasis(v.upload, projectProcess, defs))
-  }, [gateCount, versionColumns, projectProcess, atlas.catalog?.processes])
+  }, [gateCount, versionColumns, projectProcess, atlas.catalog?.processes, t])
 
   const displayMetrics = useMemo<MetricDef[]>(() => (
     columns
@@ -311,7 +313,7 @@ export function MultiVersionCompareView({
       .map(m => gateBases && m.id.endsWith('_area')
         ? { ...m, label: m.label.replace(/area$/i, 'Gate Count'), unit: 'GE' }
         : m)
-  ), [columns, gateBases])
+  ), [columns, gateBases, t])
 
   // Keep focusedRow refreshed with the latest metric values when columns/uploads change.
   const activeTrendRow = useMemo<MultiCompareRow | null>(() => {
@@ -362,30 +364,30 @@ export function MultiVersionCompareView({
 
       {versionColumns.length < 2 ? (
         <section className="panel">
-          <Empty title="비교할 버전을 2개 이상 선택하세요">
-            위 목록에서 같은 Block의 버전을 2개~{MAX_MULTI_VERSIONS}개 체크하면 버전별 추이 차트와 계층 비교표가 즉시 표시됩니다.
+          <Empty title={t('비교할 버전을 2개 이상 선택하세요')}>
+            {t('위 목록에서 같은 Block의 버전을 2개~{{count}}개 체크하면 버전별 추이 차트와 계층 비교표가 즉시 표시됩니다.', { count: MAX_MULTI_VERSIONS })}
           </Empty>
         </section>
       ) : (
         <section className="panel comparison-workspace">
           <div className="comparison-actions">
-            <h2 title="부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다.">
-              <StableLabel align="start" reserve={`${block?.name || 'Block'} · ${MAX_MULTI_VERSIONS}개 버전 Gate Count · Power 비교`}>{block?.name || 'Block'} · {versionColumns.length}개 버전 {gateCount ? 'Gate Count' : 'Area'} · Power 비교</StableLabel>
+            <h2 title={t('부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다.')}>
+              <StableLabel align="start" reserve={t('{{name}} · {{count}}개 버전 Gate Count · Power 비교', { name: block?.name || 'Block', count: MAX_MULTI_VERSIONS })}>{t('{{name}} · {{count}}개 버전 {{gateCount}} · Power 비교', { name: block?.name || 'Block', count: versionColumns.length, gateCount: gateCount ? 'Gate Count' : 'Area' })}</StableLabel>
             </h2>
             {unitSwitch}
             <div className="action-notes">
               {(response?.warnings.power_conditions_differ || clientCornerMismatch) && (
-                <ActionNote tone="warn" title="선택한 버전 간 corner 또는 Power 분석 조건이 다릅니다. 각 버전 헤더의 corner를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.">corner·Power 조건이 다릅니다</ActionNote>
+                <ActionNote tone="warn" title={t('선택한 버전 간 corner 또는 Power 분석 조건이 다릅니다. 각 버전 헤더의 corner를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.')}>{t('corner·Power 조건이 다릅니다')}</ActionNote>
               )}
               {(response?.warnings.some_area_only || clientSomeAreaOnly) && (
-                <ActionNote title="Area 전용 실행이 포함되어 있습니다. 해당 버전의 Power 열은 비어 있으며 Area · Vth · Drive · Cells 지표만 비교합니다.">Area 전용 실행 포함</ActionNote>
+                <ActionNote title={t('Area 전용 실행이 포함되어 있습니다. 해당 버전의 Power 열은 비어 있으며 Area · Vth · Drive · Cells 지표만 비교합니다.')}>{t('Area 전용 실행 포함')}</ActionNote>
               )}
               {response?.warnings.structural_metadata_differs && (
-                <ActionNote title="버전 간 설계 단계(design_stage)·라이브러리·제약 메타데이터가 일부 다르거나 미확인 상태입니다. 비교 시 참고하세요.">설계 단계·라이브러리 일부 다름</ActionNote>
+                <ActionNote title={t('버전 간 설계 단계(design_stage)·라이브러리·제약 메타데이터가 일부 다르거나 미확인 상태입니다. 비교 시 참고하세요.')}>{t('설계 단계·라이브러리 일부 다름')}</ActionNote>
               )}
             </div>
             <Button variant="outline" size="sm" disabled={loading} onClick={reload}>
-              <RefreshCw size={14} className={loading ? 'spin' : ''} />결과 갱신
+              <RefreshCw size={14} className={loading ? 'spin' : ''} />{t('결과 갱신')}
             </Button>
           </div>
 
@@ -393,7 +395,7 @@ export function MultiVersionCompareView({
           {loading && !response && (
             <p role="status" className="multi-loading-inline">
               <LoaderCircle size={16} className="spin" />
-              {versionColumns.length}개 버전 hierarchy 집계 중…
+              {t('{{count}}개 버전 hierarchy 집계 중…', { count: versionColumns.length })}
             </p>
           )}
 
@@ -414,14 +416,14 @@ export function MultiVersionCompareView({
           {response && (
             <>
               <ResultSearchBar
-                label="경로 검색"
-                placeholder="instance 경로 부분 검색 (예: u_core, sram)"
+                label={t('경로 검색')}
+                placeholder={t('instance 경로 부분 검색 (예: u_core, sram)')}
                 value={resultSearch}
                 onChange={setResultSearch}
                 applied={resultQuery.search}
                 onSearch={search => setResultQuery({ offset: 0, search })}
                 loading={loading}
-                page={{ offset: response.offset, limit: response.limit, total: response.total_paths, unit: '경로' }}
+                page={{ offset: response.offset, limit: response.limit, total: response.total_paths, unit: t('경로') }}
                 onPage={offset => setResultQuery({ offset, search: response.search })}
               />
 
@@ -451,7 +453,7 @@ export function MultiVersionCompareView({
                   onOpenPairwise={onOpenPairwise}
                 />
               ) : !loading && (
-                <Empty title="표시할 instance가 없습니다">검색어나 Area 임계값을 완화해 다시 조회하세요.</Empty>
+                <Empty title={t('표시할 instance가 없습니다')}>{t('검색어나 Area 임계값을 완화해 다시 조회하세요.')}</Empty>
               )}
             </>
           )}

@@ -24,6 +24,7 @@ import {
 } from './topDrawing'
 import type { TopFloorplanPlan } from './topFloorplan'
 import type { TopDrawingSession } from './useTopDrawing'
+import { Trans, useTranslation } from 'react-i18next'
 
 const ROLE_KEY: Record<DrawingRole | 'die', string> = { die: 'D', macro: 'M', pad: 'P', block: 'B', hide: 'H' }
 
@@ -48,6 +49,7 @@ const isTyping = (t: EventTarget | null) =>
  * the right. People pick shapes and say what they are; only named shapes go into the TOP plan.
  */
 export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingViewProps) {
+  const { t } = useTranslation()
   const { drawing, state, change, undo, canUndo } = session
   const { index, die, box, looks, scale } = state
   const H = drawing.height
@@ -280,30 +282,30 @@ export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingVi
 
   return (
     <>
-      <section className="fp-top-canvas-shell fp-drw" aria-label="Visio 도면">
-        <div className="fp-drw-bar" role="toolbar" aria-label="선택한 도형">
+      <section className="fp-top-canvas-shell fp-drw" aria-label={t('Visio 도면')}>
+        <div className="fp-drw-bar" role="toolbar" aria-label={t('선택한 도형')}>
           {movingDie ? (
             <>
-              <span className="fp-drw-hint">Die 외곽을 끌어 배치 위에 맞추세요</span>
-              <button type="button" className="fp-top-mini-btn is-accent" onClick={() => setMovingDie(false)}><Check size={12} />맞춤 끝</button>
+              <span className="fp-drw-hint">{t('Die 외곽을 끌어 배치 위에 맞추세요')}</span>
+              <button type="button" className="fp-top-mini-btn is-accent" onClick={() => setMovingDie(false)}><Check size={12} />{t('맞춤 끝')}</button>
             </>
           ) : selected.size > 0 ? (
             <>
-              <strong>{selected.size}개 선택</strong>
+              <strong>{t('{{count}}개 선택', { count: selected.size })}</strong>
               {alike && alike.look.length > 1 && !alike.look.every(id => selected.has(id)) && (
-                <button type="button" className="fp-top-mini-btn" onClick={() => setSelected(new Set(alike.look))}>같은 모양 {alike.look.length}개 모두</button>
+                <button type="button" className="fp-top-mini-btn" onClick={() => setSelected(new Set(alike.look))}>{t('같은 모양 {{count}}개 모두', { count: alike.look.length })}</button>
               )}
               {alike && alike.colour.length > alike.look.length && !alike.colour.every(id => selected.has(id)) && (
-                <button type="button" className="fp-top-mini-btn" onClick={() => setSelected(new Set(alike.colour))}>같은 색 {alike.colour.length}개 모두</button>
+                <button type="button" className="fp-top-mini-btn" onClick={() => setSelected(new Set(alike.colour))}>{t('같은 색 {{count}}개 모두', { count: alike.colour.length })}</button>
               )}
-              <span className="fp-drw-roles" role="group" aria-label="무엇인지 지정">
-                <button type="button" data-role="die" title="단축키 D" disabled={outlines.length === 0} onClick={assignDie}><i />Die 외곽<kbd>D</kbd></button>
+              <span className="fp-drw-roles" role="group" aria-label={t('무엇인지 지정')}>
+                <button type="button" data-role="die" title={t('단축키 D')} disabled={outlines.length === 0} onClick={assignDie}><i />{t('Die 외곽')}<kbd>D</kbd></button>
                 {DRAWING_ROLES.map(role => (
                   <button
                     key={role}
                     type="button"
                     data-role={role}
-                    title={`단축키 ${ROLE_KEY[role]}`}
+                    title={t('단축키 {{roleKey}}', { roleKey: ROLE_KEY[role] })}
                     aria-pressed={pickedRole === role}
                     disabled={role !== 'hide' && picked.length === 0}
                     onClick={() => assign(role)}
@@ -314,11 +316,11 @@ export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingVi
               </span>
             </>
           ) : (
-            <span className="fp-drw-hint">도형을 누르거나 끌어서 고르세요 · Shift로 더 고르기 · 오른쪽 버튼으로 화면 이동</span>
+            <span className="fp-drw-hint">{t('도형을 누르거나 끌어서 고르세요 · Shift로 더 고르기 · 오른쪽 버튼으로 화면 이동')}</span>
           )}
           <span className="fp-drw-info">{hovered.length === 1 ? describe(hovered[0]) : ''}</span>
-          <button type="button" className="fp-top-mini-btn" onClick={undo} disabled={!canUndo} title="되돌리기 (Ctrl+Z)" aria-label="되돌리기"><Undo2 size={13} /></button>
-          <button type="button" className="fp-top-mini-btn" onClick={() => fit(everything)} title="전체 보기 (F)" aria-label="전체 보기"><Maximize size={13} /></button>
+          <button type="button" className="fp-top-mini-btn" onClick={undo} disabled={!canUndo} title={t('되돌리기 (Ctrl+Z)')} aria-label={t('되돌리기')}><Undo2 size={13} /></button>
+          <button type="button" className="fp-top-mini-btn" onClick={() => fit(everything)} title={t('전체 보기 (F)')} aria-label={t('전체 보기')}><Maximize size={13} /></button>
         </div>
         <div
           ref={stageRef}
@@ -365,23 +367,23 @@ export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingVi
 
       <div aria-hidden="true" />
 
-      <aside className="fp-drw-panel" aria-label="도면 정리">
+      <aside className="fp-drw-panel" aria-label={t('도면 정리')}>
         <header>
           <div>
-            <h2>도면 정리</h2>
+            <h2>{t('도면 정리')}</h2>
             <p title={drawing.source}>{drawing.source}</p>
           </div>
-          <button type="button" className="fp-top-mini-btn" onClick={onClose}><X size={12} />닫기</button>
+          <button type="button" className="fp-top-mini-btn" onClick={onClose}><X size={12} />{t('닫기')}</button>
         </header>
         {session.upload && session.upload.pages.length > 1 && (
           <select
             className="fp-drw-page"
-            aria-label="페이지"
+            aria-label={t('페이지')}
             value={session.upload.page_index}
             disabled={session.readingPage}
             onChange={e => session.changePage(Number(e.target.value))}
           >
-            {session.upload.pages.map(p => <option key={p.index} value={p.index}>{p.name} · 도형 {p.shape_count}개</option>)}
+            {session.upload.pages.map(p => <option key={p.index} value={p.index}>{t('{{name}} · 도형 {{count}}개', { name: p.name, count: p.shape_count })}</option>)}
           </select>
         )}
 
@@ -390,22 +392,22 @@ export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingVi
           selectedShape={picked.length === 1 ? picked[0].id : null}
           movingDie={movingDie}
           onMoveDie={() => setMovingDie(v => !v)}
-          name={id => oneLine(index.labels.get(id) ?? '') || '선택한 도형'}
+          name={id => oneLine(index.labels.get(id) ?? '') || t('선택한 도형')}
         />
 
         <section>
           <div className="fp-drw-head">
-            <h3>남은 모양 {looks.length > 0 && <span>{looks.length}</span>}</h3>
+            <h3>{t('남은 모양')} {looks.length > 0 && <span>{looks.length}</span>}</h3>
             {guessed.length > 0 && (
               <button type="button" className="fp-top-mini-btn is-accent" onClick={() => change(acceptGuesses(drawing, state))}>
-                <Check size={12} />추정 {guessed.length}건 모두 맞음
+                <Check size={12} />{t('추정 {{count}}건 모두 맞음', { count: guessed.length })}
               </button>
             )}
           </div>
           {!die ? (
-            <p className="fp-drw-note">Die를 정하면 그 안의 도형을 같은 모양끼리 묶어 보여 줍니다.</p>
+            <p className="fp-drw-note">{t('Die를 정하면 그 안의 도형을 같은 모양끼리 묶어 보여 줍니다.')}</p>
           ) : looks.length === 0 ? (
-            <p className="fp-drw-note is-done"><Check size={13} />Die 안의 도형을 모두 정리했습니다.</p>
+            <p className="fp-drw-note is-done"><Check size={13} />{t('Die 안의 도형을 모두 정리했습니다.')}</p>
           ) : (
             <ul className="fp-drw-looks">
               {looks.map(look => (
@@ -425,14 +427,14 @@ export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingVi
 
         {DRAWING_ROLES.some(r => state.counts[r] > 0) && (
           <section>
-            <div className="fp-drw-head"><h3>정리한 도형</h3></div>
+            <div className="fp-drw-head"><h3>{t('정리한 도형')}</h3></div>
             <div className="fp-drw-counts">
               {DRAWING_ROLES.filter(r => state.counts[r] > 0).map(role => (
                 <button
                   key={role}
                   type="button"
                   data-role={role}
-                  title="눌러서 다시 고르기"
+                  title={t('눌러서 다시 고르기')}
                   onClick={() => setSelected(new Set(Object.keys(drawing.roles).filter(id => drawing.roles[id] === role)))}
                 >
                   <i />{DRAWING_ROLE_LABEL[role]} <b>{state.counts[role]}</b>
@@ -448,12 +450,12 @@ export function TopDrawingView({ session, plan, onApply, onClose }: TopDrawingVi
           {!isSameDrawing(plan, drawing) && plan.subblocks.length > 0 && (
             <label className="fp-top-check-row">
               <input type="checkbox" checked={keepBlocks} onChange={e => setKeepBlocks(e.target.checked)} />
-              지금 계획의 블록 {plan.subblocks.length}개도 남기기
+              {t('지금 계획의 블록 {{count}}개도 남기기', { count: plan.subblocks.length })}
             </label>
           )}
-          {guessed.length > 0 && <p className="fp-drw-note">추정 {guessed.length}건은 확인 전이라 계획에 넣지 않습니다.</p>}
+          {guessed.length > 0 && <p className="fp-drw-note">{t('추정 {{count}}건은 확인 전이라 계획에 넣지 않습니다.', { count: guessed.length })}</p>}
           <Button data-testid="top-drawing-apply" disabled={!die || !scale} onClick={() => onApply(keepBlocks)}>
-            {!die ? 'Die 외곽을 정해 주세요' : !scale ? 'Die 실제 크기를 입력해 주세요' : <>TOP 계획에 적용<ArrowRight size={14} /></>}
+            {!die ? t('Die 외곽을 정해 주세요') : !scale ? t('Die 실제 크기를 입력해 주세요') : <>{t('TOP 계획에 적용')}<ArrowRight size={14} /></>}
           </Button>
         </footer>
       </aside>
@@ -468,6 +470,7 @@ function DieCard({ session, selectedShape, movingDie, onMoveDie, name }: {
   onMoveDie: () => void
   name: (id: string) => string
 }) {
+  const { t } = useTranslation()
   const { drawing, state, change } = session
   const { die, box, size, scale, index } = state
   const refId = drawing.scale?.ref ?? null
@@ -485,7 +488,7 @@ function DieCard({ session, selectedShape, movingDie, onMoveDie, name }: {
     return (
       <section>
         <div className="fp-drw-head"><h3>Die</h3></div>
-        <p className="fp-drw-note">칩 외곽을 누른 뒤 <kbd>D</kbd>를 누르세요. 외곽만 따로 그려져 있으면 배치 위로 옮겨 맞춥니다.</p>
+        <p className="fp-drw-note"><Trans t={t} i18nKey="칩 외곽을 누른 뒤 <kbd>D</kbd>를 누르세요. 외곽만 따로 그려져 있으면 배치 위로 옮겨 맞춥니다." components={{ kbd: <kbd /> }} /></p>
       </section>
     )
   }
@@ -504,18 +507,18 @@ function DieCard({ session, selectedShape, movingDie, onMoveDie, name }: {
   return (
     <section>
       <div className="fp-drw-head">
-        <h3>{refId ? `크기 기준: ${name(refId)}` : 'Die 실제 크기'}</h3>
+        <h3>{refId ? t('크기 기준: {{refId}}', { refId: name(refId) }) : t('Die 실제 크기')}</h3>
         {refId ? (
-          <button type="button" className="fp-top-mini-btn" onClick={() => scale && change({ ...drawing, scale: { width_um: round1((box[2] - box[0]) * scale[0]), height_um: round1((box[3] - box[1]) * scale[1]) } })}>Die 기준으로</button>
+          <button type="button" className="fp-top-mini-btn" onClick={() => scale && change({ ...drawing, scale: { width_um: round1((box[2] - box[0]) * scale[0]), height_um: round1((box[3] - box[1]) * scale[1]) } })}>{t('Die 기준으로')}</button>
         ) : (
-          <button type="button" className={`fp-top-mini-btn${movingDie ? ' is-accent' : ''}`} aria-pressed={movingDie} onClick={onMoveDie}><Move size={12} />위치 맞추기</button>
+          <button type="button" className={`fp-top-mini-btn${movingDie ? ' is-accent' : ''}`} aria-pressed={movingDie} onClick={onMoveDie}><Move size={12} />{t('위치 맞추기')}</button>
         )}
       </div>
       <div className="fp-drw-size">
         <input
-          aria-label="폭 (µm)"
+          aria-label={t('폭 (µm)')}
           inputMode="decimal"
-          placeholder="폭"
+          placeholder={t('폭')}
           value={w}
           onChange={e => {
             setW(e.target.value)
@@ -526,15 +529,15 @@ function DieCard({ session, selectedShape, movingDie, onMoveDie, name }: {
           onKeyDown={e => e.key === 'Enter' && save(w, h)}
         />
         <span>×</span>
-        <input aria-label="높이 (µm)" inputMode="decimal" placeholder="높이" value={h} onChange={e => setH(e.target.value)} onBlur={() => save(w, h)} onKeyDown={e => e.key === 'Enter' && save(w, h)} />
+        <input aria-label={t('높이 (µm)')} inputMode="decimal" placeholder={t('높이')} value={h} onChange={e => setH(e.target.value)} onBlur={() => save(w, h)} onKeyDown={e => e.key === 'Enter' && save(w, h)} />
         <span>µm</span>
       </div>
-      {state.dieGuessed && <p className="fp-drw-note">점선이 추정한 Die입니다. 다르면 맞는 외곽을 누르고 <kbd>D</kbd>를 누르세요.</p>}
-      {shifted && !movingDie && <p className="fp-drw-note">따로 그려진 외곽을 배치 위로 옮겼습니다. 어긋나면 위치 맞추기로 끌어 주세요.</p>}
-      {empty && <p className="fp-drw-note is-warn">이 외곽 안에 도형이 없습니다. 위치 맞추기로 배치 위에 옮겨 주세요.</p>}
-      {state.sizeFrom === 'text' && <p className="fp-drw-note">크기는 도면 글자에서 읽었습니다.</p>}
-      {state.sizeFrom === 'def' && <p className="fp-drw-note">크기는 지금 열린 DEF의 Die입니다.</p>}
-      {skew > 0.03 && <p className="fp-drw-note is-warn">그림의 가로세로 비율과 {Math.round(skew * 100)}% 다릅니다. 입력한 크기에 맞춰 늘립니다.</p>}
+      {state.dieGuessed && <p className="fp-drw-note"><Trans t={t} i18nKey="점선이 추정한 Die입니다. 다르면 맞는 외곽을 누르고 <kbd>D</kbd>를 누르세요." components={{ kbd: <kbd /> }} /></p>}
+      {shifted && !movingDie && <p className="fp-drw-note">{t('따로 그려진 외곽을 배치 위로 옮겼습니다. 어긋나면 위치 맞추기로 끌어 주세요.')}</p>}
+      {empty && <p className="fp-drw-note is-warn">{t('이 외곽 안에 도형이 없습니다. 위치 맞추기로 배치 위에 옮겨 주세요.')}</p>}
+      {state.sizeFrom === 'text' && <p className="fp-drw-note">{t('크기는 도면 글자에서 읽었습니다.')}</p>}
+      {state.sizeFrom === 'def' && <p className="fp-drw-note">{t('크기는 지금 열린 DEF의 Die입니다.')}</p>}
+      {skew > 0.03 && <p className="fp-drw-note is-warn">{t('그림의 가로세로 비율과 {{skew}}% 다릅니다. 입력한 크기에 맞춰 늘립니다.', { skew: Math.round(skew * 100) })}</p>}
       {measure && (
         <button
           type="button"
@@ -549,7 +552,7 @@ function DieCard({ session, selectedShape, movingDie, onMoveDie, name }: {
             },
           })}
         >
-          Die 대신 선택한 도형의 실제 크기로 맞추기
+          {t('Die 대신 선택한 도형의 실제 크기로 맞추기')}
         </button>
       )}
     </section>
@@ -564,6 +567,7 @@ function LookRow({ look, size, active, onPick, onHover, onAccept }: {
   onHover: (on: boolean) => void
   onAccept: (role: DrawingRole) => void
 }) {
+  const { t } = useTranslation()
   const long = Math.max(look.width, look.height)
   return (
     <li className={active ? 'is-active' : undefined} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)}>
@@ -578,13 +582,13 @@ function LookRow({ look, size, active, onPick, onHover, onAccept }: {
           />
         </svg>
         <span>
-          <strong>{look.labels.length > 0 ? look.labels.slice(0, 3).join(', ') : '글자 없음'}</strong>
+          <strong>{look.labels.length > 0 ? look.labels.slice(0, 3).join(', ') : t('글자 없음')}</strong>
           <small>{size}</small>
         </span>
-        <b>{look.ids.length}개</b>
+        <b>{t('{{count}}개', { count: look.ids.length })}</b>
       </button>
       {look.guess && (
-        <button type="button" className="fp-drw-guess" data-role={look.guess} title="추정이 맞으면 누르세요" onClick={() => onAccept(look.guess!)}>
+        <button type="button" className="fp-drw-guess" data-role={look.guess} title={t('추정이 맞으면 누르세요')} onClick={() => onAccept(look.guess!)}>
           <i />{DRAWING_ROLE_LABEL[look.guess]}<Check size={12} />
         </button>
       )}
@@ -594,6 +598,7 @@ function LookRow({ look, size, active, onPick, onHover, onAccept }: {
 
 /** Things that are not lost but need a word: other figures, switched-off layers, pasted pictures. */
 function Leftovers({ session }: { session: TopDrawingSession }) {
+  const { t } = useTranslation()
   const { drawing, state, upload, change } = session
   const off = drawing.shapes.filter(s => s.hidden).length
   const pictures = drawing.shapes.filter(s => s.kind === 'picture').length
@@ -601,15 +606,15 @@ function Leftovers({ session }: { session: TopDrawingSession }) {
   if (off + pictures + cut + state.outside === 0) return null
   return (
     <section className="fp-drw-left">
-      {state.outside > 0 && <p className="fp-drw-note">Die 밖의 도형 {state.outside}개는 쓰지 않습니다.</p>}
+      {state.outside > 0 && <p className="fp-drw-note">{t('Die 밖의 도형 {{count}}개는 쓰지 않습니다.', { count: state.outside })}</p>}
       {off > 0 && (
         <p className="fp-drw-note">
-          Visio에서 꺼 둔 레이어에 도형 {off}개가 있습니다.
-          <button type="button" className="fp-drw-link" onClick={() => change(showHidden(drawing))}>보이기</button>
+          {t('Visio에서 꺼 둔 레이어에 도형 {{count}}개가 있습니다.', { count: off })}
+          <button type="button" className="fp-drw-link" onClick={() => change(showHidden(drawing))}>{t('보이기')}</button>
         </p>
       )}
-      {pictures > 0 && <p className="fp-drw-note is-warn">붙여 넣은 그림 {pictures}개는 안의 도형을 읽을 수 없습니다.</p>}
-      {cut > 0 && <p className="fp-drw-note is-warn">도형이 너무 많아 {cut}개를 읽지 못했습니다.</p>}
+      {pictures > 0 && <p className="fp-drw-note is-warn">{t('붙여 넣은 그림 {{count}}개는 안의 도형을 읽을 수 없습니다.', { count: pictures })}</p>}
+      {cut > 0 && <p className="fp-drw-note is-warn">{t('도형이 너무 많아 {{count}}개를 읽지 못했습니다.', { count: cut })}</p>}
     </section>
   )
 }

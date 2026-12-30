@@ -5,6 +5,8 @@ import type { ChecklistViewConfig, MacroBox } from '../floorplanApi'
 import { MODULE_PALETTE, type ModuleLayer } from '../moduleContours'
 import { paintModulePaths, unpaintModulePaths } from '../paintHelpers'
 import type { LinkedPaneBannerInfo } from './inspectorTypes'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export const KIND_LABELS: Record<MacroBox['kind'], string> = {
   sram: 'SRAM',
@@ -34,29 +36,29 @@ export function summarizeViewConfig(v: ChecklistViewConfig): string {
   const parts: string[] = []
   if (v.cts?.enabled) {
     const modeMap: Record<CtsColorMode, string> = {
-      depth: 'Depth별',
-      subtree: 'Branch별',
-      icg: 'ICG별',
+      depth: i18n.t('Depth별'),
+      subtree: i18n.t('Branch별'),
+      icg: i18n.t('ICG별'),
       latency: 'Latency',
       skew: 'Skew',
       slew: 'Slew',
-      clock: 'Clock별',
-      bound: 'Bound 이탈',
+      clock: i18n.t('Clock별'),
+      bound: i18n.t('Bound 이탈'),
     }
     parts.push(`CTS ${modeMap[v.cts.colorBy] || v.cts.colorBy}`)
     if (v.cts.showTrunkRoutes || v.cts.showLeafRoutes) {
-      parts.push(v.cts.routeColorBy === 'metal' ? 'Metal 배선' : 'Clock 배선')
+      parts.push(v.cts.routeColorBy === 'metal' ? i18n.t('Metal 배선') : i18n.t('Clock 배선'))
     }
     if (v.cts.showBounds) parts.push('Bounds')
   } else {
-    if (v.colorBy === 'bist') parts.push('BIST 그룹')
+    if (v.colorBy === 'bist') parts.push(i18n.t('BIST 그룹'))
     else parts.push('Hard Macro')
   }
   if (v.cts?.longestPathClockIds?.length) {
     parts.push(`Longest Path ${v.cts.longestPathClockIds.length}`)
   }
   if (v.moduleLayers.length > 0) parts.push(`Instance ${v.moduleLayers.length}`)
-  if (v.highlightAhb) parts.push('AHB 외곽선')
+  if (v.highlightAhb) parts.push(i18n.t('AHB 외곽선'))
   if (v.layers.datapaths) parts.push('Data-path')
   parts.push(`${Math.round((v.zoom || 1) * 100)}%`)
   return parts.join(' · ')
@@ -105,11 +107,12 @@ export function HierPathText({
 }
 
 export function InspectorPaneBanner({ banner }: { banner: LinkedPaneBannerInfo }) {
+  const { t } = useTranslation()
   return (
     <div className={`fp-inspector-pane-banner${banner.isSecondary ? ' is-secondary' : ''}`}>
       <span className="fp-inspector-pane-pill">
         <i className="fp-pane-badge-dot" aria-hidden="true" />
-        창 {banner.paneNumber} 연동
+        {t('창 {{paneNumber}} 연동', { paneNumber: banner.paneNumber })}
       </span>
       {banner.contextText && (
         <span className="fp-inspector-pane-ctx" title={banner.contextText}>
@@ -121,9 +124,9 @@ export function InspectorPaneBanner({ banner }: { banner: LinkedPaneBannerInfo }
           type="button"
           className="fp-inspector-pane-jump"
           onClick={banner.onFocusPrimary}
-          title="체크리스트·리뷰 편집을 위해 기준 창으로 이동"
+          title={t('체크리스트·리뷰 편집을 위해 기준 창으로 이동')}
         >
-          기준 창
+          {t('기준 창')}
         </button>
       )}
     </div>
@@ -147,14 +150,15 @@ export function SelectedModulesPaintBar({
   onModuleLayersChange: (next: ModuleLayer[]) => void
   onSelectedModulesChange?: (next: string[]) => void
 }) {
+  const { t } = useTranslation()
   return (
-    <div className="fp-insp-paint-bar" role="group" aria-label="선택 모듈 색칠">
+    <div className="fp-insp-paint-bar" role="group" aria-label={t('선택 모듈 색칠')}>
       <span
         className="fp-insp-paint-lbl"
-        title={allowExtendedControls ? '선택한 모듈의 인스턴스를 원하는 색으로 칠합니다' : undefined}
+        title={allowExtendedControls ? t('선택한 모듈의 인스턴스를 원하는 색으로 칠합니다') : undefined}
       >
         <Paintbrush size={11} aria-hidden="true" />
-        <b>{selectedModules.length}</b>개
+        <Trans t={t} i18nKey="<b>{{selectedModuleCount}}</b>개" values={{ selectedModuleCount: selectedModules.length }} components={{ b: <b /> }} />
       </span>
       <div className="fp-insp-paint-swatches">
         {CELL_PAINT_PALETTE.map(sw => {
@@ -165,8 +169,8 @@ export function SelectedModulesPaintBar({
               type="button"
               className={`fp-cell-swatch${active ? ' is-active' : ''}`}
               style={{ backgroundColor: sw.hex }}
-              aria-label={`${sw.label}으로 모듈 색칠`}
-              title={allowExtendedControls ? `${sw.label} 색칠 (${selectedModules.length}개 모듈)` : `${sw.label} 색칠`}
+              aria-label={t('{{label}}으로 모듈 색칠', { label: sw.label })}
+              title={allowExtendedControls ? t('{{label}} 색칠 ({{count}}개 모듈)', { label: sw.label, count: selectedModules.length }) : t('{{label}} 색칠', { label: sw.label })}
               onClick={() => onModuleLayersChange(paintModulePaths(moduleLayers, selectedModules, sw.hex))}
             >
               {active && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -176,12 +180,12 @@ export function SelectedModulesPaintBar({
         {allowExtendedControls && (
           <label
             className="fp-cell-swatch is-custom"
-            title="직접 색상 선택"
+            title={t('직접 색상 선택')}
           >
             <Palette size={10} aria-hidden="true" />
             <input
               type="color"
-              aria-label="직접 색상 선택하여 모듈 색칠"
+              aria-label={t('직접 색상 선택하여 모듈 색칠')}
               value={uniformColor || '#ef4444'}
               onChange={e => onModuleLayersChange(paintModulePaths(moduleLayers, selectedModules, e.target.value))}
             />
@@ -194,7 +198,7 @@ export function SelectedModulesPaintBar({
             type="button"
             disabled={selectedModules.length < 2}
             className="fp-cell-bar-btn"
-            title="선택한 모듈들을 서로 다른 고대비 색으로 한꺼번에 색칠"
+            title={t('선택한 모듈들을 서로 다른 고대비 색으로 한꺼번에 색칠')}
             onClick={() =>
               onModuleLayersChange(
                 paintModulePaths(moduleLayers, selectedModules, MODULE_PALETTE[0], { distinctColors: true }),
@@ -202,28 +206,28 @@ export function SelectedModulesPaintBar({
             }
           >
             <Sparkles size={10} aria-hidden="true" />
-            <span>각각</span>
+            <span>{t('각각')}</span>
           </button>
         )}
         <button
           type="button"
           className="fp-cell-bar-btn"
           disabled={!anyPainted}
-          title={allowExtendedControls ? '선택한 모듈 색칠 지우기' : undefined}
+          title={allowExtendedControls ? t('선택한 모듈 색칠 지우기') : undefined}
           onClick={() => {
             onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))
             onSelectedModulesChange?.([])
           }}
         >
           <Eraser size={10} aria-hidden="true" />
-          <span>지우기</span>
+          <span>{t('지우기')}</span>
         </button>
         {onSelectedModulesChange && (
           <button
             type="button"
             className="fp-cell-bar-icon-btn"
-            title={allowExtendedControls ? '모듈 선택 해제' : undefined}
-            aria-label="모듈 선택 해제"
+            title={allowExtendedControls ? t('모듈 선택 해제') : undefined}
+            aria-label={t('모듈 선택 해제')}
             onClick={() => onSelectedModulesChange([])}
           >
             <X size={12} aria-hidden="true" />

@@ -20,6 +20,9 @@ import {
   type GateSymbolKind,
 } from './schematicGateSymbols'
 import type { SchematicEdge, SchematicNode, SchematicPin } from './schematicTypes'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 type Props = {
   nodes: SchematicNode[]
@@ -241,7 +244,7 @@ export function SchematicCanvas({
   highlightedEdges,
   aiRootNodeId,
   focusRequest,
-  focusBadgeLabel = '위반 대상',
+  focusBadgeLabel = i18n.t('위반 대상'),
   showGcaLegend = true,
   foldModules = true,
   onSelectNode,
@@ -252,6 +255,7 @@ export function SchematicCanvas({
   onClickPin,
   onDoubleClickPin,
 }: Props) {
+  const { t } = useTranslation()
   const [openedModules, setOpenedModules] = useState<Set<string>>(() => new Set())
   const [localHoverNet, setLocalHoverNet] = useState<string | null>(null)
   const focusKey = nodes.filter(n => n.is_focus).map(n => n.id).join(' ')
@@ -261,7 +265,7 @@ export function SchematicCanvas({
     const keep = new Set(highlightedNodes)
     if (aiRootNodeId) keep.add(aiRootNodeId)
     return foldHierarchy(nodes, edges, openedModules, keep)
-  }, [nodes, edges, foldModules, openedModules, highlightedNodes, aiRootNodeId])
+  }, [nodes, edges, foldModules, openedModules, highlightedNodes, aiRootNodeId, t])
   const layout = useMemo(() => layoutSchematic(folded.nodes, folded.edges), [folded])
   const drawnEdges = useMemo(
     () => [...layout.edges].sort((a, b) => STATE_ORDER[a.edge.signal_state] - STATE_ORDER[b.edge.signal_state]),
@@ -372,19 +376,19 @@ export function SchematicCanvas({
 
   return (
     <div ref={wrapRef} className="sch-canvas-wrap">
-      <div className="sch-canvas-controls" role="toolbar" aria-label="회로도 확대 및 맞춤">
-        <Button variant="outline" size="icon-sm" aria-label="확대" onClick={() => zoomAt(1.18)}>
+      <div className="sch-canvas-controls" role="toolbar" aria-label={t('회로도 확대 및 맞춤')}>
+        <Button variant="outline" size="icon-sm" aria-label={t('확대')} onClick={() => zoomAt(1.18)}>
           <Plus size={14} />
         </Button>
-        <Button variant="outline" size="icon-sm" aria-label="축소" onClick={() => zoomAt(0.85)}>
+        <Button variant="outline" size="icon-sm" aria-label={t('축소')} onClick={() => zoomAt(0.85)}>
           <Minus size={14} />
         </Button>
-        <Button variant="outline" size="sm" aria-label="화면에 맞추기" onClick={fitView}>
-          <LocateFixed size={13} />맞춤
+        <Button variant="outline" size="sm" aria-label={t('화면에 맞추기')} onClick={fitView}>
+          <LocateFixed size={13} />{t('맞춤')}
         </Button>
         {openedModules.size > 0 && foldModules && (
           <Button variant="outline" size="sm" onClick={() => setOpenedModules(new Set())}>
-            모듈 다시 접기
+            {t('모듈 다시 접기')}
           </Button>
         )}
         <span className="sch-zoom-readout">{Math.round(scale * 100)}%</span>
@@ -394,7 +398,7 @@ export function SchematicCanvas({
         ref={svgRef}
         className={`sch-svg${dragging ? ' sch-svg-dragging' : ''}`}
         role="img"
-        aria-label="GCA 게이트 레벨 인터랙티브 회로도"
+        aria-label={t('GCA 게이트 레벨 인터랙티브 회로도')}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -428,9 +432,9 @@ export function SchematicCanvas({
                 >
                   <title>
                     {e.net} ({e.source_pin} → {e.target_pin})
-                    {e.block_reason ? ` · 차단: ${e.block_reason}` : ''}
-                    {e.clocks.length ? ` · 클럭: ${e.clocks.join(', ')}` : ''}
-                    {onClickEdge ? ' · 클릭하여 도면 배선 선택' : ''}
+                    {e.block_reason ? ` ${t('· 차단: {{blockReason}}', { blockReason: dataText(e.block_reason) })}` : ''}
+                    {e.clocks.length ? ` ${t('· 클럭: {{clocks}}', { clocks: e.clocks.join(', ') })}` : ''}
+                    {onClickEdge ? ` ${t('· 클릭하여 도면 배선 선택')}` : ''}
                   </title>
                   <path
                     d={highlightedEdges.has(e.id) || st.dash ? routed.pathD : routed.ownD}
@@ -512,7 +516,7 @@ export function SchematicCanvas({
                 >
                   <title>
                     {node.name} · {node.master}
-                    {isBlock ? ' · 더블클릭하여 모듈 펼치기' : symKind === 'BUF_CHAIN' ? ' · 더블클릭하여 체인 펼치기' : ''}
+                    {isBlock ? ` ${t('· 더블클릭하여 모듈 펼치기')}` : symKind === 'BUF_CHAIN' ? ` ${t('· 더블클릭하여 체인 펼치기')}` : ''}
                   </title>
                   {(isAiRoot || isAiHl || node.is_focus) && (
                     <rect
@@ -536,7 +540,7 @@ export function SchematicCanvas({
                       <g transform="translate(0, -14)">
                         <rect x={0} y={0} width={66} height={16} rx={4} fill="var(--sch-ai)" />
                         <text x={33} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-on-accent)">
-                          AI 핵심원인
+                          {t('AI 핵심원인')}
                         </text>
                       </g>
                     )}
@@ -544,7 +548,7 @@ export function SchematicCanvas({
                       <g transform="translate(0, -14)">
                         <rect x={0} y={0} width={64} height={16} rx={4} fill="var(--sch-root)" />
                         <text x={32} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-on-accent)">
-                          공통 원인
+                          {t('공통 원인')}
                         </text>
                       </g>
                     )}
@@ -604,7 +608,7 @@ export function SchematicCanvas({
                       )}
                       {(node.hidden_pin_count ?? 0) > 0 && !isSymGate && symKind !== 'BUF_CHAIN' && (
                         <text x={x + w / 2} y={y + h - 11} textAnchor="middle" dominantBaseline="central" fontSize={8.5} fill="var(--sch-sky-fg)">
-                          {`표시 ${anchors.size} / 총 ${(node.total_pin_count ?? node.pins.length).toLocaleString()}핀`}
+                          {t('표시 {{pinCount}} / 총 {{totalPinCount}}핀', { pinCount: anchors.size, totalPinCount: (node.total_pin_count ?? node.pins.length).toLocaleString() })}
                         </text>
                       )}
                     </g>
@@ -650,7 +654,7 @@ export function SchematicCanvas({
                           <title>
                             {anc.pin.name} ({anc.pin.direction}) · net: {anc.pin.net}
                             {anc.pin.fanout_count ? ` · FO=${anc.pin.fanout_count}` : ''}
-                            {unloadedCnt > 0 ? ` · 미표시 +${unloadedCnt} (더블클릭 확장)` : ''}
+                            {unloadedCnt > 0 ? ` ${t('· 미표시 +{{unloadedCnt}} (더블클릭 확장)', { unloadedCnt })}` : ''}
                           </title>
                           {pinInteractive && (
                             <rect
@@ -763,21 +767,21 @@ export function SchematicCanvas({
         </g>
       </svg>
 
-      <div className="sch-legend" aria-label="회로도 범례">
+      <div className="sch-legend" aria-label={t('회로도 범례')}>
         {showGcaLegend ? (
           <>
-            <span><i className="sch-swatch sch-swatch-clock" />클럭 경로</span>
-            <span><i className="sch-swatch sch-swatch-blocked" />상수/Disable 차단</span>
-            <span><i className="sch-swatch sch-swatch-const" />상수 전파(0/1)</span>
-            <span><i className="sch-swatch sch-swatch-ai" />AI 원인 강조</span>
-            <span className="sch-legend-tip">모듈 더블클릭: 펼치기</span>
+            <span><i className="sch-swatch sch-swatch-clock" />{t('클럭 경로')}</span>
+            <span><i className="sch-swatch sch-swatch-blocked" />{t('상수/Disable 차단')}</span>
+            <span><i className="sch-swatch sch-swatch-const" />{t('상수 전파(0/1)')}</span>
+            <span><i className="sch-swatch sch-swatch-ai" />{t('AI 원인 강조')}</span>
+            <span className="sch-legend-tip">{t('모듈 더블클릭: 펼치기')}</span>
           </>
         ) : (
           <>
-            <span><i className="sch-swatch sch-swatch-net-sel" />선택 넷(도면 연동)</span>
-            <span><i className="sch-swatch sch-swatch-clock" />클럭</span>
-            <span><i className="sch-swatch sch-swatch-const" />상수(0/1)</span>
-            <span className="sch-legend-tip">핀 더블클릭: 1-Hop 확장 · 모듈 더블클릭: 펼치기 · 와이어 클릭: 배선 선택</span>
+            <span><i className="sch-swatch sch-swatch-net-sel" />{t('선택 넷(도면 연동)')}</span>
+            <span><i className="sch-swatch sch-swatch-clock" />{t('클럭')}</span>
+            <span><i className="sch-swatch sch-swatch-const" />{t('상수(0/1)')}</span>
+            <span className="sch-legend-tip">{t('핀 더블클릭: 1-Hop 확장 · 모듈 더블클릭: 펼치기 · 와이어 클릭: 배선 선택')}</span>
           </>
         )}
       </div>

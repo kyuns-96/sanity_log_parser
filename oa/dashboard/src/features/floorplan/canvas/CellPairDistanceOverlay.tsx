@@ -1,6 +1,7 @@
 import { formatRulerDim } from '../rulerGeometry'
 import { formatUm } from './helpers'
 import type { CellPairDistance } from './cellPairDistance'
+import { useTranslation } from 'react-i18next'
 
 export interface CellPairDistanceOverlayProps {
   pair: CellPairDistance
@@ -10,16 +11,17 @@ export interface CellPairDistanceOverlayProps {
 
 /** Temporary shortest-distance ruler shown while exactly two cells are (Ctrl+click) selected. */
 export function CellPairDistanceOverlay({ pair, px, screen }: CellPairDistanceOverlayProps) {
+  const { t } = useTranslation()
   const [ax, ay] = pair.a
   const [bx, by] = pair.b
   const mx = (ax + bx) / 2
   const my = (ay + by) / 2
   const both = pair.dxUm > 1e-6 && pair.dyUm > 1e-6
   const label = pair.touching
-    ? '0 µm (맞닿음/겹침)'
+    ? t('0 µm (맞닿음/겹침)')
     : both
-      ? `최단 ${formatRulerDim(pair.distUm)} (Δx ${formatUm(pair.dxUm)} · Δy ${formatUm(pair.dyUm)})`
-      : `최단 ${formatRulerDim(pair.distUm)}`
+      ? t('최단 {{distUm}} (Δx {{dxUm}} · Δy {{dyUm}})', { distUm: formatRulerDim(pair.distUm), dxUm: formatUm(pair.dxUm), dyUm: formatUm(pair.dyUm) })
+      : t('최단 {{distUm}}', { distUm: formatRulerDim(pair.distUm) })
   const pillW = Math.max(64, label.length * 6.8 + 12)
   const pillH = 18
   return (

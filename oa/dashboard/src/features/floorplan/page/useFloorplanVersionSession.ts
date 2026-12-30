@@ -39,6 +39,8 @@ import {
   type AuthRequestFn,
 } from './useFloorplanPackLoaders'
 import type { CompareKpiDelta } from './FloorplanTopbar'
+import i18n from '@/lib/i18n'
+import { useTranslation } from 'react-i18next'
 
 export function pickPreferredFpId<T extends CatalogVersionRowLike>(
   groups: CatalogVersionGroup<T>[],
@@ -124,6 +126,7 @@ export function useFloorplanVersionSession({
   extraRoutingNeed = false,
   callbacks,
 }: UseFloorplanVersionSessionParams) {
+  const { t } = useTranslation()
   const [workspace, setWorkspace] = useState<FloorplanWorkspaceData | null>(null)
   const [selectedFpId, setSelectedFpId] = useState(initialFpId)
   const [compareFpId, setCompareFpId] = useState('')
@@ -263,7 +266,7 @@ export function useFloorplanVersionSession({
       }
     } catch (err) {
       if (!signal?.aborted && wsReqSeqRef.current === reqSeq) {
-        setError(extractErrorMessage(err, 'Floorplan 현황을 불러오지 못했습니다.'))
+        setError(extractErrorMessage(err, i18n.t('Floorplan 현황을 불러오지 못했습니다.')))
       }
     } finally {
       if (wsReqSeqRef.current === reqSeq) setWorkspaceLoading(false)
@@ -368,7 +371,7 @@ export function useFloorplanVersionSession({
     const expectedSeq = detailReqSeqRef.current + 1
     void loadDetail(selectedFpId, ctrl.signal).catch(err => {
       if (!ctrl.signal.aborted && detailReqSeqRef.current === expectedSeq) {
-        setError(extractErrorMessage(err, '버전 상세 조회 실패'))
+        setError(extractErrorMessage(err, i18n.t('버전 상세 조회 실패')))
       }
     })
     return () => {
@@ -458,7 +461,7 @@ export function useFloorplanVersionSession({
 
   const versionGroups = useMemo(
     () => groupVersionsByCatalog(workspace?.versions || []),
-    [workspace?.versions],
+    [workspace?.versions, t],
   )
 
   const activeVersionGroup = useMemo(
@@ -479,7 +482,7 @@ export function useFloorplanVersionSession({
 
   const activeStageSpec = useMemo(
     () => (activeStep ? getStageSpec(activeVersionRow?.eco_num || activeStep) : null),
-    [activeStep, activeVersionRow?.eco_num],
+    [activeStep, activeVersionRow?.eco_num, t],
   )
 
   const compareOptions = useMemo(() => {
@@ -520,7 +523,7 @@ export function useFloorplanVersionSession({
       : detail.compare_fp_version.fp_ver
     if (cellDiff === null && peakDiff === null && skewDiff === null) return null
     return { cmpLabel, cellDiff, cellPct, peakDiff, skewDiff }
-  }, [detail?.fp_version?.step_kpi, detail?.compare_fp_version])
+  }, [detail?.fp_version?.step_kpi, detail?.compare_fp_version, t])
 
   const contextText = useMemo(() => {
     const parts: string[] = []

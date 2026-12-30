@@ -17,6 +17,7 @@ import {
   type TopFloorplanPlan,
   type TopSubblockBundle,
 } from './topFloorplan'
+import { useTranslation } from 'react-i18next'
 
 export function useTopSelectionSet() {
   const [selectedInst, setSelectedInstState] = useState('')
@@ -55,6 +56,7 @@ export function useTopSubblockBundles({
   processName,
   onLoadingFpIdChange,
 }: UseTopSubblockBundlesOptions) {
+  const { t } = useTranslation()
   const [bundlesByFpId, setBundlesByFpId] = useState<Record<string, TopSubblockBundle>>({})
   const bundlesRef = useRef(bundlesByFpId)
   bundlesRef.current = bundlesByFpId
@@ -167,7 +169,7 @@ export function useTopSubblockBundles({
 
   const resolvedBuses = useMemo(
     () => (plan ? resolveAllTopBuses(plan, bundlesByFpId) : []),
-    [plan, bundlesByFpId],
+    [plan, bundlesByFpId, t],
   )
 
   const macroLayoutCacheRef = useRef<Map<string, { key: string; bundle: TopSubblockBundle; result: SubblockMacroLayoutResult }>>(new Map())

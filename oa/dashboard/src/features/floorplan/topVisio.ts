@@ -18,6 +18,7 @@ import {
   type TopPad,
   type TopSubblockEntry,
 } from './topFloorplan'
+import i18n from '@/lib/i18n'
 
 export type TopVisioPageSize = 'A3' | 'A4' | 'LETTER' | 'CUSTOM'
 export type TopVisioOrientation = 'landscape' | 'portrait'
@@ -566,7 +567,7 @@ export function applyVisioImportToPlan(params: {
     }
     return {
       nextPlan,
-      summary: `Visio에서 새 TOP 초안을 불러왔습니다 (${nextSubblocks.length}블록 · ${nextBuses.length}버스 · Die ${Math.round(nextPlan.die_width_um)}×${Math.round(nextPlan.die_height_um)} µm).`,
+      summary: i18n.t('Visio에서 새 TOP 초안을 불러왔습니다 ({{nextSubblockCount}}블록 · {{nextBuseCount}}버스 · Die {{dieWidthUm}}×{{dieHeightUm}} µm).', { nextSubblockCount: nextSubblocks.length, nextBuseCount: nextBuses.length, dieWidthUm: Math.round(nextPlan.die_width_um), dieHeightUm: Math.round(nextPlan.die_height_um) }),
     }
   }
 
@@ -689,11 +690,11 @@ export function applyVisioImportToPlan(params: {
     pads: config.includeTopPins && parsed.pads.length > 0 ? parsed.pads : currentPlan.pads,
   }
 
-  const parts = [`업데이트 ${updatedCount}개`]
-  if (addedCount > 0) parts.push(`신규 ${addedCount}개`)
-  if (removedCount > 0) parts.push(`삭제 ${removedCount}개`)
+  const parts = [i18n.t('업데이트 {{count}}개', { count: updatedCount })]
+  if (addedCount > 0) parts.push(i18n.t('신규 {{count}}개', { count: addedCount }))
+  if (removedCount > 0) parts.push(i18n.t('삭제 {{count}}개', { count: removedCount }))
   return {
     nextPlan,
-    summary: `Visio 레이아웃을 현재 TOP 계획에 병합했습니다 (${parts.join(' · ')} · 버스 ${finalBuses.length}개).`,
+    summary: i18n.t('Visio 레이아웃을 현재 TOP 계획에 병합했습니다 ({{parts}} · 버스 {{count}}개).', { parts: parts.join(' · '), count: finalBuses.length }),
   }
 }

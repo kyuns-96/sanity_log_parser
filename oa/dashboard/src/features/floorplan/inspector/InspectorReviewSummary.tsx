@@ -10,6 +10,8 @@ import {
 } from '../floorplanApi'
 import { summarizeViewConfig } from './InspectorPrimitives'
 import type { FloorplanInspectorProps } from './inspectorTypes'
+import { useTranslation } from 'react-i18next'
+import { dataText } from '@/lib/dataText'
 
 export function InspectorReviewHeaderCard({
   inspectorProps,
@@ -42,6 +44,7 @@ export function InspectorReviewHeaderCard({
   newItemDesc: string
   onNewItemDescChange: (next: string) => void
 }) {
+  const { t } = useTranslation()
   const {
     isTop,
     canWrite,
@@ -57,7 +60,7 @@ export function InspectorReviewHeaderCard({
     <section className="fp-card fp-wiz-head-card">
       <div className="fp-wiz-top-row">
         <span className="fp-wiz-progress">
-          <strong>체크리스트</strong>
+          <strong>{t('체크리스트')}</strong>
           <span>{completedCount}/{activeItems.length}</span>
         </span>
         <div className="fp-row-btns">
@@ -66,46 +69,46 @@ export function InspectorReviewHeaderCard({
               type="button"
               className="fp-wiz-tool-btn"
               disabled={savingRev}
-              title={reviewDirty ? '리뷰 저장 — 저장하지 않은 변경이 있습니다' : '리뷰 저장'}
+              title={reviewDirty ? t('리뷰 저장 — 저장하지 않은 변경이 있습니다') : t('리뷰 저장')}
               onClick={() => void onTriggerSaveReview()}
             >
-              <Save size={12} aria-hidden="true" /><StableLabel reserve="저장*">{reviewDirty ? '저장*' : '저장'}</StableLabel>
+              <Save size={12} aria-hidden="true" /><StableLabel reserve={t('저장*')}>{reviewDirty ? t('저장*') : t('저장')}</StableLabel>
             </button>
           )}
           {canWrite && (
             <button
               type="button"
               className={`fp-wiz-tool-btn${editingTpl ? ' is-active' : ''}`}
-              title="체크리스트 항목 관리"
+              title={t('체크리스트 항목 관리')}
               onClick={() => onEditingTplChange(v => !v)}
             >
-              <SlidersHorizontal size={12} aria-hidden="true" />설정
+              <SlidersHorizontal size={12} aria-hidden="true" />{t('설정')}
             </button>
           )}
           {onOpenChecklistReuse && (
             <button
               type="button"
               className="fp-wiz-tool-btn"
-              title="다른 프로젝트에서 불러오기 · 프리셋 저장/적용 · JSON"
+              title={t('다른 프로젝트에서 불러오기 · 프리셋 저장/적용 · JSON')}
               onClick={onOpenChecklistReuse}
             >
-              <FolderInput size={12} aria-hidden="true" />재활용
+              <FolderInput size={12} aria-hidden="true" />{t('재활용')}
             </button>
           )}
           {onOpenConfluence && (
             <button
               type="button"
               className="fp-wiz-tool-btn is-accent"
-              title="Confluence 미리보기 · 내보내기"
+              title={t('Confluence 미리보기 · 내보내기')}
               onClick={onOpenConfluence}
             >
-              <Send size={12} aria-hidden="true" />내보내기
+              <Send size={12} aria-hidden="true" />{t('내보내기')}
             </button>
           )}
         </div>
       </div>
 
-      <div className="fp-wiz-stepper" role="tablist" aria-label="체크리스트 단계">
+      <div className="fp-wiz-stepper" role="tablist" aria-label={t('체크리스트 단계')}>
         {activeItems.map((item, idx) => {
           const v = verdictMap.get(item.id)?.verdict || 'PENDING'
           const isCur = safeWizardStep === idx
@@ -115,7 +118,7 @@ export function InspectorReviewHeaderCard({
               type="button"
               role="tab"
               aria-selected={isCur}
-              title={`${idx + 1}. ${item.title}`}
+              title={`${idx + 1}. ${dataText(item.title)}`}
               className={`fp-wiz-step-pill is-v-${v.toLowerCase().replace('/', '')}${isCur ? ' is-current' : ''}`}
               onClick={() => onGoToStep(idx)}
             >
@@ -128,11 +131,11 @@ export function InspectorReviewHeaderCard({
           type="button"
           role="tab"
           aria-selected={safeWizardStep === 'summary'}
-          title="종합 판정 · Confluence 내보내기"
+          title={t('종합 판정 · Confluence 내보내기')}
           className={`fp-wiz-step-pill is-summary${safeWizardStep === 'summary' ? ' is-current' : ''}`}
           onClick={() => onGoToStep('summary')}
         >
-          요약
+          {t('요약')}
         </button>
       </div>
 
@@ -141,7 +144,7 @@ export function InspectorReviewHeaderCard({
           <div className="fp-dp-row">
             <input
               type="text"
-              placeholder="새 항목명"
+              placeholder={t('새 항목명')}
               value={newItemTitle}
               onChange={e => onNewItemTitleChange(e.target.value)}
             />
@@ -159,7 +162,7 @@ export function InspectorReviewHeaderCard({
                 void onSaveChecklistTemplate(next)
               }}
             >
-              <Plus size={13} />추가
+              <Plus size={13} />{t('추가')}
             </Button>
           </div>
           <div className="fp-tpl-toggle-list">
@@ -173,7 +176,7 @@ export function InspectorReviewHeaderCard({
                     void onSaveChecklistTemplate(next)
                   }}
                 />
-                <span>{item.title}</span>
+                <span>{dataText(item.title)}</span>
               </label>
             ))}
           </div>
@@ -183,7 +186,7 @@ export function InspectorReviewHeaderCard({
               className="fp-link-btn"
               onClick={() => void onSaveChecklistTemplate((isTop ? DEFAULT_TOP_CHECKLIST_ITEMS : DEFAULT_SUBBLOCK_CHECKLIST_ITEMS).map(x => ({ ...x })))}
             >
-              <RotateCcw size={11} />기본 복원
+              <RotateCcw size={11} />{t('기본 복원')}
             </button>
             {onOpenChecklistReuse && (
               <button
@@ -191,13 +194,13 @@ export function InspectorReviewHeaderCard({
                 className="fp-link-btn"
                 onClick={onOpenChecklistReuse}
               >
-                <FolderInput size={11} />타 프로젝트 · 프리셋
+                <FolderInput size={11} />{t('타 프로젝트 · 프리셋')}
               </button>
             )}
           </div>
           {checklistCopiedFrom && (
             <small className="fp-tpl-origin-note">
-              출처: <strong>{checklistCopiedFrom.source_label}</strong>
+              {t('출처:')} <strong>{checklistCopiedFrom.source_label}</strong>
             </small>
           )}
         </div>
@@ -223,6 +226,7 @@ export function InspectorReviewSummary({
   savingRev: boolean
   onTriggerSaveReview: () => Promise<void>
 }) {
+  const { t } = useTranslation()
   const {
     canWrite,
     reviewDirty = false,
@@ -251,10 +255,10 @@ export function InspectorReviewSummary({
     <>
       <section className="fp-card">
         <div className="fp-card-head">
-          <h4>항목별 점검 요약 ({completedCount}/{activeItems.length})</h4>
+          <h4>{t('항목별 점검 요약 ({{completedCount}}/{{activeItemCount}})', { completedCount, activeItemCount: activeItems.length })}</h4>
           {onOpenConfluence && (
             <Button size="sm" onClick={onOpenConfluence}>
-              <Send size={12} />Confluence 내보내기
+              <Send size={12} />{t('Confluence 내보내기')}
             </Button>
           )}
         </div>
@@ -272,12 +276,12 @@ export function InspectorReviewSummary({
               >
                 <span className="fp-wiz-sum-left">
                   <span className="fp-wiz-sum-num">{idx + 1}</span>
-                  <span className="fp-wiz-sum-title">{item.title}</span>
+                  <span className="fp-wiz-sum-title">{dataText(item.title)}</span>
                 </span>
                 <span className="fp-wiz-sum-right">
-                  <small>{viewCnt}장</small>
+                  <small>{t('{{count}}장', { count: viewCnt })}</small>
                   <em className={`fp-wiz-vbadge is-v-${v.toLowerCase().replace('/', '')}`}>
-                    {v === 'PENDING' ? '미검토' : v}
+                    {v === 'PENDING' ? t('미검토') : v}
                   </em>
                 </span>
               </button>
@@ -288,7 +292,7 @@ export function InspectorReviewSummary({
 
       <section className="fp-card">
         <div className="fp-card-head">
-          <h4>종합 판정</h4>
+          <h4>{t('종합 판정')}</h4>
           {canWrite && (
             <Button
               size="sm"
@@ -296,7 +300,7 @@ export function InspectorReviewSummary({
               disabled={savingRev}
               onClick={() => void onTriggerSaveReview()}
             >
-              <Save size={12} /><StableLabel reserve="저장*">{reviewDirty ? '저장*' : '저장'}</StableLabel>
+              <Save size={12} /><StableLabel reserve={t('저장*')}>{reviewDirty ? t('저장*') : t('저장')}</StableLabel>
             </Button>
           )}
         </div>
@@ -316,7 +320,7 @@ export function InspectorReviewSummary({
         <textarea
           rows={2}
           disabled={!canWrite}
-          placeholder="종합 리뷰 요약 및 후속 조치"
+          placeholder={t('종합 리뷰 요약 및 후속 조치')}
           value={summaryNote}
           onChange={e => onSummaryNoteChange(e.target.value)}
         />
@@ -325,10 +329,10 @@ export function InspectorReviewSummary({
       {onAddCustomView && (
         <section className="fp-card">
           <div className="fp-card-head">
-            <h4>추가 뷰 ({customViews.length})</h4>
+            <h4>{t('추가 뷰 ({{customViewCount}})', { customViewCount: customViews.length })}</h4>
             {canWrite && customViews.length < 16 && (
               <button type="button" className="fp-view-add-btn" onClick={onAddCustomView}>
-                <Plus size={11} />현재 화면 추가
+                <Plus size={11} />{t('현재 화면 추가')}
               </button>
             )}
           </div>
@@ -344,16 +348,16 @@ export function InspectorReviewSummary({
                       onClick={() => {
                         if (!onSelectCustomView || activeCustomViewId === vw.id) return
                         if (onScheduleViewTransition) {
-                          onScheduleViewTransition(`추가 뷰 ${vIdx + 1} 불러오는 중…`, () => onSelectCustomView(vw.id))
+                          onScheduleViewTransition(t('추가 뷰 {{vIdx}} 불러오는 중…', { vIdx: vIdx + 1 }), () => onSelectCustomView(vw.id))
                         } else {
                           onSelectCustomView(vw.id)
                         }
                       }}
                     >
-                      뷰 {vIdx + 1}
+                      {t('뷰 {{vIdx}}', { vIdx: vIdx + 1 })}
                     </button>
                     {canWrite && onRemoveCustomView && (
-                      <button type="button" className="fp-view-chip-x" aria-label={`추가 뷰 ${vIdx + 1} 삭제`} onClick={() => onRemoveCustomView(vw.id)}>
+                      <button type="button" className="fp-view-chip-x" aria-label={t('추가 뷰 {{cIdx}} 삭제', { cIdx: vIdx + 1 })} onClick={() => onRemoveCustomView(vw.id)}>
                         <X size={10} />
                       </button>
                     )}
@@ -365,7 +369,7 @@ export function InspectorReviewSummary({
                   type="text"
                   className="fp-wiz-caption-in"
                   disabled={!canWrite}
-                  placeholder="추가 뷰 제목"
+                  placeholder={t('추가 뷰 제목')}
                   value={activeCv.caption}
                   onChange={e => onUpdateCustomViewCaption?.(activeCv.id, e.target.value)}
                 />
@@ -377,7 +381,7 @@ export function InspectorReviewSummary({
 
       {reviewPins.length > 0 && (
         <section className="fp-card">
-          <h4>도면 핀 코멘트 ({reviewPins.length})</h4>
+          <h4>{t('도면 핀 코멘트 ({{reviewPinCount}})', { reviewPinCount: reviewPins.length })}</h4>
           <div className="fp-pin-list">
             {reviewPins.map(pin => (
               <div key={pin.id} className={`fp-pin-item${pin.resolved ? ' is-resolved' : ''}`}>
@@ -393,13 +397,13 @@ export function InspectorReviewSummary({
                           checked={pin.resolved}
                           onChange={e => onReviewPinsChange(reviewPins.map(p => (p.id === pin.id ? { ...p, resolved: e.target.checked } : p)))}
                         />
-                        <span>해결</span>
+                        <span>{t('해결')}</span>
                       </label>
                       <button
                         type="button"
                         className="fp-icon-btn"
                         onClick={() => onReviewPinsChange(reviewPins.filter(p => p.id !== pin.id).map((p, i) => ({ ...p, number: i + 1 })))}
-                        aria-label="핀 삭제"
+                        aria-label={t('핀 삭제')}
                       >
                         <Trash2 size={12} />
                       </button>
@@ -411,7 +415,7 @@ export function InspectorReviewSummary({
                   disabled={!canWrite}
                   value={pin.title}
                   onChange={e => onReviewPinsChange(reviewPins.map(p => (p.id === pin.id ? { ...p, title: e.target.value } : p)))}
-                  placeholder="이슈 제목"
+                  placeholder={t('이슈 제목')}
                 />
               </div>
             ))}
@@ -422,11 +426,11 @@ export function InspectorReviewSummary({
       {activeItems.length > 0 && (
         <div className="fp-wiz-nav-bar">
           <Button size="sm" variant="outline" onClick={() => onGoToStep(activeItems.length - 1)}>
-            <ChevronLeft size={13} />{activeItems.length}번으로
+            <ChevronLeft size={13} />{t('{{count}}번으로', { count: activeItems.length })}
           </Button>
           {onOpenConfluence && (
             <Button size="sm" onClick={onOpenConfluence}>
-              <Send size={12} />Confluence 미리보기
+              <Send size={12} />{t('Confluence 미리보기')}
             </Button>
           )}
         </div>

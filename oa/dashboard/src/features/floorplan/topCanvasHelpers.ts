@@ -22,6 +22,7 @@ import {
   type TopSubblockEntry,
 } from './topFloorplan'
 import type { TopAlignEdge } from './topCommandSchema'
+import i18n from '@/lib/i18n'
 
 export {
   bboxIntersectsRect,
@@ -72,21 +73,21 @@ export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
 }
 
 export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
-  { key: 'buses', label: 'Port / Bus 연결선' },
-  { key: 'ports', label: 'Sub-block 경계 포트' },
-  { key: 'internalMacros', label: '실제 DB 내부 SRAM/IP' },
-  { key: 'utilTint', label: 'Utilization 상태 채색' },
-  { key: 'halo', label: 'Halo Keepout 영역' },
-  { key: 'origOutline', label: '리사이즈 시 원본 DB 외곽' },
-  { key: 'labels', label: '블록 · Util · 버스 라벨' },
-  { key: 'macroLabels', label: 'Hard IP · Macro 이름' },
-  { key: 'pads', label: 'Pad·핀' },
-  { key: 'drawing', label: '원본 도면 배경' },
+  { key: 'buses', get label() { return i18n.t('Port / Bus 연결선') } },
+  { key: 'ports', get label() { return i18n.t('Sub-block 경계 포트') } },
+  { key: 'internalMacros', get label() { return i18n.t('실제 DB 내부 SRAM/IP') } },
+  { key: 'utilTint', get label() { return i18n.t('Utilization 상태 채색') } },
+  { key: 'halo', get label() { return i18n.t('Halo Keepout 영역') } },
+  { key: 'origOutline', get label() { return i18n.t('리사이즈 시 원본 DB 외곽') } },
+  { key: 'labels', get label() { return i18n.t('블록 · Util · 버스 라벨') } },
+  { key: 'macroLabels', get label() { return i18n.t('Hard IP · Macro 이름') } },
+  { key: 'pads', get label() { return i18n.t('Pad·핀') } },
+  { key: 'drawing', get label() { return i18n.t('원본 도면 배경') } },
 ]
 
 /** Name display options listed under the layers (not counted as layers). */
 export const TOP_NAME_OPTION_META: { key: keyof TopCanvasLayers; label: string }[] = [
-  { key: 'leafNames', label: '마지막 셀 이름만 (계층 경로 생략)' },
+  { key: 'leafNames', get label() { return i18n.t('마지막 셀 이름만 (계층 경로 생략)') } },
 ]
 
 /** Last hierarchy segment of an instance name; escaped slashes (`\/`) stay part of the name. */
@@ -97,16 +98,13 @@ export function leafInstName(name: string): string {
 
 export type TopQuickSelectFilter = 'all' | 'subblock' | 'macro' | 'real_db' | 'blackbox' | 'clear'
 
-export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = [
-  ['inspect', '클릭 선택 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택 · 방향키 이동 · K 자 · F 맞춤 · 배치 버튼으로 이동/편집 진입'],
-  ['place', '드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤 · Esc 선택으로'],
-  ['polygon', '파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 선택으로'],
-  ['bus', '블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · 드래그 화면 이동 · Esc 선택으로'],
-  ['ruler', '클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 선택으로'],
-].reduce((acc, [k, v]) => {
-  acc[k as TopCanvasTool] = v
-  return acc
-}, {} as Record<TopCanvasTool, string>)
+export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = {
+  get inspect() { return i18n.t('클릭 선택 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택 · 방향키 이동 · K 자 · F 맞춤 · 배치 버튼으로 이동/편집 진입') },
+  get place() { return i18n.t('드래그 이동 · 빈 공간 드래그 다중 선택 · 우클릭 변/꼭짓점 편집 · Alt 스냅 해제 · R 회전 · K 자 · F 맞춤 · Esc 선택으로') },
+  get polygon() { return i18n.t('파란 변/꼭짓점 드래그로 L·T자 편집 · 변 우클릭 꼭짓점 추가 · 꼭짓점 우클릭 제거 · F 맞춤 · Esc 선택으로') },
+  get bus() { return i18n.t('블록 클릭 시 연결 버스 강조 · 버스선 클릭 시 상세 인스펙터 이동 · 드래그 화면 이동 · Esc 선택으로') },
+  get ruler() { return i18n.t('클릭·드래그 거리 측정 (Shift 대각선 · Alt 스냅 해제) · 빈 공간 더블클릭 채널 자동 측정 · Shift+K 모두 지우기 · Esc 선택으로') },
+}
 
 export function selectTopSubblocksByFilter(
   subblocks: readonly TopSubblockEntry[],

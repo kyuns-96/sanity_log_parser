@@ -4,6 +4,7 @@ import type {
   DetectedCmuTarget,
   FloorplanScene,
 } from './types'
+import i18n from '@/lib/i18n'
 
 const CMU_BLOCK_IGNORE = new Set(['block', 'subblock', 'design', 'default', 'blk', 'sub'])
 const CMU_AUX_ONLY_RE = /^(?:if|intf|apb|ahb|axi|reg|regs|csr|bridge|sync|req|ack|mon|dbg|debug|dft|bist|test|stub|dummy|mux|div|gate|buf|inv|pll|clk|clock)\d*$/i
@@ -310,7 +311,7 @@ export function detectAhbSramsFromScene(scene: FloorplanScene | null | undefined
       out.push({
         inst_name: instName,
         master: m?.master || '',
-        note: `VWP Bus Instance 연동 (${label})`,
+        note: i18n.t('VWP Bus Instance 연동 ({{label}})', { label }),
       })
     }
   }
@@ -332,7 +333,7 @@ export function detectAhbSramsFromScene(scene: FloorplanScene | null | undefined
     })
     if (isAhb) {
       seen.add(m.inst_name)
-      out.push({ inst_name: m.inst_name, master: m.master, note: '사내 속성 자동 감지 (AHB)' })
+      out.push({ inst_name: m.inst_name, master: m.master, note: i18n.t('사내 속성 자동 감지 (AHB)') })
     }
   }
   return out

@@ -2,6 +2,7 @@
 import { DEFAULT_FLOW_STEP_MODE } from '../mermaidDataPath'
 import { type ChecklistViewConfig, type EffectiveMacroBox } from '../floorplanApi'
 import { type ChecklistItemSummary, type FloorplanCommandHost, type FloorplanUndoSnapshot, compileWildcardMatcher, findMatchingMacros, getEffectiveMacrosForPane } from './engineTypesAndMatchers'
+import i18n from '@/lib/i18n'
 
 /* -------------------------------------------------------------------------- */
 /* Undo Snapshot Capture & Restore                                            */
@@ -9,7 +10,7 @@ import { type ChecklistItemSummary, type FloorplanCommandHost, type FloorplanUnd
 
 export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): FloorplanUndoSnapshot {
   return {
-    capturedAt: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+    capturedAt: new Date().toLocaleTimeString(i18n.language, { hour12: false }),
     label,
     panes: host.panes.map(p => ({
       paneId: p.paneId,

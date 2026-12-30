@@ -46,6 +46,7 @@ import { detectTopCmuTargets, type FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import { utilSeverityTone, type RegionStdUtilResult } from './stdUtilization'
 import { UtilTermTip } from './UtilTermTip'
+import { useTranslation } from 'react-i18next'
 
 export interface CmuBoundWorkbenchProps {
   scene: FloorplanScene | null
@@ -99,6 +100,7 @@ export function CmuBoundWorkbench({
   onHighlightBoundTargets,
   canWrite,
 }: CmuBoundWorkbenchProps) {
+  const { t } = useTranslation()
   const [toolSelect, setToolSelect] = useState<'auto' | BoundSourceTool>('auto')
   const [commandText, setCommandText] = useState('')
   const [diagnostics, setDiagnostics] = useState<BoundCommandDiagnostic[]>([])
@@ -210,15 +212,15 @@ export function CmuBoundWorkbench({
     setCommandText('')
     const toolTag = parsed.detectedTool ? ` (${userBoundToolLabel(parsed.detectedTool)})` : ''
     const parts: string[] = []
-    if (addedCount) parts.push(`${addedCount}개 추가`)
-    if (updatedCount) parts.push(`${updatedCount}개 갱신`)
+    if (addedCount) parts.push(t('{{count}}개 추가', { count: addedCount }))
+    if (updatedCount) parts.push(t('{{count}}개 갱신', { count: updatedCount }))
     setStatusBanner(`Bound ${parts.join(' · ')}${toolTag}`)
   }
 
   function handleSaveBoundEdit(bound: UserFloorplanBound) {
     const raw = editingDraft.trim()
     if (!raw) {
-      setEditingError('Command를 입력해 주세요.')
+      setEditingError(t('Command를 입력해 주세요.'))
       return
     }
     const parsed = parseBoundCommands(raw, {
@@ -227,7 +229,7 @@ export function CmuBoundWorkbench({
     })
     const err = parsed.diagnostics.find(d => d.severity === 'error')
     if (err || !parsed.bounds.length) {
-      setEditingError(err?.message || '유효한 Bound 명령을 해석하지 못했습니다.')
+      setEditingError(err?.message || t('유효한 Bound 명령을 해석하지 못했습니다.'))
       return
     }
     const updated = parsed.bounds[0]
@@ -280,7 +282,7 @@ export function CmuBoundWorkbench({
         <span className="fp-cmu-bound-title">
           <strong>CMU Bound</strong>
           <span className={`fp-pill ${userBounds.length > 0 ? (violationCount > 0 ? 'is-warn' : 'is-ok') : ''}`}>
-            {userBounds.length}개
+            {t('{{count}}개', { count: userBounds.length })}
           </span>
         </span>
         <div className="fp-cmu-bound-head-actions">
@@ -289,20 +291,20 @@ export function CmuBoundWorkbench({
             disabled={userBounds.length === 0}
             className={`fp-chip-toggle${showViolations ? ' is-on' : ''}`}
             aria-pressed={showViolations}
-            title="Bound 밖으로 이탈한 대상 셀·매크로 영역 강조"
+            title={t('Bound 밖으로 이탈한 대상 셀·매크로 영역 강조')}
             onClick={() => onShowViolationsChange(!showViolations)}
           >
-            이탈 강조
+            {t('이탈 강조')}
           </button>
           <button
             type="button"
             disabled={userBounds.length < 2}
             className="fp-chk-cap-btn"
-            title="등록된 전체 Bound Command 복사"
+            title={t('등록된 전체 Bound Command 복사')}
             onClick={() => void copyText('__all__', allCommandsText)}
           >
             {copiedId === '__all__' ? <Check size={11} /> : <Copy size={11} />}
-            <StableLabel reserve="복사됨">{copiedId === '__all__' ? '복사됨' : '전체'}</StableLabel>
+            <StableLabel reserve={t('복사됨')}>{copiedId === '__all__' ? t('복사됨') : t('전체')}</StableLabel>
           </button>
         </div>
       </div>
@@ -310,9 +312,9 @@ export function CmuBoundWorkbench({
       {canWrite && (
         <div className="fp-cmu-cmd-composer">
           <div className="fp-cmu-tool-row">
-            <div className="fp-cmu-tool-seg" role="group" aria-label="Bound Command 툴 문법">
+            <div className="fp-cmu-tool-seg" role="group" aria-label={t('Bound Command 툴 문법')}>
               {([
-                ['auto', '자동'],
+                ['auto', t('자동')],
                 ['fusion_compiler', 'FC'],
                 ['innovus', 'Innovus'],
               ] as const).map(([key, label]) => (
@@ -333,7 +335,7 @@ export function CmuBoundWorkbench({
                 className={`fp-cmu-mini-btn${drawFfOnly ? ' is-ff-active' : ''}`}
                 aria-pressed={drawFfOnly}
                 data-testid="cmu-bound-ff-only-toggle"
-                title="FF only (FF + Latch Sequential 셀만 대상 — 조합논리·Hard Macro 제외)"
+                title={t('FF only (FF + Latch Sequential 셀만 대상 — 조합논리·Hard Macro 제외)')}
                 onClick={() => onDrawFfOnlyChange(!drawFfOnly)}
               >
                 FF only
@@ -341,17 +343,17 @@ export function CmuBoundWorkbench({
               <button
                 type="button"
                 className="fp-cmu-mini-btn"
-                title={`${effectiveSampleTool === 'fusion_compiler' ? 'Fusion Compiler' : 'Innovus'}${drawFfOnly ? ' FF only' : ''} 예시 Command 채우기`}
+                title={t('{{effectiveSampleTool}}{{drawFfOnly}} 예시 Command 채우기', { effectiveSampleTool: effectiveSampleTool === 'fusion_compiler' ? 'Fusion Compiler' : 'Innovus', drawFfOnly: drawFfOnly ? ' FF only' : '' })}
                 onClick={() => handleInsertSample(effectiveSampleTool)}
               >
                 <Sparkles size={11} />
-                {effectiveSampleTool === 'fusion_compiler' ? 'FC 예시' : 'INV 예시'}
+                {effectiveSampleTool === 'fusion_compiler' ? t('FC 예시') : t('INV 예시')}
               </button>
               <button
                 type="button"
                 className={`fp-cmu-mini-btn${drawMode ? ' is-active' : ''}`}
                 aria-pressed={drawMode}
-                title={`도면 위에서 마우스 드래그로 ${drawFfOnly ? 'FF only ' : ''}Bound 영역 직접 생성 (생성 시 Command 자동 작성)`}
+                title={t('도면 위에서 마우스 드래그로 {{drawFfOnly}}Bound 영역 직접 생성 (생성 시 Command 자동 작성)', { drawFfOnly: drawFfOnly ? 'FF only ' : '' })}
                 onClick={() => {
                   const next = !drawMode
                   if (next) onEnsureBoundsLayerOn?.()
@@ -359,7 +361,7 @@ export function CmuBoundWorkbench({
                 }}
               >
                 <PencilRuler size={11} />
-                {drawMode ? '그리기 취소' : '도면 그리기'}
+                {drawMode ? t('그리기 취소') : t('도면 그리기')}
               </button>
             </div>
           </div>
@@ -367,7 +369,7 @@ export function CmuBoundWorkbench({
           <textarea
             rows={3}
             className="fp-cmu-cmd-input"
-            aria-label="Fusion Compiler 또는 Innovus Bound Command 입력"
+            aria-label={t('Fusion Compiler 또는 Innovus Bound Command 입력')}
             placeholder={
               effectiveSampleTool === 'fusion_compiler'
                 ? (drawFfOnly
@@ -396,8 +398,8 @@ export function CmuBoundWorkbench({
                 type="button"
                 disabled={!commandText.trim()}
                 className="fp-icon-btn"
-                aria-label="입력 비우기"
-                title="입력 비우기"
+                aria-label={t('입력 비우기')}
+                title={t('입력 비우기')}
                 onClick={() => {
                   setCommandText('')
                   setDiagnostics([])
@@ -412,7 +414,7 @@ export function CmuBoundWorkbench({
                 disabled={!commandText.trim()}
                 onClick={handleApplyCommands}
               >
-                <Plus size={12} />Command 반영
+                <Plus size={12} />{t('Command 반영')}
               </Button>
             </div>
           </div>
@@ -460,8 +462,8 @@ export function CmuBoundWorkbench({
                   <button
                     type="button"
                     className="fp-icon-btn"
-                    aria-label={isVisible ? `${bound.name} 숨기기` : `${bound.name} 표시`}
-                    title={isVisible ? '도면에서 숨기기' : '도면에 표시'}
+                    aria-label={isVisible ? t('{{name}} 숨기기', { name: bound.name }) : t('{{name}} 표시', { name: bound.name })}
+                    title={isVisible ? t('도면에서 숨기기') : t('도면에 표시')}
                     onClick={() => {
                       onUserBoundsChange(userBounds.map(b => (b.id === bound.id ? { ...b, visible: !isVisible } : b)))
                       if (!isVisible) onEnsureBoundsLayerOn?.()
@@ -473,8 +475,8 @@ export function CmuBoundWorkbench({
                     type="button"
                     className="fp-cmu-swatch-btn"
                     style={{ background: color }}
-                    aria-label={`${bound.name} 색상 변경`}
-                    title="클릭하여 Bound 색상 변경"
+                    aria-label={t('{{name}} 색상 변경', { name: bound.name })}
+                    title={t('클릭하여 Bound 색상 변경')}
                     disabled={!canWrite}
                     onClick={() => {
                       const curIdx = USER_BOUND_PALETTE.findIndex(c => c.toLowerCase() === color.toLowerCase())
@@ -485,7 +487,7 @@ export function CmuBoundWorkbench({
                   <button
                     type="button"
                     className="fp-cmu-name-btn"
-                    title={`${bound.name} — 클릭하여 도면에서 선택·편집`}
+                    title={t('{{name}} — 클릭하여 도면에서 선택·편집', { name: bound.name })}
                     onClick={() => {
                       onSelectBound(isSelected ? null : bound.id)
                       onEnsureBoundsLayerOn?.()
@@ -505,8 +507,8 @@ export function CmuBoundWorkbench({
                       data-testid={`bound-ff-toggle-${bound.name}`}
                       title={
                         bound.ff_only
-                          ? 'FF only 활성 (FF+Latch Sequential만 대상) — 클릭하여 전체 셀로 전환'
-                          : '전체 셀·매크로 대상 — 클릭하여 FF only(FF+Latch)로 전환'
+                          ? t('FF only 활성 (FF+Latch Sequential만 대상) — 클릭하여 전체 셀로 전환')
+                          : t('전체 셀·매크로 대상 — 클릭하여 FF only(FF+Latch)로 전환')
                       }
                       onClick={() => {
                         onUserBoundsChange(userBounds.map(b => (b.id === bound.id ? setBoundFfOnly(b, !b.ff_only) : b)))
@@ -516,7 +518,7 @@ export function CmuBoundWorkbench({
                     </button>
                   ) : (
                     bound.ff_only && (
-                      <span className="fp-cmu-tag is-ff-on" title="FF only (FF+Latch Sequential 전용)">
+                      <span className="fp-cmu-tag is-ff-on" title={t('FF only (FF+Latch Sequential 전용)')}>
                         FF
                       </span>
                     )
@@ -525,8 +527,8 @@ export function CmuBoundWorkbench({
                     <button
                       type="button"
                       className="fp-icon-btn"
-                      title="Bound 위치로 화면 이동"
-                      aria-label={`${bound.name} 위치 포커스`}
+                      title={t('Bound 위치로 화면 이동')}
+                      aria-label={t('{{name}} 위치 포커스', { name: bound.name })}
                       onClick={() => {
                         onSelectBound(bound.id)
                         onEnsureBoundsLayerOn?.()
@@ -538,8 +540,8 @@ export function CmuBoundWorkbench({
                     <button
                       type="button"
                       className={`fp-icon-btn${isEditing ? ' is-active' : ''}`}
-                      title="Tcl Command 보기 / 수정"
-                      aria-label={`${bound.name} Command 보기 및 수정`}
+                      title={t('Tcl Command 보기 / 수정')}
+                      aria-label={t('{{name}} Command 보기 및 수정', { name: bound.name })}
                       onClick={() => {
                         if (isEditing) {
                           setEditingBoundId(null)
@@ -557,8 +559,8 @@ export function CmuBoundWorkbench({
                     <button
                       type="button"
                       className="fp-icon-btn"
-                      title="Command 복사"
-                      aria-label={`${bound.name} Command 복사`}
+                      title={t('Command 복사')}
+                      aria-label={t('{{name}} Command 복사', { name: bound.name })}
                       onClick={() => void copyText(bound.id, liveCmd)}
                     >
                       {copiedId === bound.id ? <Check size={12} /> : <Copy size={12} />}
@@ -567,8 +569,8 @@ export function CmuBoundWorkbench({
                       <button
                         type="button"
                         className="fp-icon-btn"
-                        title="Bound 삭제"
-                        aria-label={`${bound.name} 삭제`}
+                        title={t('Bound 삭제')}
+                        aria-label={t('{{label}} 삭제', { label: bound.name })}
                         onClick={() => {
                           if (selectedBoundId === bound.id) onSelectBound(null)
                           if (editingBoundId === bound.id) setEditingBoundId(null)
@@ -582,7 +584,7 @@ export function CmuBoundWorkbench({
                 </div>
 
                 <div className="fp-cmu-bound-meta">
-                  <code className="fp-cmu-coords" title={`면적 ${Math.round(analysis?.boundAreaUm2 ?? bw * bh).toLocaleString()} µm²`}>
+                  <code className="fp-cmu-coords" title={t('면적 {{boundAreaUm2}} µm²', { boundAreaUm2: Math.round(analysis?.boundAreaUm2 ?? bw * bh).toLocaleString() })}>
                     ({fmt1(bx0)}, {fmt1(by0)})~({fmt1(bx1)}, {fmt1(by1)}) · {fmt1(bw)}×{fmt1(bh)}µm
                   </code>
                   {analysis && analysis.insidePct !== null ? (
@@ -590,35 +592,33 @@ export function CmuBoundWorkbench({
                       className={`fp-cmu-contain-pill is-${analysis.status}`}
                       title={
                         analysis.ffOnly
-                          ? `Sequential(FF+LAT) ${analysis.totalCells.toLocaleString()} cells (포함 ${analysis.isApproximate ? '~' : ''}${analysis.estimatedInsideCells.toLocaleString()} / 이탈 ${analysis.isApproximate ? '~' : ''}${analysis.estimatedOutsideCells.toLocaleString()}) · 조합논리·Hard Macro 제외`
+                          ? t('Sequential(FF+LAT) {{totalCells}} cells (포함 {{isApproximate}}{{estimatedInsideCells}} / 이탈 {{isApproximate2}}{{estimatedOutsideCells}}) · 조합논리·Hard Macro 제외', { totalCells: analysis.totalCells.toLocaleString(), isApproximate: analysis.isApproximate ? '~' : '', estimatedInsideCells: analysis.estimatedInsideCells.toLocaleString(), isApproximate2: analysis.isApproximate ? '~' : '', estimatedOutsideCells: analysis.estimatedOutsideCells.toLocaleString() })
                           : analysis.totalCells > 0
-                            ? `매칭 ${analysis.totalCells.toLocaleString()} cells (포함 ~${analysis.estimatedInsideCells.toLocaleString()} / 이탈 ~${analysis.estimatedOutsideCells.toLocaleString()})${analysis.outsideMacros.length ? ` · Macro 이탈 ${analysis.outsideMacros.length}개` : ''}`
-                            : `매칭 Macro ${analysis.matchedMacroNames.length}개 · 이탈 ${analysis.outsideMacros.length}개`
+                            ? t('매칭 {{totalCells}} cells (포함 ~{{estimatedInsideCells}} / 이탈 ~{{estimatedOutsideCells}}){{outsideMacroCount}}', { totalCells: analysis.totalCells.toLocaleString(), estimatedInsideCells: analysis.estimatedInsideCells.toLocaleString(), estimatedOutsideCells: analysis.estimatedOutsideCells.toLocaleString(), outsideMacroCount: analysis.outsideMacros.length ? ` ${t('· Macro 이탈 {{count}}개', { count: analysis.outsideMacros.length })}` : '' })
+                            : t('매칭 Macro {{matchedMacroNameCount}}개 · 이탈 {{outsideMacroCount}}개', { matchedMacroNameCount: analysis.matchedMacroNames.length, outsideMacroCount: analysis.outsideMacros.length })
                       }
                     >
-                      {analysis.ffOnly ? 'FF/LAT ' : ''}포함 {analysis.insidePct.toFixed(1)}%
-                      {analysis.estimatedOutsideCells > 0 && ` · 이탈 ${analysis.ffOnly && !analysis.isApproximate ? '' : '~'}${analysis.estimatedOutsideCells.toLocaleString()}`}
-                      {!analysis.ffOnly && analysis.outsideMacros.length > 0 && ` · Macro ${analysis.outsideMacros.length} 이탈`}
+                      {t('{{ffOnly}}포함 {{insidePct}}%{{isApproximate}}{{outsideMacroCount}}', { ffOnly: analysis.ffOnly ? 'FF/LAT ' : '', insidePct: analysis.insidePct.toFixed(1), isApproximate: analysis.estimatedOutsideCells > 0 ? ` ${t('· 이탈 {{isApproximate}}{{estimatedOutsideCells}}', { isApproximate: analysis.ffOnly && !analysis.isApproximate ? '' : '~', estimatedOutsideCells: analysis.estimatedOutsideCells.toLocaleString() })}` : '', outsideMacroCount: !analysis.ffOnly && analysis.outsideMacros.length > 0 ? ` ${t('· Macro {{outsideMacroCount}} 이탈', { outsideMacroCount: analysis.outsideMacros.length })}` : '' })}
                     </span>
                   ) : analysis?.ffOnly && analysis.ffDataUnavailable ? (
                     <span
                       className="fp-cmu-contain-pill is-unmatched"
-                      title="이 버전의 Cell Pack(v1)에는 FF/Latch 분류 정보가 없어 FF only 포함률을 계산할 수 없습니다."
+                      title={t('이 버전의 Cell Pack(v1)에는 FF/Latch 분류 정보가 없어 FF only 포함률을 계산할 수 없습니다.')}
                     >
-                      FF 정보 없음
+                      {t('FF 정보 없음')}
                     </span>
                   ) : analysis?.ffOnly && analysis.needsChunks.length > 0 ? (
-                    <span className="fp-cmu-contain-pill is-unmatched">FF 계산 중…</span>
+                    <span className="fp-cmu-contain-pill is-unmatched">{t('FF 계산 중…')}</span>
                   ) : analysis?.ffOnly && analysis.matchedNodePaths.length > 0 && analysis.totalCells === 0 ? (
                     <span
                       className="fp-cmu-contain-pill is-unmatched"
-                      title="매칭된 모듈 내에 FF/Latch 셀이 없습니다."
+                      title={t('매칭된 모듈 내에 FF/Latch 셀이 없습니다.')}
                     >
-                      FF/LAT 0개
+                      {t('FF/LAT 0개')}
                     </span>
                   ) : (
                     <span className="fp-cmu-contain-pill is-unmatched">
-                      {bound.member_patterns.length > 0 ? '대상 미매칭' : '대상 미지정'}
+                      {bound.member_patterns.length > 0 ? t('대상 미매칭') : t('대상 미지정')}
                     </span>
                   )}
                   {stdUtil && (
@@ -629,15 +629,15 @@ export function CmuBoundWorkbench({
                           ? {
                               title: `Effective STD Util ${stdUtil.effectiveUtilPct.toFixed(1)}%${stdUtil.grossUtilPct !== null ? ` · Gross ${stdUtil.grossUtilPct.toFixed(1)}%` : ''}`,
                               formula: `STD ${Math.round(stdUtil.stdCellAreaUm2).toLocaleString()} ÷ Placeable ${Math.round(stdUtil.placeableAreaUm2).toLocaleString()} µm²`,
-                              desc: `Bound 내 Macro·Halo·Hard Blockage${stdUtil.blockedAreaUm2 > 0.5 ? `(${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²)` : ''}를 제외한 배치 가능 면적 대비 STD 셀 비율입니다.`,
+                              desc: t('Bound 내 Macro·Halo·Hard Blockage{{blockedAreaUm2}}를 제외한 배치 가능 면적 대비 STD 셀 비율입니다.', { blockedAreaUm2: stdUtil.blockedAreaUm2 > 0.5 ? `(${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²)` : '' }),
                             }
                           : {
-                              title: 'Effective STD Util (배치 불가)',
-                              desc: 'Bound 내부가 Macro/Hard Blockage로 채워져 배치 가능(Placeable) 면적이 없습니다.',
+                              title: t('Effective STD Util (배치 불가)'),
+                              desc: t('Bound 내부가 Macro/Hard Blockage로 채워져 배치 가능(Placeable) 면적이 없습니다.'),
                             }
                       }
                     >
-                      STD {stdUtil.effectiveUtilPct !== null ? `${stdUtil.effectiveUtilPct.toFixed(1)}%` : '배치불가'}
+                      STD {stdUtil.effectiveUtilPct !== null ? `${stdUtil.effectiveUtilPct.toFixed(1)}%` : t('배치불가')}
                       {stdUtil.grossUtilPct !== null && stdUtil.effectiveUtilPct !== null && Math.abs(stdUtil.effectiveUtilPct - stdUtil.grossUtilPct) >= 0.5
                         ? ` · Gross ${stdUtil.grossUtilPct.toFixed(0)}%`
                         : ''}
@@ -650,7 +650,7 @@ export function CmuBoundWorkbench({
                     <span className="fp-cmu-pat-list" title={bound.member_patterns.join(', ')}>
                       {bound.member_patterns.length > 0
                         ? bound.member_patterns.slice(0, 3).map((pat, pi) => <code key={pi}>{pat}</code>)
-                        : <small className="text-muted-foreground">이름 자동 매칭: {analysis?.matchedNodePaths.slice(0, 2).join(', ')}</small>}
+                        : <small className="text-muted-foreground">{t('이름 자동 매칭: {{matchedNodePaths}}', { matchedNodePaths: analysis?.matchedNodePaths.slice(0, 2).join(', ') })}</small>}
                       {bound.member_patterns.length > 3 && <small className="text-muted-foreground">+{bound.member_patterns.length - 3}</small>}
                     </span>
                     {onHighlightBoundTargets && analysis && analysis.matchedNodePaths.length > 0 && (
@@ -659,12 +659,12 @@ export function CmuBoundWorkbench({
                         className="fp-cmu-mini-btn"
                         title={
                           bound.ff_only
-                            ? `매칭된 대상(${analysis.matchedNodePaths.join(', ')})의 FF+Latch(Sequential) 셀만 도면에 색칠`
-                            : `매칭된 대상(${analysis.matchedNodePaths.join(', ')})을 도면에 색칠`
+                            ? t('매칭된 대상({{matchedNodePaths}})의 FF+Latch(Sequential) 셀만 도면에 색칠', { matchedNodePaths: analysis.matchedNodePaths.join(', ') })
+                            : t('매칭된 대상({{matchedNodePaths}})을 도면에 색칠', { matchedNodePaths: analysis.matchedNodePaths.join(', ') })
                         }
                         onClick={() => onHighlightBoundTargets(analysis.matchedNodePaths, bound.name, color, Boolean(bound.ff_only))}
                       >
-                        <Paintbrush size={10} />{bound.ff_only ? 'FF+LAT 색칠' : '대상 색칠'}
+                        <Paintbrush size={10} />{bound.ff_only ? t('FF+LAT 색칠') : t('대상 색칠')}
                       </button>
                     )}
                   </div>
@@ -672,8 +672,8 @@ export function CmuBoundWorkbench({
 
                 {isSelected && canWrite && !isEditing && (
                   <div className="fp-cmu-live-cmd">
-                    <pre title="도면에서 테두리 드래그=이동 · 핸들 드래그=크기 조절 시 좌표가 자동 반영됩니다"><code>{liveCmd}</code></pre>
-                    <small className="fp-cmu-drag-tip">도면에서 테두리 드래그=이동 · 꼭짓점/변 핸들=크기 조절</small>
+                    <pre title={t('도면에서 테두리 드래그=이동 · 핸들 드래그=크기 조절 시 좌표가 자동 반영됩니다')}><code>{liveCmd}</code></pre>
+                    <small className="fp-cmu-drag-tip">{t('도면에서 테두리 드래그=이동 · 꼭짓점/변 핸들=크기 조절')}</small>
                   </div>
                 )}
 
@@ -696,11 +696,11 @@ export function CmuBoundWorkbench({
                           setEditingError('')
                         }}
                       >
-                        닫기
+                        {t('닫기')}
                       </Button>
                       {canWrite && (
                         <Button size="sm" variant="outline" onClick={() => handleSaveBoundEdit(bound)}>
-                          <Check size={12} />수정 반영
+                          <Check size={12} />{t('수정 반영')}
                         </Button>
                       )}
                     </div>

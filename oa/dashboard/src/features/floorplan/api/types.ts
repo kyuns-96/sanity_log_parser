@@ -9,6 +9,7 @@ import type { DensityMapMode } from '../densityMap'
 import type { DesignStep } from '../designSteps'
 import type { ChecklistCopiedFrom, DataChainGroupRule } from '../checklistReuse'
 import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
+import i18n from '@/lib/i18n'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -327,6 +328,7 @@ export interface ConfluencePublishOptions {
   user_bounds_summary?: ConfluenceUserBoundSummary[]
 }
 
+// Saved with a project, so it stays Korean here and is translated with dataText where it is shown.
 const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
   {
     id: 'chk_data_chain_mem',

@@ -15,6 +15,8 @@ import { clearAllWorkbenchCaches, prefetchWorkspaceEntry } from '@/features/work
 import { Toast } from '@/components/ui/toast'
 import { clearUnsavedWork, confirmUnsavedWork, unsavedWorkOutside } from '@/lib/unsavedWork'
 import UnsavedChangesDialog from './UnsavedChangesDialog'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const Workspace = lazy(routeLoaders.workbench)
 const AreaPower = lazy(routeLoaders['area-power'])
@@ -35,7 +37,7 @@ function destination(href: string): Destination {
   const requested = (rawRequested === 'welcome' ? 'home' : rawRequested) as DashboardPage
   const page = Object.hasOwn(pages, requested) ? requested : 'home'
   if (url.origin !== location.origin || appPathname(url.pathname) !== '/'
-    || ['demo', 'flow', 'dataset'].some(key => url.searchParams.has(key))) throw new Error('이동할 화면을 확인해 주세요.')
+    || ['demo', 'flow', 'dataset'].some(key => url.searchParams.has(key))) throw new Error(i18n.t('이동할 화면을 확인해 주세요.'))
   if (rawRequested === 'welcome') url.searchParams.delete('page')
   if (page === 'area-power') url.searchParams.delete('view')
   return { page, href: url.pathname + url.search }
@@ -71,6 +73,7 @@ function DashboardSurface({ page, positions, children }: { page: DashboardPage; 
 }
 
 export default function DashboardNavigation() {
+  const { t } = useTranslation()
   const auth = useDashboardAuth(true)
   const [state, setState] = useState<NavigationState>(() => {
     // The explicit entry fixes the transport for this document; navigation cannot switch it.
@@ -139,7 +142,7 @@ export default function DashboardNavigation() {
           next = destination('/'); discard = true; verified.current = null; verifiedWorkspace.current = null; clearAllWorkbenchCaches()
         }
         if (session) {
-          if (session.auth_method !== auth.config?.mode) throw new Error('현재 로그인 방식을 다시 확인해 주세요.')
+          if (session.auth_method !== auth.config?.mode) throw new Error(i18n.t('현재 로그인 방식을 다시 확인해 주세요.'))
           const ready = session.auth_method === 'sso' && session.authorization_ready === true
           const local = session.auth_method === 'local_token'
           const signature = JSON.stringify([session.user_id, session.auth_method, session.is_admin === true, session.can_read_business === true, ready])
@@ -165,7 +168,7 @@ export default function DashboardNavigation() {
               } else {
                 value = await auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
               }
-              if (value.environment !== 'PRODUCTION_SSO' || value.user.id !== session.user_id) throw new Error('현재 계정을 다시 확인해 주세요.')
+              if (value.environment !== 'PRODUCTION_SSO' || value.user.id !== session.user_id) throw new Error(i18n.t('현재 계정을 다시 확인해 주세요.'))
               verifiedWorkspace.current = value
               initialWorkspace = value
             }
@@ -181,7 +184,7 @@ export default function DashboardNavigation() {
       current.current = next
       setError('')
       setState(previous => ({ route: next, visited: discard ? [next.page] : Array.from(new Set([...previous.visited, next.page])), epoch: previous.epoch + (discard ? 1 : 0), initialWorkspace: initialWorkspace ?? (discard ? undefined : previous.initialWorkspace) }))
-      document.title = `${next.page === 'home' ? '홈 · 프로젝트' : next.page === 'versions' ? '버전 · 자료 현황' : next.page === 'area-power' ? 'Area · Power 비교' : next.page === 'timing' ? 'Timing · STA 분석' : next.page === 'floorplan' ? 'Floorplan 리뷰' : next.page === 'admin' ? '서비스 · 권한 관리' : next.page === 'workbench' ? 'Sanity 검토' : 'Sanity 수신 대장'} | Design Atlas`
+      document.title = `${next.page === 'home' ? i18n.t('홈 · 프로젝트') : next.page === 'versions' ? i18n.t('버전 · 자료 현황') : next.page === 'area-power' ? i18n.t('Area · Power 비교') : next.page === 'timing' ? i18n.t('Timing · STA 분석') : next.page === 'floorplan' ? i18n.t('Floorplan 리뷰') : next.page === 'admin' ? i18n.t('서비스 · 권한 관리') : next.page === 'workbench' ? i18n.t('Sanity 검토') : i18n.t('Sanity 수신 대장')} | Design Atlas`
     } catch (cause) {
       if (!controller.signal.aborted) throw cause
     } finally {
@@ -194,7 +197,7 @@ export default function DashboardNavigation() {
   const navigate = useCallback<DashboardNavigate>((href, sourceUser, reset) => change(href, sourceUser, 'push', reset), [change])
   const replaceRoute = useCallback((href: string) => {
     const next = destination(href)
-    if (next.page !== current.current.page) throw new Error('현재 화면의 주소만 갱신할 수 있습니다.')
+    if (next.page !== current.current.page) throw new Error(i18n.t('현재 화면의 주소만 갱신할 수 있습니다.'))
     if (next.href === current.current.href) return
     history.replaceState(null, '', next.href)
     if (next.page === 'workbench') workbenchSearch.current = new URL(next.href, location.origin).search
@@ -223,7 +226,7 @@ export default function DashboardNavigation() {
     const pop = () => { void change(location.href, undefined, 'pop').catch(error => {
       if (error instanceof DOMException && error.name === 'AbortError') return
       history.replaceState(null, '', current.current.href)
-      setError(error instanceof Error ? error.message : '화면을 열지 못했습니다. 다시 시도해 주세요.')
+      setError(error instanceof Error ? error.message : i18n.t('화면을 열지 못했습니다. 다시 시도해 주세요.'))
     }) }
     window.addEventListener('popstate', pop)
     return () => { window.removeEventListener('popstate', pop); history.scrollRestoration = restoration }
@@ -236,7 +239,7 @@ export default function DashboardNavigation() {
   return <DashboardAuthContext value={auth}><DashboardNavigationContext value={navigate}><DashboardSidebarContext value={sidebar}>
     <AtlasProvider routeSearch={new URL(state.route.href, location.origin).search} replaceRoute={replaceRoute}><AtlasShell navigatingPage={navigatingPage}>
       {state.visited.map(page => <Activity key={`${state.epoch}:${page}`} mode={state.route.page === page ? 'visible' : 'hidden'}>
-        <DashboardSurface page={page} positions={positions}><SurfaceErrorBoundary><Suspense fallback={<main className="atlas-home" role="status"><p>화면을 불러오고 있습니다…</p></main>}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 Sanity 검토</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>Sanity 수신 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : <AtlasRouteSurface page={page} />}</Suspense></SurfaceErrorBoundary></DashboardSurface>
+        <DashboardSurface page={page} positions={positions}><SurfaceErrorBoundary><Suspense fallback={<main className="atlas-home" role="status"><p>{t('화면을 불러오고 있습니다…')}</p></main>}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>{t('회사 SSO 전용 Sanity 검토')}</h1><p>{t('현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.')}</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>{t('Sanity 수신 대장 열기')}</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : <AtlasRouteSurface page={page} />}</Suspense></SurfaceErrorBoundary></DashboardSurface>
       </Activity>)}
     </AtlasShell></AtlasProvider>
     <Toast tone="error" message={error} onDismiss={() => setError('')} />

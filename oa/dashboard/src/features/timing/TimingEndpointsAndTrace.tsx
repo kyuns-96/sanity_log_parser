@@ -12,6 +12,8 @@ import type {
   TimingCheckType,
   TimingSdcSnippet,
 } from './types'
+import { useTranslation } from 'react-i18next'
+import { dataText } from '@/lib/dataText'
 
 const PAGE_SIZE = 50
 
@@ -31,6 +33,7 @@ function StageRowItem({
   maxStageDelay: number
   sectionKind: 'launch' | 'data' | 'capture'
 }) {
+  const { t } = useTranslation()
   const total = Math.max(0, st.cell_delay_ps) + Math.max(0, st.net_delay_ps)
   const cPct = Math.min(100, Math.round((Math.max(0, st.cell_delay_ps) / maxStageDelay) * 100))
   const nPct = Math.min(100 - cPct, Math.round((Math.max(0, st.net_delay_ps) / maxStageDelay) * 100))
@@ -39,7 +42,7 @@ function StageRowItem({
     <div className={`tm-stage-row is-${sectionKind}${isHot ? ' is-hot' : ''}${st.is_common_point ? ' is-common' : ''}`}>
       <div className="tm-stage-top">
         <span className="tm-mono tm-stage-pin" title={st.pin}>
-          {st.is_common_point && <Star size={11} className="tm-common-star" aria-label="CRPR 공통 분기점" />}
+          {st.is_common_point && <Star size={11} className="tm-common-star" aria-label={t('CRPR 공통 분기점')} />}
           {idx + 1}. {shortPin(st.pin)}
         </span>
         <span className="tm-mono tm-stage-ref">
@@ -89,6 +92,7 @@ export function TimingEndpointsAndTrace({
   onLookupSdc: (ep: DecodedTimingEndpoint) => Promise<{ available: boolean; snippets: TimingSdcSnippet[]; reason?: string }>
   onOpenInFloorplan?: (ep: DecodedTimingEndpoint) => void
 }) {
+  const { t } = useTranslation()
   const [scenario, setScenario] = useState(initialScenario || (hasEnvelope ? '__ALL_WORST__' : 'ALL'))
   const [checkType, setCheckType] = useState<string>(initialCheckType || 'all')
   const [pathGroup, setPathGroup] = useState(initialPathGroup || 'ALL')
@@ -188,7 +192,7 @@ export function TimingEndpointsAndTrace({
         loadedFor: selectedEp.index,
         available: false,
         snippets: [],
-        error: err instanceof Error ? err.message : 'SDC 조회 실패',
+        error: err instanceof Error ? err.message : t('SDC 조회 실패'),
       })
     }
   }
@@ -205,7 +209,7 @@ export function TimingEndpointsAndTrace({
   }
 
   if (loading) {
-    return <div className="tm-card tm-state-box">DATIM2 바이너리 청크를 브라우저에서 해제하는 중입니다…</div>
+    return <div className="tm-card tm-state-box">{t('DATIM2 바이너리 청크를 브라우저에서 해제하는 중입니다…')}</div>
   }
   if (error) {
     return <div className="tm-card tm-state-box tm-val-crit">{error}</div>
@@ -213,7 +217,7 @@ export function TimingEndpointsAndTrace({
   if (!pack) {
     return (
       <div className="tm-card tm-state-box">
-        이 버전에는 업로드된 `DATIM2` 엔드포인트/패스 팩이 없습니다. `bin/timing --sta-dir ...` 또는 `--timing-report ...`로 업로드하면 OA 서버 부하 없이 브라우저에서 즉시 분석할 수 있습니다.
+        {t('이 버전에는 업로드된 `DATIM2` 엔드포인트/패스 팩이 없습니다. `bin/timing --sta-dir ...` 또는 `--timing-report ...`로 업로드하면 OA 서버 부하 없이 브라우저에서 즉시 분석할 수 있습니다.')}
       </div>
     )
   }
@@ -239,16 +243,16 @@ export function TimingEndpointsAndTrace({
         <div className="tm-card-head">
           <div>
             <h3>
-              위반 엔드포인트 · 패스 탐색 ({filtered.length.toLocaleString()} / {pack.endpoints.length.toLocaleString()}건)
-              {pack.isEnvelope && <Badge variant="secondary" className="tm-env-badge">전 시나리오 최악 Envelope</Badge>}
+              {t('위반 엔드포인트 · 패스 탐색 ({{filteredCount}} / {{count}}건)', { filteredCount: filtered.length.toLocaleString(), count: pack.endpoints.length.toLocaleString() })}
+              {pack.isEnvelope && <Badge variant="secondary" className="tm-env-badge">{t('전 시나리오 최악 Envelope')}</Badge>}
             </h3>
             <p className="tm-muted">
-              On-Demand 브라우저 해제 ({(pack.compressedBytes / 1024).toFixed(1)} KB → {(pack.uncompressedBytes / 1024).toFixed(1)} KB, {pack.decodeMs} ms · 범위: {loadedScope === 'envelope' ? 'ALL_WORST' : loadedScope})
+              {t('On-Demand 브라우저 해제 ({{compressedBytes}} KB → {{uncompressedBytes}} KB, {{decodeMs}} ms · 범위: {{loadedScope}})', { compressedBytes: (pack.compressedBytes / 1024).toFixed(1), uncompressedBytes: (pack.uncompressedBytes / 1024).toFixed(1), decodeMs: pack.decodeMs, loadedScope: loadedScope === 'envelope' ? 'ALL_WORST' : loadedScope })}
             </p>
           </div>
           <label className="tm-check-pill">
             <input type="checkbox" checked={violOnly} onChange={e => setViolOnly(e.target.checked)} />
-            <span>위반(&lt; 0ps)만 표시</span>
+            <span>{t('위반(< 0ps)만 표시')}</span>
           </label>
         </div>
 
@@ -258,26 +262,26 @@ export function TimingEndpointsAndTrace({
             <Input
               value={query}
               onChange={e => setQuery(e.target.value)}
-              placeholder="Endpoint / Startpoint / Clock / 시나리오 검색…"
-              aria-label="엔드포인트 검색"
+              placeholder={t('Endpoint / Startpoint / Clock / 시나리오 검색…')}
+              aria-label={t('엔드포인트 검색')}
             />
           </div>
           <select
             className="tm-select"
             value={scenario}
             onChange={e => handleScenarioDropdownChange(e.target.value)}
-            aria-label="시나리오"
+            aria-label={t('시나리오')}
           >
-            {hasEnvelope && <option value="__ALL_WORST__">★ 전 시나리오 최악 (ALL_WORST)</option>}
-            <option value="ALL">전체 시나리오 모두 로드 ({scenarioOptions.length})</option>
+            {hasEnvelope && <option value="__ALL_WORST__">{t('★ 전 시나리오 최악 (ALL_WORST)')}</option>}
+            <option value="ALL">{t('전체 시나리오 모두 로드 ({{scenarioOptionCount}})', { scenarioOptionCount: scenarioOptions.length })}</option>
             {scenarioOptions.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
-          <select className="tm-select" value={checkType} onChange={e => setCheckType(e.target.value)} aria-label="체크 타입">
+          <select className="tm-select" value={checkType} onChange={e => setCheckType(e.target.value)} aria-label={t('체크 타입')}>
             <option value="all">Setup + Hold</option>
             {pack.checkTypes.map(c => <option key={c} value={c}>{c.toUpperCase()}</option>)}
           </select>
-          <select className="tm-select" value={pathGroup} onChange={e => setPathGroup(e.target.value)} aria-label="패스 그룹">
-            <option value="ALL">전체 그룹</option>
+          <select className="tm-select" value={pathGroup} onChange={e => setPathGroup(e.target.value)} aria-label={t('패스 그룹')}>
+            <option value="ALL">{t('전체 그룹')}</option>
             {pack.pathGroups.map(g => <option key={g} value={g}>{g}</option>)}
           </select>
         </div>
@@ -287,10 +291,10 @@ export function TimingEndpointsAndTrace({
             <TableHeader>
               <TableRow>
                 <TableHead className="tm-num">Slack</TableHead>
-                <TableHead>체크 / 그룹</TableHead>
+                <TableHead>{t('체크 / 그룹')}</TableHead>
                 <TableHead>Endpoint (Capture)</TableHead>
                 <TableHead className="tm-num">Depth</TableHead>
-                <TableHead>Cell / Net 비중</TableHead>
+                <TableHead>{t('Cell / Net 비중')}</TableHead>
                 <TableHead className="tm-num">Skew</TableHead>
                 <TableHead>Trace</TableHead>
               </TableRow>
@@ -327,14 +331,14 @@ export function TimingEndpointsAndTrace({
                     </TableCell>
                     <TableCell className="tm-num tm-mono">{ep.skew_ps.toFixed(1)}</TableCell>
                     <TableCell>
-                      {ep.trace_index !== null ? <Badge variant="secondary">상세</Badge> : <span className="tm-muted">—</span>}
+                      {ep.trace_index !== null ? <Badge variant="secondary">{t('상세')}</Badge> : <span className="tm-muted">—</span>}
                     </TableCell>
                   </TableRow>
                 )
               })}
               {pageItems.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={7} className="tm-empty-cell">검색 조건에 맞는 엔드포인트가 없습니다.</TableCell>
+                  <TableCell colSpan={7} className="tm-empty-cell">{t('검색 조건에 맞는 엔드포인트가 없습니다.')}</TableCell>
                 </TableRow>
               )}
             </TableBody>
@@ -342,28 +346,28 @@ export function TimingEndpointsAndTrace({
         </div>
 
         <div className="tm-pager">
-          <span className="tm-muted">페이지 {page + 1} / {totalPages}</span>
+          <span className="tm-muted">{t('페이지 {{page}} / {{totalPages}}', { page: page + 1, totalPages })}</span>
           <div className="tm-pager-btns">
-            <Button variant="outline" size="sm" disabled={page <= 0} onClick={() => setPage(p => Math.max(0, p - 1))}>이전</Button>
-            <Button variant="outline" size="sm" disabled={page + 1 >= totalPages} onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}>다음</Button>
+            <Button variant="outline" size="sm" disabled={page <= 0} onClick={() => setPage(p => Math.max(0, p - 1))}>{t('이전')}</Button>
+            <Button variant="outline" size="sm" disabled={page + 1 >= totalPages} onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}>{t('다음')}</Button>
           </div>
         </div>
       </div>
 
       <aside className="tm-card tm-trace-pane">
         {!selectedEp ? (
-          <div className="tm-state-box">왼쪽 테이블에서 패스를 선택하면 Launch Clock · Data · Capture Clock 전체 경로와 SDC 연계를 확인할 수 있습니다.</div>
+          <div className="tm-state-box">{t('왼쪽 테이블에서 패스를 선택하면 Launch Clock · Data · Capture Clock 전체 경로와 SDC 연계를 확인할 수 있습니다.')}</div>
         ) : (
           <>
             <div className="tm-card-head">
               <div>
-                <h3><GitBranch size={16} /> Critical Path 상세 분석</h3>
+                <h3><GitBranch size={16} /> {t('Critical Path 상세 분석')}</h3>
                 <p className="tm-mono tm-xs tm-muted">{selectedEp.scenario} · {selectedEp.check_type.toUpperCase()} · {selectedEp.path_group}</p>
               </div>
               <div className="tm-trace-head-acts">
                 {onOpenInFloorplan && (
                   <Button variant="outline" size="sm" onClick={() => onOpenInFloorplan(selectedEp)}>
-                    <LayoutGrid size={13} /> Floorplan에서 보기
+                    <LayoutGrid size={13} /> {t('Floorplan에서 보기')}
                   </Button>
                 )}
                 <Badge variant={selectedEp.slack_ps < 0 ? 'destructive' : 'secondary'}>
@@ -391,7 +395,7 @@ export function TimingEndpointsAndTrace({
 
             {xyBox && xyStages.length >= 2 && (
               <div className="tm-geo-box">
-                <div className="tm-section-title"><Activity size={14} /> 물리 경로 Flyline 미리보기 (X/Y 좌표)</div>
+                <div className="tm-section-title"><Activity size={14} /> {t('물리 경로 Flyline 미리보기 (X/Y 좌표)')}</div>
                 <svg
                   className="tm-geo-svg"
                   viewBox={`${xyBox.minX} ${xyBox.minY} ${xyBox.w} ${xyBox.h}`}
@@ -425,7 +429,7 @@ export function TimingEndpointsAndTrace({
 
             <div className="tm-section-title">Stage-by-Stage Delay Breakdown (Launch · Data · Capture)</div>
             {!selectedTrace ? (
-              <p className="tm-muted">이 엔드포인트에는 상세 Stage Trace가 포함되지 않았습니다.</p>
+              <p className="tm-muted">{t('이 엔드포인트에는 상세 Stage Trace가 포함되지 않았습니다.')}</p>
             ) : (
               <div className="tm-stage-sections">
                 {splitStages.launch.length > 0 && (
@@ -483,15 +487,15 @@ export function TimingEndpointsAndTrace({
 
             <div className="tm-sdc-box">
               <div className="tm-sdc-head">
-                <span className="tm-section-title"><FileCode2 size={14} /> SDC 제약 교차 확인</span>
+                <span className="tm-section-title"><FileCode2 size={14} /> {t('SDC 제약 교차 확인')}</span>
                 <Button variant="outline" size="sm" onClick={triggerSdcLookup} disabled={sdcState.loading}>
-                  <StableLabel reserve="관련 SDC 스니펫 조회">{sdcState.loading ? '검색 중…' : '관련 SDC 스니펫 조회'}</StableLabel>
+                  <StableLabel reserve={t('관련 SDC 스니펫 조회')}>{sdcState.loading ? t('검색 중…') : t('관련 SDC 스니펫 조회')}</StableLabel>
                 </Button>
               </div>
               {sdcState.error && <p className="tm-val-crit tm-xs">{sdcState.error}</p>}
               {sdcState.loadedFor === selectedEp.index && !sdcState.loading && (
                 sdcState.snippets.length === 0 ? (
-                  <p className="tm-muted tm-xs">{sdcState.reason || '이 버전의 보존 SDC에서 일치하는 제약 라인을 찾지 못했습니다.'}</p>
+                  <p className="tm-muted tm-xs">{dataText(sdcState.reason) || t('이 버전의 보존 SDC에서 일치하는 제약 라인을 찾지 못했습니다.')}</p>
                 ) : (
                   <div className="tm-sdc-list">
                     {sdcState.snippets.map((sn, i) => (

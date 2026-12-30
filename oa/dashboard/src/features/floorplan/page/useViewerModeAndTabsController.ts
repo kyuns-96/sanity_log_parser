@@ -50,6 +50,8 @@ import {
 } from './checklistViewDefaults'
 import { useInspectorResize } from './useInspectorResize'
 import type { AuthRequestFn } from './useFloorplanPackLoaders'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface UseViewerModeAndTabsControllerParams {
   authRequest: AuthRequestFn
@@ -190,6 +192,7 @@ export function useViewerModeAndTabsController({
   splitHostRef,
   splitWorkspaceRef,
 }: UseViewerModeAndTabsControllerParams) {
+  const { t } = useTranslation()
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
   const [activeChecklistView, setActiveChecklistView] = useState<{
     itemId: string
@@ -360,7 +363,7 @@ export function useViewerModeAndTabsController({
       let entry = grouped.get(key)
       if (!entry) {
         entry = {
-          label: layer.groupId ? (layer.groupName || '그룹') : layer.path,
+          label: layer.groupId ? (layer.groupName || t('그룹')) : layer.path,
           color: layer.color,
           members: 0,
           cellCount: 0,
@@ -386,14 +389,14 @@ export function useViewerModeAndTabsController({
     return order.map(k => {
       const e = grouped.get(k)!
       return {
-        path: k.startsWith('grp:') ? `${e.label} (${e.members}개)` : e.label,
+        path: k.startsWith('grp:') ? t('{{label}} ({{count}}개)', { label: e.label, count: e.members }) : e.label,
         color: e.color,
         cell_count: e.cellCount,
         area_um2: round2(e.areaUm2),
         macro_count: e.macroSet.size,
       }
     })
-  }, [summaryModuleLayers, cellPackStore, detail?.scene])
+  }, [summaryModuleLayers, cellPackStore, detail?.scene, t])
 
   const buildDefaultViewForItem = useCallback(
     (itemId: string, itemTitle: string, viewId = 'v1'): ChecklistViewConfig =>
@@ -621,30 +624,30 @@ export function useViewerModeAndTabsController({
     const zoomTag = curZoom !== 100 ? ` (${curZoom}%)` : ''
     if (ctsView.enabled) {
       const modeLabel: Record<typeof ctsView.colorBy, string> = {
-        depth: 'CTS Clock Depth 분포',
-        subtree: 'CTS Subtree (Branch) 분포',
-        icg: 'CTS ICG 도메인 분포',
-        bound: 'CTS Bound 이탈 확인',
-        latency: 'CTS Sink Latency 분포',
-        skew: 'CTS Sink Skew 분포',
-        slew: 'CTS Slew 분포',
-        clock: 'CTS Clock Domain 분포',
+        depth: t('CTS Clock Depth 분포'),
+        subtree: t('CTS Subtree (Branch) 분포'),
+        icg: t('CTS ICG 도메인 분포'),
+        bound: t('CTS Bound 이탈 확인'),
+        latency: t('CTS Sink Latency 분포'),
+        skew: t('CTS Sink Skew 분포'),
+        slew: t('CTS Slew 분포'),
+        clock: t('CTS Clock Domain 분포'),
       }
-      const routeTag = ctsView.routeColorBy === 'metal' && (ctsView.showTrunkRoutes || ctsView.showLeafRoutes) ? ' · Metal 배선' : ''
+      const routeTag = ctsView.routeColorBy === 'metal' && (ctsView.showTrunkRoutes || ctsView.showLeafRoutes) ? ` ${t('· Metal 배선')}` : ''
       return `${modeLabel[ctsView.colorBy] || 'CTS Clock Tree'}${routeTag}${zoomTag}`
     }
     if (moduleLayers.length > 0) {
       const names = moduleLayers.slice(0, 2).map(l => l.path.split('/').pop() || l.path).join(', ')
-      const extra = moduleLayers.length > 2 ? ` 외 ${moduleLayers.length - 2}` : ''
-      return `Instance 배치 · ${names}${extra}${zoomTag}`
+      const extra = moduleLayers.length > 2 ? ` ${t('외 {{excludedNameCount}}', { excludedNameCount: moduleLayers.length - 2 })}` : ''
+      return t('Instance 배치 · {{names}}{{extra}}{{zoomTag}}', { names, extra, zoomTag })
     }
     const activeDensity = normalizeDensityMapMode(curCanvas?.densityMap)
     if (activeDensity !== 'off') {
       return `${DENSITY_MAP_META[activeDensity].shortLabel}${zoomTag}`
     }
-    if (highlightAhbOnCanvas) return `AHB Access Memory 배치${zoomTag}`
-    if (colorBy === 'bist') return `Memory BIST Group 배치${zoomTag}`
-    return `Floorplan 뷰 #${nextIdx}${zoomTag}`
+    if (highlightAhbOnCanvas) return t('AHB Access Memory 배치{{zoomTag}}', { zoomTag })
+    if (colorBy === 'bist') return t('Memory BIST Group 배치{{zoomTag}}', { zoomTag })
+    return t('Floorplan 뷰 #{{nextIdx}}{{zoomTag}}', { nextIdx, zoomTag })
   }
 
   // Fullscreen, Floating Legend Panel & AI Command Bar UI State
@@ -1004,11 +1007,11 @@ export function useViewerModeAndTabsController({
     if (tab.kind === 'window') return tab.title
     if (tab.kind === 'checklist' && tab.checklistItemId) {
       const idx = activeChecklistItems.findIndex(i => i.id === tab.checklistItemId)
-      return idx >= 0 ? `체크리스트 #${idx + 1}` : tab.title
+      return idx >= 0 ? t('체크리스트 #{{idx}}', { idx: idx + 1 }) : tab.title
     }
     if (tab.kind === 'custom' && tab.customViewId) {
       const idx = customViews.findIndex(v => v.id === tab.customViewId)
-      return idx >= 0 ? `추가 뷰 ${idx + 1}` : tab.title
+      return idx >= 0 ? t('추가 뷰 {{idx}}', { idx: idx + 1 }) : tab.title
     }
     return tab.title
   }
@@ -1022,7 +1025,7 @@ export function useViewerModeAndTabsController({
       return
     }
     setPendingViewerTabId(tabId)
-    scheduleViewTransition(`${describeViewerTab(target)} 불러오는 중…`, () => {
+    scheduleViewTransition(t('{{target}} 불러오는 중…', { target: describeViewerTab(target) }), () => {
       tabActionsRef.current.selectViewerTabNow(tabId)
     })
   }
@@ -1040,14 +1043,14 @@ export function useViewerModeAndTabsController({
     const closedIdx = curTabs.findIndex(t => t.id === tabId)
     const remaining = curTabs.filter(t => t.id !== tabId)
     const nextLabel = remaining.length > 0 ? describeViewerTab(remaining[Math.max(0, closedIdx - 1)]) : 'Window 1'
-    scheduleViewTransition(`${nextLabel} 복원 중…`, () => {
+    scheduleViewTransition(t('{{nextLabel}} 복원 중…', { nextLabel }), () => {
       tabActionsRef.current.closeViewerTabNow(tabId)
     })
   }
 
   function handleAddWindowTab(customTitle?: string) {
     const nextTitle = typeof customTitle === 'string' ? customTitle : undefined
-    scheduleViewTransition('새 Window 탭 여는 중…', () => {
+    scheduleViewTransition(t('새 Window 탭 여는 중…'), () => {
       tabActionsRef.current.addWindowTabNow(nextTitle)
     })
   }
@@ -1241,7 +1244,7 @@ export function useViewerModeAndTabsController({
           id: t.id,
           kind: 'window',
           label: t.title,
-          title: `${t.title}${modeHint} · 조회 전용`,
+          title: i18n.t('{{title}}{{modeHint}} · 조회 전용', { title: t.title, modeHint }),
           ctsActive: ctsOn,
           closable: viewerTabs.length > 1,
           renameable: true,
@@ -1262,26 +1265,26 @@ export function useViewerModeAndTabsController({
           badge,
           label,
           subBadge,
-          title: `${badge} ${label}${subBadge ? ` (뷰 ${subBadge})` : ''} · 체크리스트 자동 반영`,
+          title: i18n.t('{{badge}} {{label}}{{subBadge}} · 체크리스트 자동 반영', { badge, label, subBadge: subBadge ? ` ${i18n.t('(뷰 {{subBadge}})', { subBadge })}` : '' }),
           closable: true,
           renameable: false,
         }
       }
       const cIdx = customViews.findIndex(v => v.id === t.customViewId)
       const cv = cIdx >= 0 ? customViews[cIdx] : null
-      const badge = cIdx >= 0 ? `추가 ${cIdx + 1}` : '추가'
+      const badge = cIdx >= 0 ? i18n.t('추가 {{cIdx}}', { cIdx: cIdx + 1 }) : i18n.t('추가')
       const label = cv?.caption || t.title
       return {
         id: t.id,
         kind: 'custom',
         badge,
         label,
-        title: `${badge} · ${label} · Confluence 자동 반영`,
+        title: i18n.t('{{badge}} · {{label}} · Confluence 자동 반영', { badge, label }),
         closable: true,
         renameable: false,
       }
     })
-  }, [viewerTabs, activeViewerTabId, activeChecklistItems, resolvedChecklistViews, customViews, ctsView.enabled])
+  }, [viewerTabs, activeViewerTabId, activeChecklistItems, resolvedChecklistViews, customViews, ctsView.enabled, t])
 
   const activeChecklistBanner = useMemo(() => {
     if (activeChecklistView) {
@@ -1302,16 +1305,16 @@ export function useViewerModeAndTabsController({
       const idx = customViews.findIndex(v => v.id === activeCustomViewId)
       if (idx >= 0) {
         return {
-          badgeLabel: `추가 뷰 ${idx + 1}`,
-          itemTitle: 'Confluence Floorplan 추가 뷰',
+          badgeLabel: t('추가 뷰 {{idx}}', { idx: idx + 1 }),
+          itemTitle: t('Confluence Floorplan 추가 뷰'),
           viewIndex: idx,
           viewCount: customViews.length,
-          viewCaption: customViews[idx].caption || `Floorplan 뷰 #${idx + 1}`,
+          viewCaption: customViews[idx].caption || t('Floorplan 뷰 #{{idx}}', { idx: idx + 1 }),
         }
       }
     }
     return null
-  }, [activeChecklistView, activeChecklistItems, activeCustomViewId, customViews, resolvedChecklistViews])
+  }, [activeChecklistView, activeChecklistItems, activeCustomViewId, customViews, resolvedChecklistViews, t])
 
   const isWindowTabActive = useMemo(() => {
     const activeTab = viewerTabs.find(t => t.id === activeViewerTabId)
@@ -1367,7 +1370,7 @@ export function useViewerModeAndTabsController({
 
   const fullscreenContextLabel = useMemo(() => {
     if (isSplit) {
-      return `${paneCount}분할 · 포커스 창 ${focusedPaneNumber}${focusedContextText ? ` (${focusedContextText})` : ''}`
+      return t('{{count}}분할 · 포커스 창 {{focusedPaneNumber}}{{focusedContextText}}', { count: paneCount, focusedPaneNumber, focusedContextText: focusedContextText ? ` (${focusedContextText})` : '' })
     }
     const parts: string[] = []
     if (selectedBlockName) parts.push(selectedBlockName)
@@ -1375,15 +1378,15 @@ export function useViewerModeAndTabsController({
     if (verLabel) parts.push(verLabel)
     if (activeStep) parts.push(activeStep.toUpperCase())
     return parts.join(' · ')
-  }, [isSplit, paneCount, focusedPaneNumber, focusedContextText, selectedBlockName, activeVersionGroup?.label, detail?.fp_version?.fp_ver, activeStep])
+  }, [isSplit, paneCount, focusedPaneNumber, focusedContextText, selectedBlockName, activeVersionGroup?.label, detail?.fp_version?.fp_ver, activeStep, t])
 
-  const activeInspectorTabLabel: 'CTS · Clock' | 'Area · LVT' | '체크리스트' | 'Hard Macro' =
+  const activeInspectorTabLabel: string =
     activeFocusedInspectorTab === 'cts'
       ? 'CTS · Clock'
       : activeFocusedInspectorTab === 'metrics'
         ? 'Area · LVT'
         : activeFocusedInspectorTab === 'review'
-          ? '체크리스트'
+          ? t('체크리스트')
           : 'Hard Macro'
 
   const floatingPanelZIndex = useMemo(() => ({

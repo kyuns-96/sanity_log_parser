@@ -16,6 +16,7 @@ import {
   type CtsRoutePoint,
 } from './ctsLongestPath'
 import type { CanvasTool } from './types'
+import { useTranslation } from 'react-i18next'
 
 export interface CtsLongestPathHoverInfo {
   kind: 'path' | 'gen'
@@ -304,6 +305,7 @@ export function CtsLongestPathOverlay({
   px,
   screen,
 }: CtsLongestPathOverlayProps) {
+  const { t } = useTranslation()
   const [hoveredClockId, setHoveredClockId] = useState<number | null>(null)
   if (paths.length === 0) return null
 
@@ -427,7 +429,7 @@ export function CtsLongestPathOverlay({
       viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
       preserveAspectRatio="xMidYMid meet"
       className="fp-cts-longest-overlay"
-      aria-label="CTS Target Clock Longest Path 오버레이"
+      aria-label={t('CTS Target Clock Longest Path 오버레이')}
     >
       {/* 1. Orthogonal Routing Paths (halo + solid wire + directional chevrons) */}
       {preparedPaths.map(({ path: p, shiftedPoly }) => {
@@ -801,6 +803,7 @@ export function CtsLongestPathBar({
   onClearAll,
   elevatedAboveHud = false,
 }: CtsLongestPathBarProps) {
+  const { t } = useTranslation()
   const [collapsed, setCollapsed] = useState(false)
   if (paths.length === 0) return null
 
@@ -808,7 +811,7 @@ export function CtsLongestPathBar({
     <div
       className={`fp-cts-lp-bar${elevatedAboveHud ? ' is-above-hud' : ''}${collapsed ? ' is-collapsed' : ''}`}
       role="region"
-      aria-label="선택된 Target Clock Longest Path 요약"
+      aria-label={t('선택된 Target Clock Longest Path 요약')}
       onPointerDown={e => e.stopPropagation()}
     >
       <div className="fp-cts-lp-bar-head">
@@ -816,7 +819,7 @@ export function CtsLongestPathBar({
           type="button"
           className="fp-cts-lp-bar-title"
           aria-expanded={!collapsed}
-          title={collapsed ? 'Target Clock 목록 펼치기' : 'Target Clock 목록 접기'}
+          title={collapsed ? t('Target Clock 목록 펼치기') : t('Target Clock 목록 접기')}
           onClick={() => setCollapsed(v => !v)}
         >
           <Route size={12} aria-hidden="true" />
@@ -828,7 +831,7 @@ export function CtsLongestPathBar({
             type="button"
             className={`fp-cts-lp-bar-btn${showGenPoints ? ' is-on' : ''}`}
             aria-pressed={showGenPoints}
-            title="Generated Point 마커 표시 켜기/끄기"
+            title={t('Generated Point 마커 표시 켜기/끄기')}
             onClick={onToggleGenPoints}
           >
             <Diamond size={11} aria-hidden="true" />
@@ -839,7 +842,7 @@ export function CtsLongestPathBar({
               type="button"
               className={`fp-cts-lp-bar-btn${showPathSinks ? ' is-on' : ''}`}
               aria-pressed={showPathSinks}
-              title="선택된 Clock의 Sink Pin · Cell 표시 켜기/끄기"
+              title={t('선택된 Clock의 Sink Pin · Cell 표시 켜기/끄기')}
               onClick={onTogglePathSinks}
             >
               <Cpu size={11} aria-hidden="true" />
@@ -849,20 +852,20 @@ export function CtsLongestPathBar({
           <button
             type="button"
             className="fp-cts-lp-bar-btn"
-            title="선택된 Longest Path 전체 화면 맞춤"
+            title={t('선택된 Longest Path 전체 화면 맞춤')}
             onClick={onFitAll}
           >
             <Crosshair size={11} aria-hidden="true" />
-            <span>맞춤</span>
+            <span>{t('맞춤')}</span>
           </button>
           <button
             type="button"
             className="fp-cts-lp-bar-btn is-clear"
-            title="Longest Path 모두 지우기"
+            title={t('Longest Path 모두 지우기')}
             onClick={onClearAll}
           >
             <X size={11} aria-hidden="true" />
-            <span>해제</span>
+            <span>{t('해제')}</span>
           </button>
         </div>
       </div>
@@ -882,7 +885,7 @@ export function CtsLongestPathBar({
               <button
                 type="button"
                 className="fp-cts-lp-chip-main"
-                title={`${p.clockName} · Longest ${metric} (L${p.depth}, ${Math.round(p.totalManhattanUm)}µm) · Sink ${p.sinkCount.toLocaleString()}개${p.macroSinkCount > 0 ? ` (Macro ${p.macroSinkCount})` : ''} · Gen Points ${p.generatedPoints.length}개 · 클릭: 강조 / 더블클릭: 줌`}
+                title={t('{{clockName}} · Longest {{metric}} (L{{depth}}, {{totalManhattanUm}}µm) · Sink {{sinkCount}}개{{macroSinkCount}} · Gen Points {{generatedPointCount}}개 · 클릭: 강조 / 더블클릭: 줌', { clockName: p.clockName, metric, depth: p.depth, totalManhattanUm: Math.round(p.totalManhattanUm), sinkCount: p.sinkCount.toLocaleString(), macroSinkCount: p.macroSinkCount > 0 ? ` (Macro ${p.macroSinkCount})` : '', generatedPointCount: p.generatedPoints.length })}
                 onClick={() => onToggleFocus(p.clockId)}
                 onDoubleClick={() => onFocusPath(p.clockId)}
               >
@@ -892,7 +895,7 @@ export function CtsLongestPathBar({
                 <span className="fp-cts-lp-chip-metric">{metric}</span>
                 <span className="fp-cts-lp-chip-len">{Math.round(p.totalManhattanUm)}µm</span>
                 {p.generatedPoints.length > 0 && (
-                  <span className="fp-cts-lp-chip-gen" title={`Generated Point ${p.generatedPoints.length}개`}>
+                  <span className="fp-cts-lp-chip-gen" title={t('Generated Point {{count}}개', { count: p.generatedPoints.length })}>
                     ◆{p.generatedPoints.length}
                   </span>
                 )}
@@ -900,8 +903,8 @@ export function CtsLongestPathBar({
               <button
                 type="button"
                 className="fp-cts-lp-chip-act"
-                aria-label={`${p.clockName} 경로로 줌`}
-                title={`${p.clockName} 경로로 화면 맞춤`}
+                aria-label={t('{{clockName}} 경로로 줌', { clockName: p.clockName })}
+                title={t('{{clockName}} 경로로 화면 맞춤', { clockName: p.clockName })}
                 onClick={() => onFocusPath(p.clockId)}
               >
                 <Crosshair size={10} aria-hidden="true" />
@@ -909,8 +912,8 @@ export function CtsLongestPathBar({
               <button
                 type="button"
                 className="fp-cts-lp-chip-act is-del"
-                aria-label={`${p.clockName} 제거`}
-                title="선택 해제"
+                aria-label={t('{{path}} 제거', { path: p.clockName })}
+                title={t('선택 해제')}
                 onClick={() => onRemoveClock(p.clockId)}
               >
                 <X size={10} aria-hidden="true" />
@@ -920,7 +923,7 @@ export function CtsLongestPathBar({
         })}
       </div>}
       {!collapsed && showPathSinks && sinkScale && (
-        <div className="fp-cts-lp-sink-legend" aria-label={sinkScale.hasLatency ? 'Sink Latency 색상 범례' : 'Sink Depth 색상 범례'}>
+        <div className="fp-cts-lp-sink-legend" aria-label={sinkScale.hasLatency ? t('Sink Latency 색상 범례') : t('Sink Depth 색상 범례')}>
           <span className="fp-cts-lp-sink-legend-lbl">
             {sinkScale.hasLatency ? 'Sink Latency' : 'Sink Depth'}
           </span>

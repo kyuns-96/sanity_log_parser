@@ -42,6 +42,7 @@ import {
   svgRectCorners,
 } from './helpers'
 import { UtilTermTip } from '../UtilTermTip'
+import { useTranslation } from 'react-i18next'
 
 export interface UtilProbeTransformDraft {
   probeId: string
@@ -236,6 +237,7 @@ export function UtilProbeOverlay({
   setCanvasDrag,
   topInset = 0,
 }: UtilProbeOverlayProps) {
+  const { t } = useTranslation()
   const [panelCollapsed, setPanelCollapsed] = useState(false)
   const [contextMenu, setContextMenu] = useState<RoiContextMenuState | null>(null)
   const {
@@ -441,7 +443,7 @@ export function UtilProbeOverlay({
               const labelX = (cx0 + cx1) * 0.5
               const labelY = cy1
               const utilStr = cl.effectiveTotalUtilPct !== null ? `${cl.effectiveTotalUtilPct.toFixed(1)}%` : '—'
-              const selfStr = cl.effectiveSelfUtilPct !== null ? `자체 ${cl.effectiveSelfUtilPct.toFixed(1)}%` : ''
+              const selfStr = cl.effectiveSelfUtilPct !== null ? t('자체 {{effectiveSelfUtilPct}}%', { effectiveSelfUtilPct: cl.effectiveSelfUtilPct.toFixed(1) }) : ''
               const badgeText = `#${cl.rank} (${cl.sharePct.toFixed(0)}%) · STD ${utilStr}${selfStr ? ` · ${selfStr}` : ''}`
               const badgeW = Math.max(96, badgeText.length * 6.3 + 14)
 
@@ -529,7 +531,7 @@ export function UtilProbeOverlay({
                   className="fp-util-outlier-marker"
                   style={isOffscreenCapture ? undefined : { cursor: 'help' }}
                 >
-                  <title>{`떨어진 셀 이탈 #${out.id} (~${out.estimatedSelfCells} cells · ${out.sharePct.toFixed(2)}%) — Util 계산에서 자동 제외됨`}</title>
+                  <title>{t('떨어진 셀 이탈 #{{id}} (~{{estimatedSelfCells}} cells · {{sharePct}}%) — Util 계산에서 자동 제외됨', { id: out.id, estimatedSelfCells: out.estimatedSelfCells, sharePct: out.sharePct.toFixed(2) })}</title>
                   <circle
                     cx={0}
                     cy={0}
@@ -672,8 +674,8 @@ export function UtilProbeOverlay({
                     >
                       <title>
                         {canDragEdge
-                          ? '변 드래그: 90° 직교 이동 · 변 우클릭: 꼭짓점 추가 / L자 깎기'
-                          : '드래그: 영역 이동 · 변 우클릭: 꼭짓점 추가 (변 분할) / L자 깎기'}
+                          ? t('변 드래그: 90° 직교 이동 · 변 우클릭: 꼭짓점 추가 / L자 깎기')
+                          : t('드래그: 영역 이동 · 변 우클릭: 꼭짓점 추가 (변 분할) / L자 깎기')}
                       </title>
                     </line>
                     {canDragEdge && edgeLenUm >= px(20) && (
@@ -863,8 +865,8 @@ export function UtilProbeOverlay({
                       >
                         <title>
                           {collinear
-                            ? '분할 꼭짓점 — 양쪽 변을 드래그해 L자/계단형 조정 · 우클릭 제거'
-                            : '코너 꼭짓점 — 드래그해 인접 변 동시 조정 · 우클릭 제거'}
+                            ? t('분할 꼭짓점 — 양쪽 변을 드래그해 L자/계단형 조정 · 우클릭 제거')
+                            : t('코너 꼭짓점 — 드래그해 인접 변 동시 조정 · 우클릭 제거')}
                         </title>
                         <rect x={-9} y={-9} width={18} height={18} fill="transparent" />
                         {collinear ? (
@@ -953,21 +955,21 @@ export function UtilProbeOverlay({
           className={`fp-util-probe-card${panelCollapsed ? ' is-collapsed' : ''}`}
           style={{ top: `${Math.max(10, topInset + 10)}px` }}
           role="region"
-          aria-label="영역 STD Utilization 측정 결과"
+          aria-label={t('영역 STD Utilization 측정 결과')}
           onMouseDown={e => e.stopPropagation()}
         >
           <div className="fp-util-probe-card-head">
             <span className="fp-util-probe-card-title">
               <i className="fp-util-dot" style={{ background: activeProbe.color }} aria-hidden="true" />
-              <strong>영역 STD Util</strong>
+              <strong>{t('영역 STD Util')}</strong>
               <span className="fp-util-count-badge">{visibleProbes.length}</span>
             </span>
             <div className="fp-util-probe-card-actions">
               <button
                 type="button"
                 className="fp-icon-btn"
-                title={panelCollapsed ? '상세 펼치기' : '접기'}
-                aria-label={panelCollapsed ? '영역 Util 상세 펼치기' : '영역 Util 접기'}
+                title={panelCollapsed ? t('상세 펼치기') : t('접기')}
+                aria-label={panelCollapsed ? t('영역 Util 상세 펼치기') : t('영역 Util 접기')}
                 onClick={() => setPanelCollapsed(v => !v)}
               >
                 {panelCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
@@ -975,8 +977,8 @@ export function UtilProbeOverlay({
               <button
                 type="button"
                 className="fp-icon-btn"
-                title="모든 측정 영역 지우기"
-                aria-label="모든 측정 영역 지우기"
+                title={t('모든 측정 영역 지우기')}
+                aria-label={t('모든 측정 영역 지우기')}
                 onClick={onClearUtilProbes}
               >
                 <Trash2 size={12} />
@@ -1006,8 +1008,8 @@ export function UtilProbeOverlay({
                     <button
                       type="button"
                       className="fp-util-probe-tab-x"
-                      aria-label={`${p.label} 삭제`}
-                      title="삭제"
+                      aria-label={t('{{label}} 삭제', { label: p.label })}
+                      title={t('삭제')}
                       onClick={() => onDeleteUtilProbe(p.id)}
                     >
                       <X size={10} />
@@ -1037,7 +1039,7 @@ export function UtilProbeOverlay({
                       <UtilTermTip termKey="effective">Effective STD Util</UtilTermTip>
                     </span>
                     <strong className="fp-util-kpi-val">
-                      {r.effectiveUtilPct !== null ? `${r.effectiveUtilPct.toFixed(1)}%` : '배치 불가'}
+                      {r.effectiveUtilPct !== null ? `${r.effectiveUtilPct.toFixed(1)}%` : t('배치 불가')}
                     </strong>
                   </div>
                   <div className="fp-util-kpi-subs">
@@ -1056,8 +1058,8 @@ export function UtilProbeOverlay({
                     <button
                       type="button"
                       className="fp-icon-btn"
-                      title="영역 위치로 확대"
-                      aria-label={`${activeProbe.label} 위치로 확대`}
+                      title={t('영역 위치로 확대')}
+                      aria-label={t('{{label}} 위치로 확대', { label: activeProbe.label })}
                       onClick={() => onFocusBbox(r.bbox)}
                     >
                       <Crosshair size={12} />
@@ -1066,8 +1068,8 @@ export function UtilProbeOverlay({
                       <button
                         type="button"
                         className="fp-icon-btn"
-                        title="이 측정 영역 삭제"
-                        aria-label={`${activeProbe.label} 삭제`}
+                        title={t('이 측정 영역 삭제')}
+                        aria-label={t('{{label}} 삭제', { label: activeProbe.label })}
                         onClick={() => onDeleteUtilProbe(activeProbe.id)}
                       >
                         <X size={12} />
@@ -1077,7 +1079,7 @@ export function UtilProbeOverlay({
                 </div>
 
                 {/* Area composition stacked bar */}
-                <div className="fp-util-stack-bar" title="영역 면적 구성 (STD / 여유 / Macro+Halo / Hard Blockage)">
+                <div className="fp-util-stack-bar" title={t('영역 면적 구성 (STD / 여유 / Macro+Halo / Hard Blockage)')}>
                   <span className={`fp-util-seg-std is-${tone}`} style={{ width: `${stdBarPct.toFixed(1)}%` }} />
                   <span className="fp-util-seg-free" style={{ width: `${freeBarPct.toFixed(1)}%` }} />
                   <span className="fp-util-seg-macro" style={{ width: `${macroBarPct.toFixed(1)}%` }} />
@@ -1085,19 +1087,19 @@ export function UtilProbeOverlay({
                 </div>
 
                 <div className="fp-util-area-grid">
-                  <span title="선택 영역 안의 STD 셀 총 면적">STD <b>{fmtArea(r.stdCellAreaUm2)}</b></span>
+                  <span title={t('선택 영역 안의 STD 셀 총 면적')}>STD <b>{fmtArea(r.stdCellAreaUm2)}</b></span>
                   <span><UtilTermTip termKey="placeable">Placeable</UtilTermTip> <b>{fmtArea(r.placeableAreaUm2)}</b></span>
                   <span><UtilTermTip termKey="grossArea">Gross</UtilTermTip> <b>{fmtArea(r.inDieAreaUm2)}</b></span>
                   <span>
                     {!isPlainRectRoi(activeProbe.points)
-                      ? `직교 ${countCornerVertices(activeProbe.points)}코너`
+                      ? t('직교 {{points}}코너', { points: countCornerVertices(activeProbe.points) })
                       : `${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`}
                   </span>
                 </div>
 
                 {hasRoiSplitVertices(activeProbe.points) && (
                   <div className="fp-util-split-hint">
-                    분할된 변을 드래그해 L자·계단형으로 조정하세요
+                    {t('분할된 변을 드래그해 L자·계단형으로 조정하세요')}
                   </div>
                 )}
 
@@ -1106,7 +1108,7 @@ export function UtilProbeOverlay({
                     {r.macroAreaUm2 > 0.5 && <span>Macro {fmtArea(r.macroAreaUm2)}</span>}
                     {r.haloAreaUm2 > 0.5 && <span>Halo {fmtArea(r.haloAreaUm2)}</span>}
                     {r.hardBlockageAreaUm2 > 0.5 && <span>Hard Blk {fmtArea(r.hardBlockageAreaUm2)}</span>}
-                    {r.softBlockageAreaUm2 > 0.5 && <span className="is-soft">Soft Blk {fmtArea(r.softBlockageAreaUm2)} (포함)</span>}
+                    {r.softBlockageAreaUm2 > 0.5 && <span className="is-soft">{t('Soft Blk {{softBlockageAreaUm2}} (포함)', { softBlockageAreaUm2: fmtArea(r.softBlockageAreaUm2) })}</span>}
                   </div>
                 )}
 
@@ -1114,14 +1116,14 @@ export function UtilProbeOverlay({
                   <div className="fp-util-top-insts">
                     <div className="fp-util-subhead">
                       <Layers size={11} aria-hidden="true" />
-                      <span>영역 내 주요 인스턴스 (기여 Util · 점유율)</span>
+                      <span>{t('영역 내 주요 인스턴스 (기여 Util · 점유율)')}</span>
                     </div>
                     {r.topInstances.map(inst => (
                       <div key={inst.path} className="fp-util-top-row">
                         <button
                           type="button"
                           className="fp-util-top-name"
-                          title={`${inst.path} — 클릭하여 이 Instance 영역 Util 분석`}
+                          title={t('{{path}} — 클릭하여 이 Instance 영역 Util 분석', { path: inst.path })}
                           onClick={() => onInspectInstanceFromProbe?.(inst.path)}
                         >
                           {inst.name}
@@ -1175,7 +1177,7 @@ export function UtilProbeOverlay({
                   }}
                 >
                   <Plus size={13} aria-hidden="true" />
-                  <span>여기에 꼭짓점 추가 (변 분할)</span>
+                  <span>{t('여기에 꼭짓점 추가 (변 분할)')}</span>
                 </button>
                 {contextMenu.suggestedCorner && (
                   <button
@@ -1189,7 +1191,7 @@ export function UtilProbeOverlay({
                     }}
                   >
                     <Scissors size={13} aria-hidden="true" />
-                    <span>{ROI_CORNER_LABELS[contextMenu.suggestedCorner]} 코너 L자 깎기</span>
+                    <span>{t('{{roiCornerLabels}} 코너 L자 깎기', { roiCornerLabels: ROI_CORNER_LABELS[contextMenu.suggestedCorner] })}</span>
                   </button>
                 )}
               </>
@@ -1200,7 +1202,7 @@ export function UtilProbeOverlay({
                 role="menuitem"
                 className="fp-util-ctx-item is-danger"
                 disabled={!contextMenu.canRemoveVertex}
-                title={contextMenu.canRemoveVertex ? '선택한 꼭짓점을 제거하고 인접 변을 합칩니다' : '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다'}
+                title={contextMenu.canRemoveVertex ? t('선택한 꼭짓점을 제거하고 인접 변을 합칩니다') : t('사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다')}
                 onClick={() => {
                   const res = removeRoiVertex(normPts, contextMenu.vertexIndex!)
                   if (res.points) onUpdateUtilProbePoints(targetProbe.id, res.points)
@@ -1208,7 +1210,7 @@ export function UtilProbeOverlay({
                 }}
               >
                 <Trash2 size={13} aria-hidden="true" />
-                <span>{contextMenu.isCollinear ? '분할 꼭짓점 제거' : '꼭짓점 제거 (계단 합치기)'}</span>
+                <span>{contextMenu.isCollinear ? t('분할 꼭짓점 제거') : t('꼭짓점 제거 (계단 합치기)')}</span>
               </button>
             )}
             {contextMenu.isPolygon && (
@@ -1224,7 +1226,7 @@ export function UtilProbeOverlay({
                   }}
                 >
                   <Square size={13} aria-hidden="true" />
-                  <span>사각형으로 초기화</span>
+                  <span>{t('사각형으로 초기화')}</span>
                 </button>
               </>
             )}
@@ -1239,7 +1241,7 @@ export function UtilProbeOverlay({
               }}
             >
               <Trash2 size={13} aria-hidden="true" />
-              <span>이 영역 삭제</span>
+              <span>{t('이 영역 삭제')}</span>
             </button>
           </div>,
           document.body,

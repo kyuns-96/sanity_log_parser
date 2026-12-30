@@ -11,6 +11,7 @@ import { fetchVersionCellComposition } from '../floorplanApi'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { formatCellCompositionQueryResult, runFloorplanQuery } from './queryRunnerSync'
+import i18n from '@/lib/i18n'
 
 /* -------------------------------------------------------------------------- */
 /* Unified EDA Queries: get_cells / get_nets / get_pins (Sync + Async)        */
@@ -95,15 +96,15 @@ export function runGetCellsSyncFallback(
 ): QueryResultEntry {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: 'get_cells', title: 'get_cells 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+    return { queryType: 'get_cells', title: i18n.t('get_cells 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
   }
   const limit = query.limit ?? 20
   const macroMatches = collectMatchingMacrosForGetCells(host, pane, query)
   const sliced = macroMatches.slice(0, limit)
   return {
     queryType: 'get_cells',
-    title: `get_cells (${sliced.length}건 · 매크로 ${macroMatches.length}건)`,
-    summary: `매크로 ${macroMatches.length}건 일치 (동기 모드: std-cell은 비동기 조회 필요)`,
+    title: i18n.t('get_cells ({{slicedCount}}건 · 매크로 {{macroMatcheCount}}건)', { slicedCount: sliced.length, macroMatcheCount: macroMatches.length }),
+    summary: i18n.t('매크로 {{count}}건 일치 (동기 모드: std-cell은 비동기 조회 필요)', { count: macroMatches.length }),
     rows: sliced.map(m => m.row),
     focusTargets: sliced.slice(0, 8).map(m => ({
       label: String(m.row.name),
@@ -120,7 +121,7 @@ async function runGetCellsQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: 'get_cells', title: 'get_cells 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+    return { queryType: 'get_cells', title: i18n.t('get_cells 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
   }
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
   const cellType = query.cellType ?? 'all'
@@ -286,29 +287,29 @@ async function runGetCellsQueryAsync(
   const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
   const notes: string[] = []
   if (macroMatches.length > chosenMacros.length) {
-    notes.push(`전체 일치 매크로 ${macroMatches.length}건 중 ${chosenMacros.length}건 표시`)
+    notes.push(i18n.t('전체 일치 매크로 {{macroMatcheCount}}건 중 {{chosenMacroCount}}건 표시', { macroMatcheCount: macroMatches.length, chosenMacroCount: chosenMacros.length }))
   }
   if (stdTotalMatches > chosenStd.length) {
-    notes.push(`전체 일치 std-cell ${stdTotalMatches.toLocaleString()}건 중 상위 ${chosenStd.length}건 표시`)
+    notes.push(i18n.t('전체 일치 std-cell {{stdTotalMatches}}건 중 상위 {{chosenStdCount}}건 표시', { stdTotalMatches: stdTotalMatches.toLocaleString(), chosenStdCount: chosenStd.length }))
   }
   if (stdModules.length > 0) {
-    notes.push(`깊은 계층 모듈 ${stdModules.length}개 매칭`)
+    notes.push(i18n.t('깊은 계층 모듈 {{count}}개 매칭', { count: stdModules.length }))
   }
   if (stdStrippedPin) {
-    notes.push(`핀 접미사(/${stdStrippedPin}) 제외 후 셀 매칭`)
+    notes.push(i18n.t('핀 접미사(/{{stdStrippedPin}}) 제외 후 셀 매칭', { stdStrippedPin }))
   }
   if (stdFailedBlocks > 0) {
-    notes.push(`${stdFailedBlocks}개 블록 조회 실패`)
+    notes.push(i18n.t('{{count}}개 블록 조회 실패', { count: stdFailedBlocks }))
   }
-  if (stdPackMissing) notes.push('개별 std-cell 이름 팩(DAFPNAME) 미로드')
-  if (stdTruncated && stdTotalMatches <= chosenStd.length) notes.push('일부 결과 생략됨 — module/pattern/bbox 조건 추가 권장')
+  if (stdPackMissing) notes.push(i18n.t('개별 std-cell 이름 팩(DAFPNAME) 미로드'))
+  if (stdTruncated && stdTotalMatches <= chosenStd.length) notes.push(i18n.t('일부 결과 생략됨 — module/pattern/bbox 조건 추가 권장'))
 
   return {
     queryType: 'get_cells',
-    title: `get_cells (${rows.length}건${breakdown})`,
+    title: i18n.t('get_cells ({{count}}건{{breakdown}})', { count: rows.length, breakdown }),
     summary: rows.length > 0
-      ? `총 ${rows.length}개 셀 반환${breakdown}${notes.length ? ` · ${notes.join('; ')}` : ''}`
-      : `조건에 일치하는 셀이 없습니다.${notes.length ? ` (${notes.join('; ')})` : ''}`,
+      ? i18n.t('총 {{count}}개 셀 반환{{breakdown}}{{notes}}', { count: rows.length, breakdown, notes: notes.length ? ` · ${notes.join('; ')}` : '' })
+      : i18n.t('조건에 일치하는 셀이 없습니다.{{notes}}', { notes: notes.length ? ` (${notes.join('; ')})` : '' }),
     rows,
     focusTargets,
   }
@@ -320,7 +321,7 @@ export function runGetNetsSyncFallback(
 ): QueryResultEntry {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: 'get_nets', title: 'get_nets 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+    return { queryType: 'get_nets', title: i18n.t('get_nets 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
   }
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
   const netType = query.netType ?? 'all'
@@ -366,8 +367,8 @@ export function runGetNetsSyncFallback(
 
   return {
     queryType: 'get_nets',
-    title: `get_nets (${rows.length}건)`,
-    summary: rows.length > 0 ? `클럭/버스 넷 ${rows.length}건 일치` : '일치하는 클럭/버스 넷이 없습니다.',
+    title: i18n.t('get_nets ({{count}}건)', { count: rows.length }),
+    summary: rows.length > 0 ? i18n.t('클럭/버스 넷 {{count}}건 일치', { count: rows.length }) : i18n.t('일치하는 클럭/버스 넷이 없습니다.'),
     rows,
     focusTargets,
   }
@@ -380,7 +381,7 @@ async function runGetNetsQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: 'get_nets', title: 'get_nets 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+    return { queryType: 'get_nets', title: i18n.t('get_nets 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
   }
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
   const netType = query.netType ?? 'all'
@@ -473,14 +474,14 @@ async function runGetNetsQueryAsync(
   if (clockCount > 0) parts.push(`clock ${clockCount}`)
   if (busCount > 0) parts.push(`bus ${busCount}`)
   const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
-  const note = signalPackMissing ? ' · 신호 넷 팩(DAFPNET1) 미로드' : ''
+  const note = signalPackMissing ? ` ${i18n.t('· 신호 넷 팩(DAFPNET1) 미로드')}` : ''
 
   return {
     queryType: 'get_nets',
-    title: `get_nets (${rows.length}건${breakdown})`,
+    title: i18n.t('get_nets ({{count}}건{{breakdown}})', { count: rows.length, breakdown }),
     summary: rows.length > 0
-      ? `총 ${rows.length}개 넷 반환${breakdown}${note}`
-      : `일치하는 넷이 없습니다.${note}`,
+      ? i18n.t('총 {{count}}개 넷 반환{{breakdown}}{{note}}', { count: rows.length, breakdown, note })
+      : i18n.t('일치하는 넷이 없습니다.{{note}}', { note }),
     rows,
     focusTargets,
   }
@@ -492,7 +493,7 @@ export function runGetPinsSyncFallback(
 ): QueryResultEntry {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: 'get_pins', title: 'get_pins 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+    return { queryType: 'get_pins', title: i18n.t('get_pins 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
   }
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
   const scope = query.pinScope ?? 'all'
@@ -571,8 +572,8 @@ export function runGetPinsSyncFallback(
   const breakdown = parts.length ? ` (${parts.join(' · ')})` : ''
   return {
     queryType: 'get_pins',
-    title: `get_pins (${rows.length}건${breakdown})`,
-    summary: rows.length > 0 ? `총 ${rows.length}개 핀 반환${breakdown}` : '조건에 일치하는 핀이 없습니다.',
+    title: i18n.t('get_pins ({{count}}건{{breakdown}})', { count: rows.length, breakdown }),
+    summary: rows.length > 0 ? i18n.t('총 {{count}}개 핀 반환{{breakdown}}', { count: rows.length, breakdown }) : i18n.t('조건에 일치하는 핀이 없습니다.'),
     rows,
     focusTargets,
   }
@@ -585,7 +586,7 @@ async function runGetPinsQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: 'get_pins', title: 'get_pins 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+    return { queryType: 'get_pins', title: i18n.t('get_pins 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
   }
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, query.limit ?? 20))
   const scope = query.pinScope ?? 'all'
@@ -616,12 +617,12 @@ async function runGetPinsQueryAsync(
           })
           const hit = found.hit
           if (!hit) {
-            cellHint = `${cEntry.fullPath} (${cEntry.x.toFixed(1)}, ${cEntry.y.toFixed(1)}) 셀 청크 미캐시 — 해당 셀로 확대하면 물리 핀이 로드됩니다.`
+            cellHint = i18n.t('{{fullPath}} ({{cEntry}}, {{cEntry2}}) 셀 청크 미캐시 — 해당 셀로 확대하면 물리 핀이 로드됩니다.', { fullPath: cEntry.fullPath, cEntry: cEntry.x.toFixed(1), cEntry2: cEntry.y.toFixed(1) })
             continue
           }
           const pinInfo = pane.pinPackStore.getCellPinInfo(hit)
           if (!pinInfo) {
-            cellHint = `${cEntry.fullPath} (${cEntry.x.toFixed(1)}, ${cEntry.y.toFixed(1)})의 핀 청크 미캐시 — 해당 셀로 확대하면 물리 핀이 자동 로드됩니다.`
+            cellHint = i18n.t('{{fullPath}} ({{cEntry}}, {{cEntry2}})의 핀 청크 미캐시 — 해당 셀로 확대하면 물리 핀이 자동 로드됩니다.', { fullPath: cEntry.fullPath, cEntry: cEntry.x.toFixed(1), cEntry2: cEntry.y.toFixed(1) })
             continue
           }
           for (const pin of pinInfo.pins) {
@@ -646,7 +647,7 @@ async function runGetPinsQueryAsync(
           }
         }
       } else if (matchedCells.length && !pane.pinPackStore) {
-        cellHint = '물리 핀 팩(DAFPPIN1)이 로드되지 않았습니다.'
+        cellHint = i18n.t('물리 핀 팩(DAFPPIN1)이 로드되지 않았습니다.')
       }
     }
   }
@@ -655,10 +656,10 @@ async function runGetPinsQueryAsync(
   const titleSuffix = cellPinCount > 0 ? ` (cell pin +${cellPinCount})` : ''
   return {
     queryType: 'get_pins',
-    title: `get_pins (${rows.length}건)${titleSuffix}`,
+    title: i18n.t('get_pins ({{count}}건){{titleSuffix}}', { count: rows.length, titleSuffix }),
     summary: rows.length > 0
-      ? `총 ${rows.length}개 핀 반환${note}`
-      : `조건에 일치하는 핀이 없습니다.${note}`,
+      ? i18n.t('총 {{count}}개 핀 반환{{breakdown}}', { count: rows.length, breakdown: note })
+      : i18n.t('조건에 일치하는 핀이 없습니다.{{note}}', { note }),
     rows,
     focusTargets,
   }
@@ -671,7 +672,7 @@ async function runNetRoutesDiffQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: query.type, title: 'Net Routes ECO Diff', summary: '도면이 로드되지 않았습니다.', rows: [] }
+    return { queryType: query.type, title: 'Net Routes ECO Diff', summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
   }
   const fpId = pane.fpId || host.selectedFpId
   const cmpId = host.compareFpId
@@ -679,7 +680,7 @@ async function runNetRoutesDiffQueryAsync(
     return {
       queryType: query.type,
       title: 'Net Routes ECO Diff',
-      summary: '비교 버전(compareFpId)이 선택되어 있지 않거나 인증 클라이언트가 없습니다.',
+      summary: i18n.t('비교 버전(compareFpId)이 선택되어 있지 않거나 인증 클라이언트가 없습니다.'),
       rows: [],
     }
   }
@@ -702,8 +703,8 @@ async function runNetRoutesDiffQueryAsync(
     const limited = nets.slice(0, query.limit ?? 40)
     return {
       queryType: query.type,
-      title: `Net Routes ECO Diff 변경 넷 ${limited.length}개 (전체 ${nets.length}개)`,
-      summary: `추가 ${nets.filter(n => n.status === 'added').length} · 수정 ${nets.filter(n => n.status === 'modified').length} · 삭제 ${nets.filter(n => n.status === 'removed').length}`,
+      title: i18n.t('Net Routes ECO Diff 변경 넷 {{limitedCount}}개 (전체 {{netCount}}개)', { limitedCount: limited.length, netCount: nets.length }),
+      summary: i18n.t('추가 {{netCount}} · 수정 {{netCount2}} · 삭제 {{netCount3}}', { netCount: nets.filter(n => n.status === 'added').length, netCount2: nets.filter(n => n.status === 'modified').length, netCount3: nets.filter(n => n.status === 'removed').length }),
       rows: limited.map(n => ({
         name: n.name,
         status: n.status,
@@ -721,7 +722,7 @@ async function runNetRoutesDiffQueryAsync(
     return {
       queryType: query.type,
       title: 'Net Routes ECO Diff',
-      summary: err instanceof Error ? err.message : 'ECO Diff 조회 실패',
+      summary: err instanceof Error ? err.message : i18n.t('ECO Diff 조회 실패'),
       rows: [],
     }
   }
@@ -734,14 +735,14 @@ async function runNetRouteInfoQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: query.type, title: '배선 넷 상세', summary: '도면이 로드되지 않았습니다.', rows: [] }
+    return { queryType: query.type, title: i18n.t('배선 넷 상세'), summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
   }
   const fpId = pane.fpId || host.selectedFpId
   if (!pane.hasNetRoutePack || !fpId || !host.authRequest) {
     return {
       queryType: query.type,
-      title: '배선 넷 상세',
-      summary: '현재 버전에 Data Routes 팩(DAFPNET1)이 없거나 인증 클라이언트가 없습니다.',
+      title: i18n.t('배선 넷 상세'),
+      summary: i18n.t('현재 버전에 Data Routes 팩(DAFPNET1)이 없거나 인증 클라이언트가 없습니다.'),
       rows: [],
     }
   }
@@ -760,18 +761,18 @@ async function runNetRouteInfoQueryAsync(
     if (!res.found || !res.net) {
       return {
         queryType: query.type,
-        title: '배선 넷 상세',
+        title: i18n.t('배선 넷 상세'),
         summary: query.netName
-          ? `넷 '${query.netName}'의 배선을 찾지 못했습니다.`
-          : `좌표 (${query.xUm}, ${query.yUm}) µm 인근에서 배선을 찾지 못했습니다.`,
+          ? i18n.t('넷 \'{{netName}}\'의 배선을 찾지 못했습니다.', { netName: query.netName })
+          : i18n.t('좌표 ({{xUm}}, {{yUm}}) µm 인근에서 배선을 찾지 못했습니다.', { xUm: query.xUm, yUm: query.yUm }),
         rows: [],
       }
     }
     const net = res.net
     return {
       queryType: query.type,
-      title: `배선 넷 상세: ${net.name}`,
-      summary: `총 ${net.total_length_um.toFixed(2)} µm · ${net.segment_count} seg · ${net.via_count} via${net.ndr_name ? ` · NDR ${net.ndr_name}` : ''}`,
+      title: i18n.t('배선 넷 상세: {{name}}', { name: net.name }),
+      summary: i18n.t('총 {{totalLengthUm}} µm · {{segmentCount}} seg · {{viaCount}} via{{ndrName}}', { totalLengthUm: net.total_length_um.toFixed(2), segmentCount: net.segment_count, viaCount: net.via_count, ndrName: net.ndr_name ? ` · NDR ${net.ndr_name}` : '' }),
       rows: [
         {
           name: net.name,
@@ -791,8 +792,8 @@ async function runNetRouteInfoQueryAsync(
   } catch (err) {
     return {
       queryType: query.type,
-      title: '배선 넷 상세',
-      summary: err instanceof Error ? err.message : '배선 넷 상세 조회 실패',
+      title: i18n.t('배선 넷 상세'),
+      summary: err instanceof Error ? err.message : i18n.t('배선 넷 상세 조회 실패'),
       rows: [],
     }
   }
@@ -957,12 +958,12 @@ async function runGoldenPoolQueryAsync(
     const pb = res.playbook
     const loo = res.loo_report
     const looSummary = loo
-      ? `LOO ${loo.total_cases}건 (Legality ${loo.legal_pass_rate_pct.toFixed(0)}% · B2B ${(loo.avg_b2b_regularity * 100).toFixed(0)}% · Open-Pin ${loo.avg_pin_open_pct.toFixed(0)}%)`
-      : 'LOO 미실행'
+      ? i18n.t('LOO {{count}}건 (Legality {{legalPassRatePct}}% · B2B {{avgB2bRegularity}}% · Open-Pin {{avgPinOpenPct}}%)', { count: loo.total_cases, legalPassRatePct: loo.legal_pass_rate_pct.toFixed(0), avgB2bRegularity: (loo.avg_b2b_regularity * 100).toFixed(0), avgPinOpenPct: loo.avg_pin_open_pct.toFixed(0) })
+      : i18n.t('LOO 미실행')
     return {
       queryType: query.type,
-      title: `Golden FP 풀 (${items.length}개${query.projectFilter ? ` · ${query.projectFilter}` : ''})`,
-      summary: `Golden ${items.length}개 · Playbook=${pb ? `규칙 ${pb.rules.length}개` : '미생성'} · ${looSummary}`,
+      title: i18n.t('Golden FP 풀 ({{count}}개{{projectFilter}})', { count: items.length, projectFilter: query.projectFilter ? ` · ${query.projectFilter}` : '' }),
+      summary: i18n.t('Golden {{count}}개 · Playbook={{ruleCount}} · {{looSummary}}', { count: items.length, ruleCount: pb ? i18n.t('규칙 {{count}}개', { count: pb.rules.length }) : i18n.t('미생성'), looSummary }),
       rows: [
         ...items.slice(0, 30).map(item => ({
           row_kind: 'golden_fp',
@@ -1000,8 +1001,8 @@ async function runGoldenPoolQueryAsync(
   } catch (err) {
     return {
       queryType: query.type,
-      title: 'Golden FP 풀 조회',
-      summary: `Golden FP 풀 조회 실패: ${err instanceof Error ? err.message : String(err)}`,
+      title: i18n.t('Golden FP 풀 조회'),
+      summary: i18n.t('Golden FP 풀 조회 실패: {{message}}', { message: err instanceof Error ? err.message : String(err) }),
       rows: [],
     }
   }
@@ -1014,14 +1015,14 @@ async function runFlylinesQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: query.type, title: 'Data Flyline 연결', summary: '도면이 로드되지 않았습니다.', rows: [] }
+    return { queryType: query.type, title: i18n.t('Data Flyline 연결'), summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
   }
   const fpId = pane.fpId || host.selectedFpId
   if (!pane.hasConnectivityPack || !fpId || !host.authRequest) {
     return {
       queryType: query.type,
-      title: 'Data Flyline 연결',
-      summary: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 업로드되지 않았습니다.',
+      title: i18n.t('Data Flyline 연결'),
+      summary: i18n.t('현재 버전에 통합 Netlist 팩(DAFPNETL)이 업로드되지 않았습니다.'),
       rows: [],
     }
   }
@@ -1033,8 +1034,8 @@ async function runFlylinesQueryAsync(
   if (!targets.length) {
     return {
       queryType: query.type,
-      title: 'Data Flyline 연결',
-      summary: '조회할 대상(Memory/FF/Combi/Port)을 지정하거나 먼저 선택하세요.',
+      title: i18n.t('Data Flyline 연결'),
+      summary: i18n.t('조회할 대상(Memory/FF/Combi/Port)을 지정하거나 먼저 선택하세요.'),
       rows: [],
     }
   }
@@ -1058,7 +1059,7 @@ async function runFlylinesQueryAsync(
     return {
       queryType: query.type,
       title: `Data Flyline (${res.mode} · ${res.direction})`,
-      summary: `대상 ${res.resolved_targets.length}개 · Fanin ${res.stats.total_fanin} (${res.stats.unique_fanin_endpoints} ep) · Fanout ${res.stats.total_fanout} (${res.stats.unique_fanout_endpoints} ep) · 최대 ${res.stats.max_distance_um.toFixed(1)}µm / 평균 ${res.stats.avg_distance_um.toFixed(1)}µm`,
+      summary: i18n.t('대상 {{count}}개 · Fanin {{totalFanin}} ({{uniqueFaninEndpoints}} ep) · Fanout {{totalFanout}} ({{uniqueFanoutEndpoints}} ep) · 최대 {{maxDistanceUm}}µm / 평균 {{avgDistanceUm}}µm', { count: res.resolved_targets.length, totalFanin: res.stats.total_fanin, uniqueFaninEndpoints: res.stats.unique_fanin_endpoints, totalFanout: res.stats.total_fanout, uniqueFanoutEndpoints: res.stats.unique_fanout_endpoints, maxDistanceUm: res.stats.max_distance_um.toFixed(1), avgDistanceUm: res.stats.avg_distance_um.toFixed(1) }),
       rows: res.lines.slice(0, limit).map(ln => ({
         direction: ln.direction,
         src_name: ln.src_name,
@@ -1075,7 +1076,7 @@ async function runFlylinesQueryAsync(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    return { queryType: query.type, title: 'Data Flyline 연결', summary: `Flyline 조회 실패: ${msg}`, rows: [] }
+    return { queryType: query.type, title: i18n.t('Data Flyline 연결'), summary: i18n.t('Flyline 조회 실패: {{msg}}', { msg }), rows: [] }
   }
 }
 
@@ -1086,14 +1087,14 @@ async function runSchematicConeQueryAsync(
 ): Promise<QueryResultEntry> {
   const pane = resolveTargetPanes(host, query.pane)[0]
   if (!pane?.scene) {
-    return { queryType: query.type, title: 'Schematic 연결 콘', summary: '도면이 로드되지 않았습니다.', rows: [] }
+    return { queryType: query.type, title: i18n.t('Schematic 연결 콘'), summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
   }
   const fpId = pane.fpId || host.selectedFpId
   if (!pane.hasConnectivityPack || !fpId || !host.authRequest) {
     return {
       queryType: query.type,
-      title: 'Schematic 연결 콘',
-      summary: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 업로드되지 않았습니다.',
+      title: i18n.t('Schematic 연결 콘'),
+      summary: i18n.t('현재 버전에 통합 Netlist 팩(DAFPNETL)이 업로드되지 않았습니다.'),
       rows: [],
     }
   }
@@ -1101,8 +1102,8 @@ async function runSchematicConeQueryAsync(
   if (!target) {
     return {
       queryType: query.type,
-      title: 'Schematic 연결 콘',
-      summary: '추적할 대상(매크로·셀·넷·포트)을 지정하거나 먼저 선택하세요.',
+      title: i18n.t('Schematic 연결 콘'),
+      summary: i18n.t('추적할 대상(매크로·셀·넷·포트)을 지정하거나 먼저 선택하세요.'),
       rows: [],
     }
   }
@@ -1128,8 +1129,8 @@ async function runSchematicConeQueryAsync(
     if (!res.found) {
       return {
         queryType: query.type,
-        title: `Schematic 콘 (${target})`,
-        summary: res.message || `대상 '${target}'을(를) 넷리스트에서 찾지 못했습니다.`,
+        title: i18n.t('Schematic 콘 ({{target}})', { target }),
+        summary: res.message || i18n.t('대상 \'{{target}}\'을(를) 넷리스트에서 찾지 못했습니다.', { target }),
         rows: [],
       }
     }
@@ -1146,8 +1147,8 @@ async function runSchematicConeQueryAsync(
     const limit = Math.min(140, query.limit ?? 50)
     return {
       queryType: query.type,
-      title: `Schematic 콘: ${target} (${dir} · ${depth}-hop)`,
-      summary: `${res.nodes.length} nodes · ${res.edges.length} edges · 최장 홉 ${maxEdgeDistUm.toFixed(1)}µm${res.collapsed_buffer_count ? ` · 버퍼 ${res.collapsed_buffer_count}단 축약` : ''}`,
+      title: i18n.t('Schematic 콘: {{target}} ({{dir}} · {{depth}}-hop)', { target, dir, depth }),
+      summary: i18n.t('{{nodeCount}} nodes · {{edgeCount}} edges · 최장 홉 {{maxEdgeDistUm}}µm{{collapsedBufferCount}}', { nodeCount: res.nodes.length, edgeCount: res.edges.length, maxEdgeDistUm: maxEdgeDistUm.toFixed(1), collapsedBufferCount: res.collapsed_buffer_count ? ` ${i18n.t('· 버퍼 {{collapsedBufferCount}}단 축약', { collapsedBufferCount: res.collapsed_buffer_count })}` : '' }),
       rows: res.nodes.slice(0, limit).map(nd => ({
         id: nd.id,
         name: nd.name,
@@ -1162,6 +1163,6 @@ async function runSchematicConeQueryAsync(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    return { queryType: query.type, title: 'Schematic 연결 콘', summary: `Schematic 콘 조회 실패: ${msg}`, rows: [] }
+    return { queryType: query.type, title: i18n.t('Schematic 연결 콘'), summary: i18n.t('Schematic 콘 조회 실패: {{msg}}', { msg }), rows: [] }
   }
 }

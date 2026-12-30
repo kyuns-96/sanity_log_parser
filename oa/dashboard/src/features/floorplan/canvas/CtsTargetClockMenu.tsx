@@ -23,6 +23,7 @@ import {
   type CtsViewState,
 } from '../ctsPack'
 import type { CtsClockLongestPath } from './ctsLongestPath'
+import { useTranslation } from 'react-i18next'
 
 export interface CtsTargetClockPickerBodyProps {
   store: CtsPackStore
@@ -45,6 +46,7 @@ export function CtsTargetClockPickerBody({
   onFocusClockPath,
   compact = false,
 }: CtsTargetClockPickerBodyProps) {
+  const { t } = useTranslation()
   const [query, setQuery] = useState('')
 
   const selectedIds = useMemo(() => {
@@ -127,7 +129,7 @@ export function CtsTargetClockPickerBody({
           onClick={() => updateSelectedIds([...store.orderedClockIds])}
           disabled={selectedIds.length === store.index.clocks.length}
         >
-          전체 선택 ({store.index.clocks.length})
+          {t('전체 선택 ({{clockCount}})', { clockCount: store.index.clocks.length })}
         </button>
         {generatedClockIds.length > 0 && (
           <button
@@ -135,7 +137,7 @@ export function CtsTargetClockPickerBody({
             className="fp-cts-target-qbtn"
             onClick={() => updateSelectedIds([...generatedClockIds])}
           >
-            Generated만 ({generatedClockIds.length})
+            {t('Generated만 ({{generatedClockIdCount}})', { generatedClockIdCount: generatedClockIds.length })}
           </button>
         )}
         <button
@@ -145,7 +147,7 @@ export function CtsTargetClockPickerBody({
           onClick={() => updateSelectedIds([])}
         >
           <X size={11} aria-hidden="true" />
-          초기화
+          {t('초기화')}
         </button>
       </div>
 
@@ -156,7 +158,7 @@ export function CtsTargetClockPickerBody({
           onChange={e => onViewChange({ ...view, showLongestPathGenPoints: e.target.checked })}
         />
         <Diamond size={11} aria-hidden="true" className="fp-cts-gen-icon" />
-        <span>Generated Point 마커 · 핀 이름 표시</span>
+        <span>{t('Generated Point 마커 · 핀 이름 표시')}</span>
       </label>
 
       <label className="fp-tpl-check fp-cts-target-gen-toggle">
@@ -173,7 +175,7 @@ export function CtsTargetClockPickerBody({
           }}
         />
         <Cpu size={11} aria-hidden="true" className="fp-cts-sink-icon" />
-        <span>선택 Clock Sink Pin · Cell 표시</span>
+        <span>{t('선택 Clock Sink Pin · Cell 표시')}</span>
       </label>
 
       {store.index.clocks.length > 4 && (
@@ -181,8 +183,8 @@ export function CtsTargetClockPickerBody({
           <Search size={11} aria-hidden="true" />
           <input
             type="text"
-            placeholder="Target Clock · Generated Pin 검색…"
-            aria-label="Target Clock 검색"
+            placeholder={t('Target Clock · Generated Pin 검색…')}
+            aria-label={t('Target Clock 검색')}
             value={query}
             onChange={e => setQuery(e.target.value)}
           />
@@ -190,7 +192,7 @@ export function CtsTargetClockPickerBody({
             <button
               type="button"
               className="fp-cts-target-search-clr"
-              aria-label="검색어 지우기"
+              aria-label={t('검색어 지우기')}
               onClick={() => setQuery('')}
             >
               <X size={11} aria-hidden="true" />
@@ -199,9 +201,9 @@ export function CtsTargetClockPickerBody({
         </label>
       )}
 
-      <div className="fp-cts-target-list" role="listbox" aria-multiselectable="true" aria-label="Target Clock 목록">
+      <div className="fp-cts-target-list" role="listbox" aria-multiselectable="true" aria-label={t('Target Clock 목록')}>
         {orderedRows.length === 0 ? (
-          <div className="fp-cts-target-empty">검색 조건과 일치하는 클럭이 없습니다.</div>
+          <div className="fp-cts-target-empty">{t('검색 조건과 일치하는 클럭이 없습니다.')}</div>
         ) : (
           orderedRows.map(row => {
             const ck = store.clockById.get(row.id)
@@ -249,8 +251,8 @@ export function CtsTargetClockPickerBody({
                     <button
                       type="button"
                       className="fp-cts-target-focus-btn"
-                      title={`${ck.name} Longest Path로 화면 맞춤`}
-                      aria-label={`${ck.name} Longest Path로 화면 맞춤`}
+                      title={t('{{name}} Longest Path로 화면 맞춤', { name: ck.name })}
+                      aria-label={t('{{name}} Longest Path로 화면 맞춤', { name: ck.name })}
                       onClick={e => {
                         e.stopPropagation()
                         onFocusClockPath(ck.id)
@@ -290,6 +292,7 @@ export function CtsTargetClockMenu({
   onFocusClockPath,
   onFitAllPaths,
 }: CtsTargetClockMenuProps) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const selectedCount = longestPaths.length
 
@@ -300,7 +303,7 @@ export function CtsTargetClockMenu({
           type="button"
           className={`fp-menu-trigger fp-cts-target-trigger${selectedCount > 0 ? ' is-on' : ''}`}
           aria-pressed={selectedCount > 0}
-          title="CTS 리뷰 — Target Clock(다중 선택) Longest Path 배선 형상 및 Generated Point 표시"
+          title={t('CTS 리뷰 — Target Clock(다중 선택) Longest Path 배선 형상 및 Generated Point 표시')}
         >
           <Route size={14} aria-hidden="true" />
           <span>Target Clock</span>
@@ -319,21 +322,21 @@ export function CtsTargetClockMenu({
             <div>
               <strong className="fp-cts-target-pop-title">CTS Target Clock · Longest Path</strong>
               <span className="fp-cts-target-pop-sub">
-                여러 클럭 선택 시 최장 경로 배선 &amp; Generated Point 표시
+                {t('여러 클럭 선택 시 최장 경로 배선 & Generated Point 표시')}
               </span>
             </div>
             <button
               type="button"
               disabled={selectedCount === 0}
               className="fp-cts-target-fit-btn"
-              title="선택된 Longest Path 전체 보기"
+              title={t('선택된 Longest Path 전체 보기')}
               onClick={() => {
                 onFitAllPaths()
                 setOpen(false)
               }}
             >
               <Crosshair size={11} aria-hidden="true" />
-              전체 맞춤
+              {t('전체 맞춤')}
             </button>
           </div>
 
@@ -352,7 +355,7 @@ export function CtsTargetClockMenu({
 
           <div className="fp-cts-target-pop-foot">
             <span>
-              선택됨 <strong>{selectedCount}</strong> / {store.index.clocks.length} clocks
+              {t('선택됨')} <strong>{selectedCount}</strong> / {store.index.clocks.length} clocks
             </span>
             <span className="fp-cts-target-foot-legend">
               <i className="fp-cts-legend-sq" aria-hidden="true" />Root

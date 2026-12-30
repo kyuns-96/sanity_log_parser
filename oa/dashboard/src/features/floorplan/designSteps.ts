@@ -6,6 +6,8 @@
  *   syn -> place -> cts -> psyn -> route -> route_opt -> chip_finish -> eco00..eco99 (+ custom eco_num)
  */
 
+import i18n from '@/lib/i18n'
+
 export type CoreDesignStep = 'syn' | 'place' | 'cts' | 'psyn' | 'route' | 'route_opt' | 'chip_finish'
 export type DesignStep = string
 
@@ -20,12 +22,12 @@ export interface DesignStepSpec {
 }
 
 export const DESIGN_STEPS: readonly DesignStepSpec[] = [
-  { key: 'syn', order: 0, label: 'SYN', shortLabel: 'SYN', titleKo: '물리 합성', expectsCts: false, isEco: false },
-  { key: 'place', order: 1, label: 'PLACE', shortLabel: 'PLC', titleKo: '배치 (Place)', expectsCts: false, isEco: false },
-  { key: 'cts', order: 2, label: 'CTS', shortLabel: 'CTS', titleKo: '클럭 트리 (CTS)', expectsCts: true, isEco: false },
-  { key: 'psyn', order: 3, label: 'PSYN', shortLabel: 'PSYN', titleKo: 'Post-CTS 최적화', expectsCts: true, isEco: false },
-  { key: 'route', order: 4, label: 'ROUTE', shortLabel: 'RTE', titleKo: '라우팅 (Route)', expectsCts: true, isEco: false },
-  { key: 'route_opt', order: 5, label: 'ROUTE_OPT', shortLabel: 'ROPT', titleKo: 'Post-Route 최적화', expectsCts: true, isEco: false },
+  { key: 'syn', order: 0, label: 'SYN', shortLabel: 'SYN', get titleKo() { return i18n.t('물리 합성') }, expectsCts: false, isEco: false },
+  { key: 'place', order: 1, label: 'PLACE', shortLabel: 'PLC', get titleKo() { return i18n.t('배치 (Place)') }, expectsCts: false, isEco: false },
+  { key: 'cts', order: 2, label: 'CTS', shortLabel: 'CTS', get titleKo() { return i18n.t('클럭 트리 (CTS)') }, expectsCts: true, isEco: false },
+  { key: 'psyn', order: 3, label: 'PSYN', shortLabel: 'PSYN', get titleKo() { return i18n.t('Post-CTS 최적화') }, expectsCts: true, isEco: false },
+  { key: 'route', order: 4, label: 'ROUTE', shortLabel: 'RTE', get titleKo() { return i18n.t('라우팅 (Route)') }, expectsCts: true, isEco: false },
+  { key: 'route_opt', order: 5, label: 'ROUTE_OPT', shortLabel: 'ROPT', get titleKo() { return i18n.t('Post-Route 최적화') }, expectsCts: true, isEco: false },
   { key: 'chip_finish', order: 6, label: 'CHIP_FINISH', shortLabel: 'CF', titleKo: 'Chip Finish', expectsCts: true, isEco: false },
 ] as const
 
@@ -169,7 +171,7 @@ export function formatSeriesVersionLabel(v: {
   const layout = v.layout || v.linked_layout
   const parts = [netVer, rev, layout].filter((p): p is string => Boolean(p && p.trim()))
   if (parts.length > 0) return parts.join(' · ')
-  return v.fp_ver || '버전 미지정'
+  return v.fp_ver || i18n.t('버전 미지정')
 }
 
 export function formatCatalogVersionLabel(v: {
@@ -189,7 +191,7 @@ export function formatCatalogVersionLabel(v: {
   const eco = v.eco_num || v.linked_eco_num
   const parts = [netVer, rev, layout, eco].filter((p): p is string => Boolean(p && p.trim()))
   if (parts.length > 0) return parts.join(' · ')
-  return v.fp_ver || '버전 미지정'
+  return v.fp_ver || i18n.t('버전 미지정')
 }
 
 export interface CatalogVersionRowLike {

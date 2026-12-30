@@ -33,6 +33,7 @@ import { CtsSinksPanel } from './cts/CtsSinksPanel'
 import { CtsDomainGraphCard } from './cts/CtsDomainGraphCard'
 import { CtsLatencyTreePlot } from './cts/CtsLatencyTreePlot'
 import { CtsClockTreeTable } from './cts/CtsClockTreeTable'
+import { useTranslation } from 'react-i18next'
 
 export type { CtsDockTab, CtsPanelTab, CtsTreeGraphMode }
 
@@ -77,6 +78,7 @@ export function CtsAnalyzerDock({
   cellPackStore = null,
   cellNamePackStore = null,
 }: CtsAnalyzerDockProps) {
+  const { t } = useTranslation()
   const isPaneMode = layoutMode === 'pane'
   const m = useCtsAnalyzerModel({
     store,
@@ -94,18 +96,18 @@ export function CtsAnalyzerDock({
   return (
     <section
       className={`fp-cts-panel is-${dockTab}${isPaneMode ? ' is-pane' : ''}`}
-      aria-label={dockTab === 'sinks' ? 'Sink Pins 탐색 패널' : 'Clock Tree 분석 패널'}
+      aria-label={dockTab === 'sinks' ? t('Sink Pins 탐색 패널') : t('Clock Tree 분석 패널')}
     >
       <div className={`fp-cts-panel-head${isPaneMode ? ' is-pane' : ''}`}>
         <div className="fp-cts-panel-clk-row">
           <select
             className="fp-cts-clk-select"
-            aria-label="클럭 계층 필터"
+            aria-label={t('클럭 계층 필터')}
             value={view.clockId === null ? 'all' : String(view.clockId)}
             onChange={e => m.selectClockId(e.target.value === 'all' ? null : Number(e.target.value))}
           >
             <option value="all">
-              전체 Clock ({store.index.clocks.length}개 · {store.uniqueSinkCount.toLocaleString()} sinks)
+              {t('전체 Clock ({{count}}개 · {{uniqueSinkCount}} sinks)', { count: store.index.clocks.length, uniqueSinkCount: store.uniqueSinkCount.toLocaleString() })}
             </option>
             {m.orderedClocks.map(item => {
               const isInf = store.isClockInferred(item.clock.id)
@@ -115,7 +117,7 @@ export function CtsAnalyzerDock({
                   ? `[G${item.clock.gen_rule ? ` ${item.clock.gen_rule}` : ''}]`
                   : '[M]'
               const countText = item.family.descendantCount > 0
-                ? `${item.family.familySinks.toLocaleString()} · 하위 ${item.family.descendantCount}`
+                ? t('{{familySinks}} · 하위 {{descendantCount}}', { familySinks: item.family.familySinks.toLocaleString(), descendantCount: item.family.descendantCount })
                 : `${item.family.directSinks.toLocaleString()}`
               return (
                 <option key={item.clock.id} value={String(item.clock.id)}>
@@ -125,30 +127,30 @@ export function CtsAnalyzerDock({
             })}
           </select>
           {m.hasHierarchy && (dockTab === 'tree' || (view.clockId !== null && (m.activeClockFamily?.descendantCount ?? 0) > 0)) && (
-            <label className="fp-cts-inline-chk" title="선택한 클럭에서 파생된 하위 Generated Clock까지 함께 포함">
+            <label className="fp-cts-inline-chk" title={t('선택한 클럭에서 파생된 하위 Generated Clock까지 함께 포함')}>
               <input
                 type="checkbox"
                 checked={m.includeDerived}
                 onChange={e => onViewChange({ ...view, includeDerivedClocks: e.target.checked })}
               />
-              <span>하위 포함</span>
+              <span>{t('하위 포함')}</span>
             </label>
           )}
           {isPaneMode && linkedLayoutLabel && (
-            <span className="fp-cts-status-pill is-info" title="같은 버전 도면 창과 노드·Sink 선택/포커스가 실시간 연동됩니다">
+            <span className="fp-cts-status-pill is-info" title={t('같은 버전 도면 창과 노드·Sink 선택/포커스가 실시간 연동됩니다')}>
               <Link2 size={10} aria-hidden="true" style={{ marginRight: 3 }} />
               {linkedLayoutLabel}
             </span>
           )}
           <button type="button" disabled={!m.hasFilters} className="fp-cts-reset-btn" onClick={m.resetAllFilters}>
-            <RotateCcw size={11} aria-hidden="true" />해제
+            <RotateCcw size={11} aria-hidden="true" />{t('해제')}
           </button>
         </div>
 
         {(store.index.corner || m.headerStat) && (
           <div className="fp-cts-panel-kpis">
             {store.index.corner && (
-              <span className="fp-cts-corner-pill" title="활성 PVT Corner">
+              <span className="fp-cts-corner-pill" title={t('활성 PVT Corner')}>
                 <b>{store.index.corner}</b>
               </span>
             )}
@@ -162,7 +164,7 @@ export function CtsAnalyzerDock({
                   <span>Skew <b>{m.headerStat.skew}ps</b></span>
                 )}
                 {m.headerStat.oob > 0 && (
-                  <span className="is-danger">이탈 <b>{m.headerStat.oob}</b></span>
+                  <span className="is-danger">{t('이탈')} <b>{m.headerStat.oob}</b></span>
                 )}
               </>
             )}
@@ -202,29 +204,29 @@ export function CtsAnalyzerDock({
         <div className={`fp-cts-panel-tree${isPaneMode ? ' is-pane' : ''}`}>
           <div className={`fp-cts-graph-card${isPaneMode ? ' is-pane' : ''}`}>
             <div className="fp-cts-graph-head">
-              <div className="fp-seg is-small" role="group" aria-label="Clock Tree 그래프 모드">
+              <div className="fp-seg is-small" role="group" aria-label={t('Clock Tree 그래프 모드')}>
                 <button type="button" aria-pressed={m.graphMode === 'hierarchy'} onClick={() => m.setGraphMode('hierarchy')}>
-                  <Network size={11} aria-hidden="true" /> 계층도
+                  <Network size={11} aria-hidden="true" /> {t('계층도')}
                 </button>
                 <button type="button" aria-pressed={m.graphMode === 'latency'} onClick={() => m.setGraphMode('latency')}>Latency</button>
                 <button type="button" aria-pressed={m.graphMode === 'levels'} onClick={() => m.setGraphMode('levels')}>Level</button>
                 <button type="button" aria-pressed={m.graphMode === 'hist'} onClick={() => m.setGraphMode('hist')}>
-                  <BarChart3 size={11} aria-hidden="true" /> 히스토그램
+                  <BarChart3 size={11} aria-hidden="true" /> {t('히스토그램')}
                 </button>
               </div>
               <div className="fp-cts-graph-tools">
                 {(m.graphMode === 'latency' || m.graphMode === 'levels') && (
                   <label className="fp-cts-inline-chk">
                     <input type="checkbox" checked={m.showSinkBands} onChange={e => m.setShowSinkBands(e.target.checked)} />
-                    <span>Sink 분포</span>
+                    <span>{t('Sink 분포')}</span>
                   </label>
                 )}
                 {m.graphMode !== 'hist' && (
-                  <div className="fp-cts-zoom-mini" role="group" aria-label="그래프 줌 컨트롤">
+                  <div className="fp-cts-zoom-mini" role="group" aria-label={t('그래프 줌 컨트롤')}>
                     <button
                       type="button"
-                      aria-label="그래프 축소"
-                      title="축소 (휠 아래)"
+                      aria-label={t('그래프 축소')}
+                      title={t('축소 (휠 아래)')}
                       disabled={m.graphCam.zoom <= TREE_MIN_ZOOM + 1e-3}
                       onClick={() => m.zoomGraphByCenter(0.78)}
                     >
@@ -233,28 +235,28 @@ export function CtsAnalyzerDock({
                     <button
                       type="button"
                       className="fp-cts-zoom-pct"
-                      title="클릭: 전체 맞춤 (100%)"
+                      title={t('클릭: 전체 맞춤 (100%)')}
                       onClick={m.resetGraphView}
                     >
                       {Math.round(m.graphCam.zoom * 100)}%
                     </button>
                     <button
                       type="button"
-                      aria-label="그래프 확대"
-                      title="확대 (휠 위)"
+                      aria-label={t('그래프 확대')}
+                      title={t('확대 (휠 위)')}
                       disabled={m.graphCam.zoom >= m.maxGraphZoom - 1e-3}
                       onClick={() => m.zoomGraphByCenter(1.28)}
                     >
                       <Plus size={11} />
                     </button>
-                    <button type="button" aria-label="전체 맞춤" title="전체 맞춤 (Fit)" onClick={m.resetGraphView}>
+                    <button type="button" aria-label={t('전체 맞춤')} title={t('전체 맞춤 (Fit)')} onClick={m.resetGraphView}>
                       <Scan size={11} />
                     </button>
                     {!isPaneMode && (
                       <button
                         type="button"
-                        aria-label={m.isGraphExpanded ? '그래프 높이 축소' : '그래프 높이 확대'}
-                        title={m.isGraphExpanded ? '기본 높이로 복원' : '그래프 영역 세로 확장'}
+                        aria-label={m.isGraphExpanded ? t('그래프 높이 축소') : t('그래프 높이 확대')}
+                        title={m.isGraphExpanded ? t('기본 높이로 복원') : t('그래프 영역 세로 확장')}
                         onClick={() => m.setIsGraphExpanded(v => !v)}
                       >
                         {m.isGraphExpanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
@@ -263,19 +265,19 @@ export function CtsAnalyzerDock({
                   </div>
                 )}
                 {!isPaneMode && onOpenInSplit && (
-                  <div className="fp-cts-zoom-mini" role="group" aria-label="분할 창에서 CTS Tree 크게 보기">
+                  <div className="fp-cts-zoom-mini" role="group" aria-label={t('분할 창에서 CTS Tree 크게 보기')}>
                     <button
                       type="button"
-                      aria-label="좌우 분할로 CTS Tree 크게 보기"
-                      title="좌우 분할로 CTS Tree 크게 보기"
+                      aria-label={t('좌우 분할로 CTS Tree 크게 보기')}
+                      title={t('좌우 분할로 CTS Tree 크게 보기')}
                       onClick={() => onOpenInSplit('row', m.graphMode)}
                     >
                       <Columns2 size={11} />
                     </button>
                     <button
                       type="button"
-                      aria-label="상하 분할로 CTS Tree 크게 보기"
-                      title="상하 분할로 CTS Tree 크게 보기"
+                      aria-label={t('상하 분할로 CTS Tree 크게 보기')}
+                      title={t('상하 분할로 CTS Tree 크게 보기')}
                       onClick={() => onOpenInSplit('col', m.graphMode)}
                     >
                       <Rows2 size={11} />
@@ -287,15 +289,15 @@ export function CtsAnalyzerDock({
                     type="button"
                     className={`fp-cts-tiny-btn is-pane-tbl-btn${m.showPaneClockTable ? ' is-active' : ''}`}
                     aria-pressed={m.showPaneClockTable}
-                    title={m.showPaneClockTable ? '하단 Clock 계층 표 숨기기' : '하단 Clock 계층 표 펼치기'}
+                    title={m.showPaneClockTable ? t('하단 Clock 계층 표 숨기기') : t('하단 Clock 계층 표 펼치기')}
                     onClick={() => m.setShowPaneClockTable(v => !v)}
                   >
                     <ListTree size={11} aria-hidden="true" />
-                    <span>계층 표</span>
+                    <span>{t('계층 표')}</span>
                   </button>
                 )}
                 {m.graphMode === 'hist' && (
-                  <div className="fp-seg is-small" role="group" aria-label="히스토그램 기준">
+                  <div className="fp-seg is-small" role="group" aria-label={t('히스토그램 기준')}>
                     <button type="button" aria-pressed={m.histMetric === 'latency'} onClick={() => m.setHistMetric('latency')}>Latency</button>
                     <button type="button" aria-pressed={m.histMetric === 'skew'} onClick={() => m.setHistMetric('skew')}>Skew</button>
                     <button type="button" aria-pressed={m.histMetric === 'depth'} onClick={() => m.setHistMetric('depth')}>Depth</button>
@@ -312,16 +314,16 @@ export function CtsAnalyzerDock({
                       type="button"
                       className="fp-cts-mini-btn"
                       onClick={() => m.setGraphMode('latency')}
-                      title="선택한 클럭 패밀리의 셀 단위 Latency Graph 보기"
+                      title={t('선택한 클럭 패밀리의 셀 단위 Latency Graph 보기')}
                     >
                       {m.activeClock.name} Latency Graph →
                     </button>
                     <button type="button" className="fp-cts-tiny-btn" onClick={() => m.selectClockId(null)}>
-                      전체 보기
+                      {t('전체 보기')}
                     </button>
                   </>
                 ) : (
-                  <span className="fp-cts-graph-hint">휠 줌 · 드래그 이동 · 클릭 필터 · 더블클릭 Latency</span>
+                  <span className="fp-cts-graph-hint">{t('휠 줌 · 드래그 이동 · 클릭 필터 · 더블클릭 Latency')}</span>
                 )
               ) : m.hoveredInfo ? (
                 <>
@@ -330,12 +332,12 @@ export function CtsAnalyzerDock({
                     {Number.isFinite(m.hoveredInfo.arrivalPs)
                       ? ` · ${m.hoveredInfo.arrivalPs.toFixed(1)}ps`
                       : Number.isFinite(m.hoveredInfo.plotArrivalPs)
-                        ? ` · ~${m.hoveredInfo.plotArrivalPs.toFixed(1)}ps(보간)`
+                        ? ` ${t('· ~{{plotArrivalPs}}ps(보간)', { plotArrivalPs: m.hoveredInfo.plotArrivalPs.toFixed(1) })}`
                         : ''}
                     {m.hoveredInfo.stageDelayPs !== null ? ` (+${m.hoveredInfo.stageDelayPs})` : ''}
                     {` · Sink ${m.hoveredInfo.sinkCount.toLocaleString()}`}
                     {m.hoveredInfo.prunedChildCount > 0
-                      ? ` · +${m.hoveredInfo.prunedChildCount}분기 생략${m.hoveredInfo.prunedSinkCount > 0 ? `(${m.hoveredInfo.prunedSinkCount.toLocaleString()}s)` : ''}`
+                      ? ` ${t('· +{{count}}분기 생략{{prunedSinkCount}}', { count: m.hoveredInfo.prunedChildCount, prunedSinkCount: m.hoveredInfo.prunedSinkCount > 0 ? `(${m.hoveredInfo.prunedSinkCount.toLocaleString()}s)` : '' })}`
                       : ''}
                   </span>
                   {view.selectedNodeId !== null && (
@@ -343,14 +345,14 @@ export function CtsAnalyzerDock({
                       type="button"
                       className="fp-cts-mini-btn"
                       onClick={() => onDockTabChange('sinks')}
-                      title="선택한 클럭 셀의 하위 Sink Pins 목록으로 이동"
+                      title={t('선택한 클럭 셀의 하위 Sink Pins 목록으로 이동')}
                     >
-                      하위 Sink →
+                      {t('하위 Sink →')}
                     </button>
                   )}
                 </>
               ) : m.graphMode === 'hist' ? (
-                <span className="fp-cts-graph-hint">막대 클릭 → 해당 구간 Sink 도면 필터</span>
+                <span className="fp-cts-graph-hint">{t('막대 클릭 → 해당 구간 Sink 도면 필터')}</span>
               ) : (
                 <>
                   <span className="fp-cts-graph-hint">
@@ -360,39 +362,39 @@ export function CtsAnalyzerDock({
                         {m.includeDerived && (m.activeClockFamily?.descendantCount ?? 0) > 0 ? ` +${m.activeClockFamily!.descendantCount}` : ''}
                       </strong>
                     )}
-                    {' '}휠 줌 · 드래그 이동 · 노드/Sink 클릭 추적
+                    {' '}{t('휠 줌 · 드래그 이동 · 노드/Sink 클릭 추적')}
                   </span>
                   <div className="fp-cts-graph-badges">
                     {m.graphMode === 'latency' && m.treeGraph.timingStatus === 'none' && (
                       <span
                         className="fp-cts-status-pill is-warn"
-                        title="현재 CTS 팩에 Arrival(ps) 타이밍 데이터가 없어 Level 기준으로 표시 중입니다. EDA CTS 덤프(arrival_ps) 연동 시 실제 Latency(ps) 위치로 표시됩니다."
+                        title={t('현재 CTS 팩에 Arrival(ps) 타이밍 데이터가 없어 Level 기준으로 표시 중입니다. EDA CTS 덤프(arrival_ps) 연동 시 실제 Latency(ps) 위치로 표시됩니다.')}
                       >
-                        Timing(ps) 없음 · Level 기준
+                        {t('Timing(ps) 없음 · Level 기준')}
                       </span>
                     )}
                     {m.graphMode === 'latency' && m.treeGraph.timingStatus === 'sink_only' && (
                       <span
                         className="fp-cts-status-pill is-info"
-                        title="클럭 셀의 개별 Arrival(ps)이 없어 하위 Sink의 실제 Latency(ps) 기준으로 셀 위치를 보간해 표시합니다."
+                        title={t('클럭 셀의 개별 Arrival(ps)이 없어 하위 Sink의 실제 Latency(ps) 기준으로 셀 위치를 보간해 표시합니다.')}
                       >
-                        셀 Arrival 미포함 · Sink 기준 보간
+                        {t('셀 Arrival 미포함 · Sink 기준 보간')}
                       </span>
                     )}
                     {m.graphMode === 'latency' && m.treeGraph.timingStatus === 'partial' && (
                       <span
                         className="fp-cts-status-pill is-info"
-                        title={`전체 표시 셀 ${m.treeGraph.nodes.length}개 중 ${m.treeGraph.timedNodeCount}개는 실제 Arrival(ps), 나머지는 인접 셀·Sink 기준 보간 위치입니다.`}
+                        title={t('전체 표시 셀 {{nodeCount}}개 중 {{timedNodeCount}}개는 실제 Arrival(ps), 나머지는 인접 셀·Sink 기준 보간 위치입니다.', { nodeCount: m.treeGraph.nodes.length, timedNodeCount: m.treeGraph.timedNodeCount })}
                       >
-                        일부 셀 보간 ({m.treeGraph.timedNodeCount}/{m.treeGraph.nodes.length})
+                        {t('일부 셀 보간 ({{timedNodeCount}}/{{nodeCount}})', { timedNodeCount: m.treeGraph.timedNodeCount, nodeCount: m.treeGraph.nodes.length })}
                       </span>
                     )}
                     {m.treeGraph.isPruned && (
                       <span
                         className="fp-cts-status-pill is-muted"
-                        title="대규모 클럭 트리의 최악·최소 Latency, Bound 이탈, 선택 경로를 우선 보존하고 나머지 하위 Sink 분포를 상위 분기 노드에 집계했습니다."
+                        title={t('대규모 클럭 트리의 최악·최소 Latency, Bound 이탈, 선택 경로를 우선 보존하고 나머지 하위 Sink 분포를 상위 분기 노드에 집계했습니다.')}
                       >
-                        대표 {m.treeGraph.nodes.length}/{m.treeGraph.totalNodesInScope.toLocaleString()}셀
+                        {t('대표 {{nodeCount}}/{{totalNodesInScope}}셀', { nodeCount: m.treeGraph.nodes.length, totalNodesInScope: m.treeGraph.totalNodesInScope.toLocaleString() })}
                       </span>
                     )}
                   </div>
@@ -423,11 +425,11 @@ export function CtsAnalyzerDock({
             ) : m.graphMode === 'hist' ? (
               m.histData.length === 0 ? (
                 <div className="fp-cts-empty-hist">
-                  {m.histMetric === 'depth' ? 'Depth 데이터가 없습니다.' : 'Timing(ps) 데이터 없음 — EDA CTS 덤프 연동 시 표시됩니다.'}
+                  {m.histMetric === 'depth' ? t('Depth 데이터가 없습니다.') : t('Timing(ps) 데이터 없음 — EDA CTS 덤프 연동 시 표시됩니다.')}
                 </div>
               ) : (
                 <div className={`fp-cts-hist-wrap ${isPaneMode ? 'is-pane' : 'is-sidebar'}`}>
-                  <div className="fp-cts-hist-bars" role="group" aria-label={`${m.histMetric} 히스토그램`}>
+                  <div className="fp-cts-hist-bars" role="group" aria-label={t('{{histMetric}} 히스토그램', { histMetric: m.histMetric })}>
                     {m.histData.map((b, i) => {
                       const pct = Math.max(b.count > 0 ? 6 : 0, Math.round((b.count / m.maxHistCount) * 100))
                       return (
@@ -435,7 +437,7 @@ export function CtsAnalyzerDock({
                           key={i}
                           type="button"
                           className={`fp-cts-hbar${b.active ? ' is-active' : ''}`}
-                          title={`${b.label}: ${b.count.toLocaleString()} sinks — 클릭하여 도면 필터링`}
+                          title={t('{{label}}: {{count}} sinks — 클릭하여 도면 필터링', { label: b.label, count: b.count.toLocaleString() })}
                           onClick={() => {
                             if (m.histMetric === 'depth') {
                               onViewChange({ ...view, clockId: m.effectiveClockId, selectedDepth: b.active ? null : b.lo, selectedSinkIdx: null })
@@ -456,12 +458,12 @@ export function CtsAnalyzerDock({
                     <span>{m.histData[0]?.label}</span>
                     <span>
                       {view.latencyRangePs
-                        ? `필터: ${Math.round(view.latencyRangePs[0])}~${Math.round(view.latencyRangePs[1])} ps`
+                        ? t('필터: {{latencyRangePs}}~{{latencyRangePs2}} ps', { latencyRangePs: Math.round(view.latencyRangePs[0]), latencyRangePs2: Math.round(view.latencyRangePs[1]) })
                         : view.skewRangePs
-                          ? `필터: ${Math.round(view.skewRangePs[0])}~${Math.round(view.skewRangePs[1])} ps`
+                          ? t('필터: {{latencyRangePs}}~{{latencyRangePs2}} ps', { latencyRangePs: Math.round(view.skewRangePs[0]), latencyRangePs2: Math.round(view.skewRangePs[1]) })
                           : view.selectedDepth !== null
-                            ? `필터: Depth L${view.selectedDepth}`
-                            : `총 ${(m.graphClockIds.size > 1 ? (m.activeClockFamily?.familySinks || 0) : (m.activeClockFamily?.directSinks ?? m.activeClock?.sink_count ?? 0)).toLocaleString()} sinks (${m.graphClockIds.size} clocks)`}
+                            ? t('필터: Depth L{{selectedDepth}}', { selectedDepth: view.selectedDepth })
+                            : t('총 {{familySinks}} sinks ({{graphClockIdCount}} clocks)', { familySinks: (m.graphClockIds.size > 1 ? (m.activeClockFamily?.familySinks || 0) : (m.activeClockFamily?.directSinks ?? m.activeClock?.sink_count ?? 0)).toLocaleString(), graphClockIdCount: m.graphClockIds.size })}
                     </span>
                     <span>{m.histData[m.histData.length - 1]?.label}</span>
                   </div>

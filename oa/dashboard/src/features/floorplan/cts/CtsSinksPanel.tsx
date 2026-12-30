@@ -15,6 +15,7 @@ import {
   type CtsViewState,
 } from '../ctsPack'
 import type { SinkFilterKind, SinkSortKey, SinkTableModelData } from './useCtsAnalyzerModel'
+import { useTranslation } from 'react-i18next'
 
 export interface CtsSinksPanelProps {
   store: CtsPackStore
@@ -71,6 +72,7 @@ export function CtsSinksPanel({
   onSelectSink,
   onSelectClockId,
 }: CtsSinksPanelProps) {
+  const { t } = useTranslation()
   const sortArrow = (k: SinkSortKey) => (
     sortKey === k
       ? (sortDir === 'desc' ? <ArrowDown size={10} aria-hidden="true" /> : <ArrowUp size={10} aria-hidden="true" />)
@@ -85,7 +87,7 @@ export function CtsSinksPanel({
             <Search size={12} aria-hidden="true" />
             <input
               type="text"
-              placeholder="Instance / Macro / Clock / L6 검색…"
+              placeholder={t('Instance / Macro / Clock / L6 검색…')}
               value={sinkQuery}
               onChange={e => onSinkQueryChange(e.target.value)}
             />
@@ -93,23 +95,23 @@ export function CtsSinksPanel({
           {store.index.skew_groups.length > 1 && (
             <select
               className="fp-cts-sg-select"
-              aria-label="Skew Group 필터"
+              aria-label={t('Skew Group 필터')}
               value={skewGroupFilter}
               onChange={e => onSkewGroupFilterChange(e.target.value)}
             >
-              <option value="all">SG: 전체</option>
+              <option value="all">{t('SG: 전체')}</option>
               {store.index.skew_groups.map(sg => (
                 <option key={sg} value={sg}>{sg}</option>
               ))}
             </select>
           )}
         </div>
-        <div className="fp-cts-filter-chips" role="group" aria-label="Sink 상태 필터">
+        <div className="fp-cts-filter-chips" role="group" aria-label={t('Sink 상태 필터')}>
           {([
-            ['all', `전체 ${sinkTableModel.totalInView.toLocaleString()}`],
-            ['oob', `Bound 이탈 ${sinkTableModel.counts.oob}`],
-            ['skew_outlier', `Skew 이상 ${sinkTableModel.counts.skewOut}`],
-            ['slew_viol', `Slew 위반 ${sinkTableModel.counts.slewViol}`],
+            ['all', t('전체 {{totalInView}}', { totalInView: sinkTableModel.totalInView.toLocaleString() })],
+            ['oob', t('Bound 이탈 {{oob}}', { oob: sinkTableModel.counts.oob })],
+            ['skew_outlier', t('Skew 이상 {{skewOut}}', { skewOut: sinkTableModel.counts.skewOut })],
+            ['slew_viol', t('Slew 위반 {{slewViol}}', { slewViol: sinkTableModel.counts.slewViol })],
             ['macro', `Macro ${sinkTableModel.counts.macro}`],
             ['ff', `FF/Latch ${sinkTableModel.counts.ff.toLocaleString()}`],
           ] as [SinkFilterKind, string][]).map(([k, lbl]) => (
@@ -139,7 +141,7 @@ export function CtsSinksPanel({
           <tbody>
             {sinkTableModel.rows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="fp-cts-empty-row">조건에 맞는 Sink Pin이 없습니다.</td>
+                <td colSpan={5} className="fp-cts-empty-row">{t('조건에 맞는 Sink Pin이 없습니다.')}</td>
               </tr>
             ) : sinkTableModel.rows.map(row => {
               const isSel = view.selectedSinkIdx === row.sinkIdx
@@ -157,7 +159,7 @@ export function CtsSinksPanel({
                     <div className="fp-cts-pin-main">
                       <span className="is-mono is-pin">{row.label}</span>
                       <span className={`fp-cts-kind-tag is-${row.kind === 'Macro CLK' ? 'macro' : 'ff'}`}>{row.kind === 'Macro CLK' ? 'Macro' : row.kind}</span>
-                      {row.outOfBound && <span className="fp-cts-oob-tag">이탈</span>}
+                      {row.outOfBound && <span className="fp-cts-oob-tag">{t('이탈')}</span>}
                     </div>
                     <div className="fp-cts-pin-sub">
                       <i className="fp-cts-dot" style={{ background: clockColorHex(row.clockId, isDarkTheme) }} aria-hidden="true" />
@@ -185,8 +187,8 @@ export function CtsSinksPanel({
         </table>
         {sinkTableModel.matchedCount > sinkTableModel.rows.length && (
           <div className="fp-cts-load-more">
-            <span>{sinkTableModel.rows.length.toLocaleString()} / {sinkTableModel.matchedCount.toLocaleString()}개</span>
-            <button type="button" onClick={() => setRowLimit(n => n + 200)}>+ 200개 더 보기</button>
+            <span>{t('{{rowCount}} / {{count}}개', { rowCount: sinkTableModel.rows.length.toLocaleString(), count: sinkTableModel.matchedCount.toLocaleString() })}</span>
+            <button type="button" onClick={() => setRowLimit(n => n + 200)}>{t('+ 200개 더 보기')}</button>
           </div>
         )}
       </div>
@@ -199,24 +201,24 @@ export function CtsSinksPanel({
               <strong title={selectedSink.label}>{selectedSink.label}</strong>
               <div className="fp-cts-detail-tags">
                 <span className="fp-cts-kind-tag">{selectedSink.kind} · {selectedSink.sinkRole}</span>
-                {selectedSink.outOfBound && <span className="fp-cts-oob-tag">Bound 이탈</span>}
-                {selectedSink.skewOutlier && <span className="fp-cts-warn-tag">Skew 이상</span>}
-                {selectedSink.slewViol && <span className="fp-cts-warn-tag">Slew 위반</span>}
+                {selectedSink.outOfBound && <span className="fp-cts-oob-tag">{t('Bound 이탈')}</span>}
+                {selectedSink.skewOutlier && <span className="fp-cts-warn-tag">{t('Skew 이상')}</span>}
+                {selectedSink.slewViol && <span className="fp-cts-warn-tag">{t('Slew 위반')}</span>}
               </div>
             </div>
             <div className="fp-row-btns">
               <button
                 type="button"
                 className="fp-cts-mini-btn"
-                title="도면에서 이 Sink 위치로 포커스"
+                title={t('도면에서 이 Sink 위치로 포커스')}
                 onClick={() => onFocusNodeInLayout?.(selectedSink.xUm, selectedSink.yUm)}
               >
-                <Crosshair size={12} aria-hidden="true" />포커스
+                <Crosshair size={12} aria-hidden="true" />{t('포커스')}
               </button>
               <button
                 type="button"
                 className="fp-icon-btn"
-                aria-label="Sink 선택 해제"
+                aria-label={t('Sink 선택 해제')}
                 onClick={() => onViewChange({ ...view, selectedSinkIdx: null })}
               >
                 <X size={13} />
@@ -225,7 +227,7 @@ export function CtsSinksPanel({
           </div>
 
           {selectedSinkClockChain.length > 1 && (
-            <div className="fp-cts-clk-chain" aria-label="클럭 파생 계층 경로">
+            <div className="fp-cts-clk-chain" aria-label={t('클럭 파생 계층 경로')}>
               {selectedSinkClockChain.map((ck, i) => (
                 <Fragment key={ck.id}>
                   {i > 0 && <span className="fp-cts-chain-sep" aria-hidden="true">→</span>}
@@ -233,7 +235,7 @@ export function CtsSinksPanel({
                     type="button"
                     className="fp-cts-chain-pill"
                     onClick={() => onSelectClockId(ck.id)}
-                    title={`${ck.name} 클럭 패밀리로 필터`}
+                    title={t('{{name}} 클럭 패밀리로 필터', { name: ck.name })}
                   >
                     <em className={`fp-cts-mg-badge ${store.isClockInferred(ck.id) ? 'is-g' : (store.isClockGenerated(ck.id) ? 'is-g' : 'is-m')}`}>
                       {store.isClockInferred(ck.id) ? 'I' : (store.isClockGenerated(ck.id) ? 'G' : 'M')}
@@ -253,12 +255,12 @@ export function CtsSinksPanel({
             <div><span>Arrival</span><strong>{selectedSink.arrivalPs !== null ? `${selectedSink.arrivalPs} ps` : '—'}</strong></div>
             <div><span>Skew</span><strong>{selectedSink.skewPs !== null ? `${selectedSink.skewPs >= 0 ? '+' : ''}${selectedSink.skewPs} ps` : '—'}</strong></div>
             <div><span>Slew</span><strong>{selectedSink.slewPs !== null ? `${selectedSink.slewPs} ps` : '—'}</strong></div>
-            <div title={selectedSink.boundName}><span>Bound</span><strong className={selectedSink.outOfBound ? 'is-danger' : ''}>{selectedSink.boundName}{selectedSink.outOfBound ? ' (이탈)' : ''}</strong></div>
-            <div className="fp-cts-coord-cell" title={`(${selectedSink.xUm.toFixed(2)}, ${selectedSink.yUm.toFixed(2)}) µm`}><span>좌표</span><strong>({selectedSink.xUm.toFixed(2)}, {selectedSink.yUm.toFixed(2)})</strong></div>
+            <div title={selectedSink.boundName}><span>Bound</span><strong className={selectedSink.outOfBound ? 'is-danger' : ''}>{selectedSink.boundName}{selectedSink.outOfBound ? ` ${t('(이탈)')}` : ''}</strong></div>
+            <div className="fp-cts-coord-cell" title={`(${selectedSink.xUm.toFixed(2)}, ${selectedSink.yUm.toFixed(2)}) µm`}><span>{t('좌표')}</span><strong>({selectedSink.xUm.toFixed(2)}, {selectedSink.yUm.toFixed(2)})</strong></div>
           </div>
 
           <div className="fp-cts-path-head">
-            Root → Sink 경로 ({selectedSinkPath.length}단계 · 클릭 시 포커스)
+            {t('Root → Sink 경로 ({{selectedSinkPathCount}}단계 · 클릭 시 포커스)', { selectedSinkPathCount: selectedSinkPath.length })}
           </div>
           <div className="fp-cts-path-scroll">
             <table className="fp-cts-path-tbl">
@@ -287,7 +289,7 @@ export function CtsSinksPanel({
                       key={`${st.kind}-${st.idLabel}-${idx}`}
                       className={st.kind === 'sink' ? 'is-sink-stage' : undefined}
                       onClick={() => onFocusNodeInLayout?.(st.xUm, st.yUm)}
-                      title={`클릭 시 (${st.xUm.toFixed(1)}, ${st.yUm.toFixed(1)}) µm 로 이동`}
+                      title={t('클릭 시 ({{xUm}}, {{yUm}}) µm 로 이동', { xUm: st.xUm.toFixed(1), yUm: st.yUm.toFixed(1) })}
                     >
                       <td className="is-mono">
                         <span className="fp-cts-lvl-tag" style={{ borderColor: depthColorHex(st.depth, isDarkTheme, treeDepthRange), color: depthColorHex(st.depth, isDarkTheme, treeDepthRange) }}>L{st.depth}</span>{' '}
@@ -295,7 +297,7 @@ export function CtsSinksPanel({
                         {clkChanged && (
                           <span
                             className="fp-cts-gen-tag"
-                            title={isJoinTransition ? '물리 배선 공유/합류 (clock_set · SDC 파생 계층 아님)' : undefined}
+                            title={isJoinTransition ? t('물리 배선 공유/합류 (clock_set · SDC 파생 계층 아님)') : undefined}
                             style={{
                               borderColor: clockColorHex(store.getPrimaryClockId(stageClkId), isDarkTheme),
                               color: clockColorHex(store.getPrimaryClockId(stageClkId), isDarkTheme),
@@ -321,21 +323,21 @@ export function CtsSinksPanel({
           <div className="fp-cts-quick-jumps">
             {sinkTableModel.worstLatIdx !== null && (
               <button type="button" onClick={() => onSelectSink(sinkTableModel.worstLatIdx!, true)}>
-                최대 Latency ({sinkTableModel.maxLat?.toFixed(1)}ps)
+                {t('최대 Latency ({{maxLat}}ps)', { maxLat: sinkTableModel.maxLat?.toFixed(1) })}
               </button>
             )}
             {sinkTableModel.worstSkewIdx !== null && (
               <button type="button" onClick={() => onSelectSink(sinkTableModel.worstSkewIdx!, true)}>
-                최대 |Skew|
+                {t('최대 |Skew|')}
               </button>
             )}
             {sinkTableModel.firstOobIdx !== null && (
               <button type="button" className="is-danger" onClick={() => onSelectSink(sinkTableModel.firstOobIdx!, true)}>
-                Bound 이탈 ({sinkTableModel.counts.oob})
+                {t('Bound 이탈 ({{outOfBoundSinks}})', { outOfBoundSinks: sinkTableModel.counts.oob })}
               </button>
             )}
           </div>
-          <small className="fp-cts-quick-hint">행 또는 도면 Sink 클릭 시 Root → Sink 클럭 경로 표시</small>
+          <small className="fp-cts-quick-hint">{t('행 또는 도면 Sink 클릭 시 Root → Sink 클럭 경로 표시')}</small>
         </div>
       )}
     </div>

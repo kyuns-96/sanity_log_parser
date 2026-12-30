@@ -3,6 +3,7 @@ import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { getStageSpec, type DesignStep } from './designSteps'
 import type { SiblingStepSummary } from './floorplanApi'
+import { useTranslation } from 'react-i18next'
 
 interface Props {
   versionLabel: string
@@ -39,19 +40,20 @@ export function StepProgressionPanel({
   onToggleCompare,
   onClose,
 }: Props) {
+  const { t } = useTranslation()
   if (!steps.length) return null
   const firstSpec = getStageSpec(steps[0].eco_num || steps[0].step)
   const lastSpec = getStageSpec(steps[steps.length - 1].eco_num || steps[steps.length - 1].step)
   const rangeText = firstSpec.label !== lastSpec.label ? `${firstSpec.label} → ${lastSpec.label}` : firstSpec.label
 
   return (
-    <section className="fp-prog-panel" aria-label="물리 단계 · ECO 추이 요약">
+    <section className="fp-prog-panel" aria-label={t('물리 단계 · ECO 추이 요약')}>
       <div className="fp-prog-head">
         <div className="fp-prog-title">
-          <strong>물리 단계 · ECO 추이 요약 ({rangeText})</strong>
-          <span title={versionLabel}>{versionLabel} · {steps.length}개 단계 수집됨</span>
+          <strong>{t('물리 단계 · ECO 추이 요약 ({{rangeText}})', { rangeText })}</strong>
+          <span title={versionLabel}>{t('{{versionLabel}} · {{count}}개 단계 수집됨', { versionLabel, count: steps.length })}</span>
         </div>
-        <button type="button" className="fp-prog-close" aria-label="단계 추이 패널 닫기" onClick={onClose}>
+        <button type="button" className="fp-prog-close" aria-label={t('단계 추이 패널 닫기')} onClick={onClose}>
           <X size={14} aria-hidden="true" />
         </button>
       </div>
@@ -59,15 +61,15 @@ export function StepProgressionPanel({
         <table className="fp-prog-table">
           <thead>
             <tr>
-              <th>ECO / 단계</th>
-              <th>판정</th>
-              <th>Std-cell 수 (이전 대비)</th>
+              <th>{t('ECO / 단계')}</th>
+              <th>{t('판정')}</th>
+              <th>{t('Std-cell 수 (이전 대비)')}</th>
               <th>Density Peak / Mean</th>
               <th>Hotspot (≥85%)</th>
               <th>CTS Buffers</th>
               <th>Worst Skew (ps)</th>
-              <th>Bound 이탈</th>
-              <th className="is-right">비교</th>
+              <th>{t('Bound 이탈')}</th>
+              <th className="is-right">{t('비교')}</th>
             </tr>
           </thead>
           <tbody>
@@ -95,10 +97,10 @@ export function StepProgressionPanel({
                       type="button"
                       className="fp-prog-step-link"
                       onClick={() => onSelectStep(row.id, spec.key, row.native_version_id)}
-                      title={`${spec.titleKo} 단계로 이동`}
+                      title={t('{{titleKo}} 단계로 이동', { titleKo: spec.titleKo })}
                     >
                       <span>{spec.label}</span>
-                      <em className="fp-prog-cur" style={isActive ? undefined : { visibility: 'hidden' }} aria-hidden={!isActive}>현재</em>
+                      <em className="fp-prog-cur" style={isActive ? undefined : { visibility: 'hidden' }} aria-hidden={!isActive}>{t('현재')}</em>
                     </button>
                   </td>
                   <td><Badge variant={verdictVariant}>{row.overall_verdict}</Badge></td>
@@ -145,13 +147,13 @@ export function StepProgressionPanel({
                         type="button"
                         className={`fp-prog-cmp-btn ${isCompare ? 'is-on' : ''}`}
                         onClick={() => onToggleCompare(isCompare ? '' : row.id)}
-                        title={isCompare ? '비교 해제' : `${spec?.label || row.step} 단계와 현재 단계 비교`}
+                        title={isCompare ? t('비교 해제') : t('{{label}} 단계와 현재 단계 비교', { label: spec?.label || row.step })}
                       >
                         <ArrowLeftRight size={12} aria-hidden="true" />
-                        <StableLabel reserve="비교 중">{isCompare ? '비교 중' : '비교'}</StableLabel>
+                        <StableLabel reserve={t('비교 중')}>{isCompare ? t('비교 중') : t('비교')}</StableLabel>
                       </button>
                     ) : (
-                      <span className="fp-prog-muted">기준</span>
+                      <span className="fp-prog-muted">{t('기준')}</span>
                     )}
                   </td>
                 </tr>

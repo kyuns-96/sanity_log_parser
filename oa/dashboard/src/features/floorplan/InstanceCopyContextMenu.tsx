@@ -12,6 +12,7 @@ import {
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, ClipboardCopy, Copy, Tag } from 'lucide-react'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { useTranslation } from 'react-i18next'
 
 export interface InstanceCopyMenuTarget {
   /** Full hierarchical instance path (e.g. `u_top/u_sub/u_alu/u_reg_0`). */
@@ -125,6 +126,7 @@ function InstanceCopyContextMenu({
   onCopy,
   onDismissToast,
 }: InstanceCopyContextMenuProps) {
+  const { t } = useTranslation()
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number }>(() => ({
     left: menu?.clientX ?? 0,
@@ -183,7 +185,7 @@ function InstanceCopyContextMenu({
       ref={menuRef}
       className="fp-ctx-menu fp-inst-copy-menu"
       role="menu"
-      aria-label={`${leafName} 이름 복사 메뉴`}
+      aria-label={t('{{leafName}} 이름 복사 메뉴', { leafName })}
       data-testid="instance-copy-context-menu"
       data-fp-instance-ctx-menu="true"
       style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
@@ -195,7 +197,7 @@ function InstanceCopyContextMenu({
           {menu.badge && <span className="fp-ctx-macro-badge">{menu.badge}</span>}
         </div>
         <span className="fp-inst-copy-head-path" title={menu.fullPath}>
-          {isTopLevel ? '최상위 인스턴스' : menu.fullPath}
+          {isTopLevel ? t('최상위 인스턴스') : menu.fullPath}
         </span>
       </div>
 
@@ -204,12 +206,12 @@ function InstanceCopyContextMenu({
         role="menuitem"
         className="fp-ctx-item fp-ctx-copy-item"
         data-testid="instance-copy-full-hierarchy"
-        title={`전체 계층 경로 복사:\n${menu.fullPath}`}
+        title={t('전체 계층 경로 복사:\n{{fullPath}}', { fullPath: menu.fullPath })}
         onClick={() => onCopy(menu.fullPath, 'Full Hierarchy')}
       >
         <Copy size={14} aria-hidden="true" />
         <span className="fp-ctx-copy-item-body">
-          <span className="fp-ctx-copy-item-title">Full Hierarchy 복사</span>
+          <span className="fp-ctx-copy-item-title">{t('Full Hierarchy 복사')}</span>
           <code className="fp-ctx-copy-item-preview">{menu.fullPath}</code>
         </span>
       </button>
@@ -219,12 +221,12 @@ function InstanceCopyContextMenu({
         role="menuitem"
         className="fp-ctx-item fp-ctx-copy-item"
         data-testid="instance-copy-leaf-name"
-        title={`마지막 Instance Name 복사:\n${leafName}`}
-        onClick={() => onCopy(leafName, '마지막 Instance Name')}
+        title={t('마지막 Instance Name 복사:\n{{leafName}}', { leafName })}
+        onClick={() => onCopy(leafName, t('마지막 Instance Name'))}
       >
         {isTopLevel ? <Tag size={14} aria-hidden="true" /> : <ClipboardCopy size={14} aria-hidden="true" />}
         <span className="fp-ctx-copy-item-body">
-          <span className="fp-ctx-copy-item-title">마지막 Instance Name 복사</span>
+          <span className="fp-ctx-copy-item-title">{t('마지막 Instance Name 복사')}</span>
           <code className="fp-ctx-copy-item-preview">{leafName}</code>
         </span>
       </button>
@@ -238,7 +240,7 @@ function InstanceCopyContextMenu({
       aria-live="polite"
       data-testid="instance-copy-toast"
       onClick={() => onDismissToast(toast.id)}
-      title={toast.ok ? `${toast.kindLabel} 복사됨: ${toast.copiedText}` : '클립보드 복사 실패'}
+      title={toast.ok ? t('{{kindLabel}} 복사됨: {{copiedText}}', { kindLabel: toast.kindLabel, copiedText: toast.copiedText }) : t('클립보드 복사 실패')}
     >
       {toast.ok ? (
         <Check size={13} strokeWidth={2.5} aria-hidden="true" />
@@ -246,7 +248,7 @@ function InstanceCopyContextMenu({
         <AlertCircle size={13} aria-hidden="true" />
       )}
       <span className="fp-inst-copy-toast-label">
-        {toast.ok ? `${toast.kindLabel} 복사됨` : '클립보드 복사 실패'}
+        {toast.ok ? t('{{kindLabel}} 복사됨', { kindLabel: toast.kindLabel }) : t('클립보드 복사 실패')}
       </span>
       {toast.ok && <code className="fp-inst-copy-toast-val">{toast.copiedText}</code>}
     </div>

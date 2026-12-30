@@ -22,6 +22,8 @@ import {
   localCornerToWorldCorner,
   type CornerKey,
 } from '../topFloorplanPolygon'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface PolygonContextMenuState {
   x: number
@@ -39,10 +41,10 @@ export interface PolygonContextMenuState {
 }
 
 const CORNER_LABEL: Record<CornerKey, string> = {
-  nw: '좌상(NW)',
-  ne: '우상(NE)',
-  se: '우하(SE)',
-  sw: '좌하(SW)',
+  get nw() { return i18n.t('좌상(NW)') },
+  get ne() { return i18n.t('우상(NE)') },
+  get se() { return i18n.t('우하(SE)') },
+  get sw() { return i18n.t('좌하(SW)') },
 }
 
 export interface TopCanvasContextMenuProps {
@@ -70,6 +72,7 @@ export function TopCanvasContextMenu({
   onRemoveVertex,
   onResetRect,
 }: TopCanvasContextMenuProps) {
+  const { t } = useTranslation()
   if (!contextMenu) return null
   const targetSb = subblocks.find(s => s.inst_name === contextMenu.instName)
   if (!targetSb) return null
@@ -91,7 +94,7 @@ export function TopCanvasContextMenu({
     <div
       className="fp-top-context-menu"
       role="menu"
-      aria-label={contextMenu.kind === 'block' ? `${targetSb.inst_name} 방향·편집 메뉴` : '폴리곤 편집 메뉴'}
+      aria-label={contextMenu.kind === 'block' ? t('{{instName}} 방향·편집 메뉴', { instName: targetSb.inst_name }) : t('폴리곤 편집 메뉴')}
       data-testid="top-polygon-context-menu"
       style={{ left: contextMenu.x, top: contextMenu.y }}
       onClick={e => e.stopPropagation()}
@@ -101,12 +104,12 @@ export function TopCanvasContextMenu({
         <strong title={targetSb.inst_name}>{targetSb.inst_name}</strong>
         <span>
           {contextMenu.kind === 'block'
-            ? `${targetInsts.length > 1 ? `${targetInsts.length}개 선택 · ` : ''}${targetSb.kind === 'macro' ? 'Macro' : 'Sub-block'} · ${targetSb.orient} (${DEF_TO_ICC2[targetSb.orient]})`
+            ? `${targetInsts.length > 1 ? `${t('{{count}}개 선택 ·', { count: targetInsts.length })} ` : ''}${targetSb.kind === 'macro' ? 'Macro' : 'Sub-block'} · ${targetSb.orient} (${DEF_TO_ICC2[targetSb.orient]})`
             : contextMenu.kind === 'edge'
-              ? '변 편집'
+              ? t('변 편집')
               : contextMenu.isCollinear
-                ? '분할 꼭짓점'
-                : '코너 꼭짓점'}
+                ? t('분할 꼭짓점')
+                : t('코너 꼭짓점')}
         </span>
       </div>
       {contextMenu.kind === 'block' && (
@@ -122,8 +125,8 @@ export function TopCanvasContextMenu({
             }}
           >
             <RotateCw size={13} />
-            <span className="fp-top-ctx-label">시계 방향 90° 회전</span>
-            <span className="fp-top-ctx-hint">{canOrientBlock ? 'CW · R' : '잠금됨'}</span>
+            <span className="fp-top-ctx-label">{t('시계 방향 90° 회전')}</span>
+            <span className="fp-top-ctx-hint">{canOrientBlock ? 'CW · R' : t('잠금됨')}</span>
           </button>
           <button
             type="button"
@@ -136,8 +139,8 @@ export function TopCanvasContextMenu({
             }}
           >
             <RotateCcw size={13} />
-            <span className="fp-top-ctx-label">반시계 방향 90° 회전</span>
-            <span className="fp-top-ctx-hint">{canOrientBlock ? 'CCW' : '잠금됨'}</span>
+            <span className="fp-top-ctx-label">{t('반시계 방향 90° 회전')}</span>
+            <span className="fp-top-ctx-hint">{canOrientBlock ? 'CCW' : t('잠금됨')}</span>
           </button>
           <button
             type="button"
@@ -150,8 +153,8 @@ export function TopCanvasContextMenu({
             }}
           >
             <RefreshCw size={13} />
-            <span className="fp-top-ctx-label">180° 회전</span>
-            <span className="fp-top-ctx-hint">{canOrientBlock ? 'R180' : '잠금됨'}</span>
+            <span className="fp-top-ctx-label">{t('180° 회전')}</span>
+            <span className="fp-top-ctx-hint">{canOrientBlock ? 'R180' : t('잠금됨')}</span>
           </button>
           <button
             type="button"
@@ -164,8 +167,8 @@ export function TopCanvasContextMenu({
             }}
           >
             <FlipHorizontal2 size={13} />
-            <span className="fp-top-ctx-label">좌우 반전 (Flip X)</span>
-            <span className="fp-top-ctx-hint">{canOrientBlock ? 'MY' : '잠금됨'}</span>
+            <span className="fp-top-ctx-label">{t('좌우 반전 (Flip X)')}</span>
+            <span className="fp-top-ctx-hint">{canOrientBlock ? 'MY' : t('잠금됨')}</span>
           </button>
           <button
             type="button"
@@ -178,10 +181,10 @@ export function TopCanvasContextMenu({
             }}
           >
             <FlipVertical2 size={13} />
-            <span className="fp-top-ctx-label">상하 반전 (Flip Y)</span>
-            <span className="fp-top-ctx-hint">{canOrientBlock ? 'MX' : '잠금됨'}</span>
+            <span className="fp-top-ctx-label">{t('상하 반전 (Flip Y)')}</span>
+            <span className="fp-top-ctx-hint">{canOrientBlock ? 'MX' : t('잠금됨')}</span>
           </button>
-          <div className="fp-top-ctx-orient-grid" role="group" aria-label="방향 직접 선택">
+          <div className="fp-top-ctx-orient-grid" role="group" aria-label={t('방향 직접 선택')}>
             {ALL_ORIENTS.map(ori => {
               const isCur = sharedOrient === ori
               return (
@@ -215,7 +218,7 @@ export function TopCanvasContextMenu({
             }}
           >
             {allLocked ? <Unlock size={13} /> : <Lock size={13} />}
-            <span className="fp-top-ctx-label">{allLocked ? '위치 잠금 해제' : '위치 잠금'}</span>
+            <span className="fp-top-ctx-label">{allLocked ? t('위치 잠금 해제') : t('위치 잠금')}</span>
             <span className="fp-top-ctx-hint">{allLocked ? 'LOCKED' : 'UNLOCKED'}</span>
           </button>
         </>
@@ -237,7 +240,7 @@ export function TopCanvasContextMenu({
             }}
           >
             <Plus size={13} />
-            <span>여기에 꼭짓점 추가 (변 분할)</span>
+            <span>{t('여기에 꼭짓점 추가 (변 분할)')}</span>
           </button>
           {contextMenu.suggestedCorner && (
             <button
@@ -250,7 +253,7 @@ export function TopCanvasContextMenu({
               }}
             >
               <Scissors size={13} />
-              <span>{CORNER_LABEL[localCornerToWorldCorner(contextMenu.suggestedCorner, targetSb.orient)]} 코너 L자 깎기</span>
+              <span>{t('{{roiCornerLabels}} 코너 L자 깎기', { roiCornerLabels: CORNER_LABEL[localCornerToWorldCorner(contextMenu.suggestedCorner, targetSb.orient)] })}</span>
             </button>
           )}
         </>
@@ -261,14 +264,14 @@ export function TopCanvasContextMenu({
           role="menuitem"
           className="fp-top-ctx-item is-danger"
           disabled={!contextMenu.canRemoveVertex}
-          title={contextMenu.canRemoveVertex ? '선택한 꼭짓점을 제거하고 인접 변을 합칩니다' : '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다'}
+          title={contextMenu.canRemoveVertex ? t('선택한 꼭짓점을 제거하고 인접 변을 합칩니다') : t('사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다')}
           onClick={() => {
             onRemoveVertex(targetSb, contextMenu.vertexIndex!)
             onClose()
           }}
         >
           <Trash2 size={13} />
-          <span>{contextMenu.isCollinear ? '분할 꼭짓점 제거' : '꼭짓점 제거 (계단 합치기)'}</span>
+          <span>{contextMenu.isCollinear ? t('분할 꼭짓점 제거') : t('꼭짓점 제거 (계단 합치기)')}</span>
         </button>
       )}
       {contextMenu.isPolygon && (
@@ -284,7 +287,7 @@ export function TopCanvasContextMenu({
             }}
           >
             <Square size={13} />
-            <span>직사각형으로 복원</span>
+            <span>{t('직사각형으로 복원')}</span>
           </button>
         </>
       )}

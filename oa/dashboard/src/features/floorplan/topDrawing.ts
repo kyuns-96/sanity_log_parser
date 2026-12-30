@@ -12,6 +12,7 @@ import {
   type TopPad,
   type TopSubblockEntry,
 } from './topFloorplan'
+import i18n from '@/lib/i18n'
 
 export type DrawingRole = 'macro' | 'pad' | 'block' | 'hide'
 export type DrawingBox = [number, number, number, number]
@@ -69,10 +70,10 @@ export interface TopDrawingUpload extends Omit<TopDrawing, 'roles' | 'die' | 'sc
 
 export const DRAWING_ROLES: DrawingRole[] = ['macro', 'pad', 'block', 'hide']
 export const DRAWING_ROLE_LABEL: Record<DrawingRole, string> = {
-  macro: 'Macro·메모리',
-  pad: 'Pad·핀',
-  block: '블록',
-  hide: '숨김',
+  get macro() { return i18n.t('Macro·메모리') },
+  get pad() { return i18n.t('Pad·핀') },
+  get block() { return i18n.t('블록') },
+  get hide() { return i18n.t('숨김') },
 }
 export const MAX_PLAN_BLOCKS = 500
 export const MAX_PLAN_PADS = 2000
@@ -465,37 +466,37 @@ export function editDrawing(drawing: TopDrawing, state: DrawingState, cmd: Drawi
   const { die, box, scale, index } = state
   if (cmd.op === 'accept') {
     const n = state.looks.filter(l => l.guess).length
-    return n || state.dieGuessed ? { drawing: acceptGuesses(drawing, state), detail: `추정 ${n}건 확정` } : { error: '확정할 추정이 없습니다.' }
+    return n || state.dieGuessed ? { drawing: acceptGuesses(drawing, state), detail: i18n.t('추정 {{count}}건 확정', { count: n }) } : { error: i18n.t('확정할 추정이 없습니다.') }
   }
   if (cmd.op === 'show_hidden') {
     const n = drawing.shapes.filter(s => s.hidden).length
-    return n ? { drawing: showHidden(drawing), detail: `꺼 둔 레이어의 도형 ${n}개 표시` } : { error: '꺼 둔 레이어의 도형이 없습니다.' }
+    return n ? { drawing: showHidden(drawing), detail: i18n.t('꺼 둔 레이어의 도형 {{count}}개 표시', { count: n }) } : { error: i18n.t('꺼 둔 레이어의 도형이 없습니다.') }
   }
   if (cmd.op === 'move_die') {
-    if (!die || !scale) return { error: 'Die 외곽과 실제 크기를 먼저 정해 주세요.' }
+    if (!die || !scale) return { error: i18n.t('Die 외곽과 실제 크기를 먼저 정해 주세요.') }
     const [dx, dy] = [(cmd.dxUm ?? 0) / scale[0], (cmd.dyUm ?? 0) / scale[1]]
-    return { drawing: setDie({ ...drawing, die, scale: state.size }, { ...die, dx: die.dx + dx, dy: die.dy + dy }), detail: `Die 위치를 (${cmd.dxUm ?? 0}, ${cmd.dyUm ?? 0}) µm 옮김` }
+    return { drawing: setDie({ ...drawing, die, scale: state.size }, { ...die, dx: die.dx + dx, dy: die.dy + dy }), detail: i18n.t('Die 위치를 ({{dxUm}}, {{dyUm}}) µm 옮김', { dxUm: cmd.dxUm ?? 0, dyUm: cmd.dyUm ?? 0 }) }
   }
   const ids = commandShapes(drawing, state, cmd)
   const asked = cmd.pattern ?? cmd.look
   if (cmd.op === 'size') {
-    if (asked && ids.length === 0) return { error: `'${asked}' 도형을 찾지 못했습니다.` }
+    if (asked && ids.length === 0) return { error: i18n.t('\'{{asked}}\' 도형을 찾지 못했습니다.', { asked }) }
     const ref = asked ? index.boxes.get(ids[0])! : box
-    if (!ref || !die) return { error: 'Die 외곽을 먼저 정해 주세요.' }
+    if (!ref || !die) return { error: i18n.t('Die 외곽을 먼저 정해 주세요.') }
     const ratio = boxH(ref) / boxW(ref)
     const w = cmd.widthUm ?? (cmd.heightUm ?? 0) / ratio
     const h = cmd.heightUm ?? w * ratio
-    if (!(w > 0 && h > 0)) return { error: '실제 크기(µm)를 알려 주세요.' }
+    if (!(w > 0 && h > 0)) return { error: i18n.t('실제 크기(µm)를 알려 주세요.') }
     return {
       drawing: { ...drawing, die, scale: { ref: asked ? ids[0] : null, width_um: round2(w), height_um: round2(h) } },
       detail: `${asked ?? 'Die'} = ${Math.round(w)} × ${Math.round(h)} µm`,
     }
   }
-  if (cmd.op !== 'assign' || !cmd.role) return { error: '무엇으로 지정할지 알려 주세요.' }
-  if (ids.length === 0) return { error: `'${asked ?? ''}' 도형을 찾지 못했습니다.` }
-  if (cmd.role === 'die') return { drawing: setDie(drawing, dieFromOutline(index, ids.slice(0, 1))), detail: `Die 외곽 = ${oneLine(index.labels.get(ids[0]) ?? '') || ids[0]}` }
+  if (cmd.op !== 'assign' || !cmd.role) return { error: i18n.t('무엇으로 지정할지 알려 주세요.') }
+  if (ids.length === 0) return { error: i18n.t('\'{{asked}}\' 도형을 찾지 못했습니다.', { asked: asked ?? '' }) }
+  if (cmd.role === 'die') return { drawing: setDie(drawing, dieFromOutline(index, ids.slice(0, 1))), detail: i18n.t('Die 외곽 = {{get}}', { get: oneLine(index.labels.get(ids[0]) ?? '') || ids[0] }) }
   const role = cmd.role === 'none' ? null : cmd.role
-  return { drawing: setRole(drawing, ids, role), detail: `도형 ${ids.length}개 → ${role ? DRAWING_ROLE_LABEL[role] : '지정 취소'}` }
+  return { drawing: setRole(drawing, ids, role), detail: i18n.t('도형 {{count}}개 → {{drawingRoleLabel}}', { count: ids.length, drawingRoleLabel: role ? DRAWING_ROLE_LABEL[role] : i18n.t('지정 취소') }) }
 }
 
 export function showHidden(drawing: TopDrawing): TopDrawing {
@@ -583,8 +584,8 @@ export function applyDrawing(
   plan: TopFloorplanPlan,
   keepBlocks: boolean,
 ): DrawingApplyResult | { error: string } {
-  if (!state.die || !state.box) return { error: 'Die 외곽을 먼저 정해 주세요.' }
-  if (!state.scale) return { error: 'Die의 실제 크기를 입력해 주세요.' }
+  if (!state.die || !state.box) return { error: i18n.t('Die 외곽을 먼저 정해 주세요.') }
+  if (!state.scale) return { error: i18n.t('Die의 실제 크기를 입력해 주세요.') }
   const drawing = withDie(draft, state)
   const [sx, sy] = state.scale
   const [x0, y0, x1, y1] = state.box
@@ -654,12 +655,12 @@ export function applyDrawing(
       area_source: 'manual',
       target_util_pct: null,
       custom_pins: [],
-      note: text ? `도면 글자: ${text}`.slice(0, 500) : '',
+      note: text ? i18n.t('도면 글자: {{text}}', { text }).slice(0, 500) : '',
     })
   }
   const subblocks = [...others, ...blocks]
-  if (subblocks.length > MAX_PLAN_BLOCKS) return { error: `Macro·블록은 ${MAX_PLAN_BLOCKS}개까지 넣을 수 있습니다 (지금 ${subblocks.length}개).` }
-  if (pads.length > MAX_PLAN_PADS) return { error: `Pad는 ${MAX_PLAN_PADS}개까지 넣을 수 있습니다 (지금 ${pads.length}개).` }
+  if (subblocks.length > MAX_PLAN_BLOCKS) return { error: i18n.t('Macro·블록은 {{maxPlanBlocks}}개까지 넣을 수 있습니다 (지금 {{subblockCount}}개).', { maxPlanBlocks: MAX_PLAN_BLOCKS, subblockCount: subblocks.length }) }
+  if (pads.length > MAX_PLAN_PADS) return { error: i18n.t('Pad는 {{maxPlanPads}}개까지 넣을 수 있습니다 (지금 {{padCount}}개).', { maxPlanPads: MAX_PLAN_PADS, padCount: pads.length }) }
 
   const dieW = round2((x1 - x0) * sx)
   const dieH = round2((y1 - y0) * sy)
@@ -685,10 +686,10 @@ export function applyDrawing(
   }
   const counts = [
     [state.counts.macro, 'Macro'],
-    [state.counts.block, '블록'],
+    [state.counts.block, i18n.t('블록')],
     [pads.length, 'Pad'],
-  ].filter(([n]) => n).map(([n, label]) => `${label} ${n}개`)
-  return { plan: next, summary: `도면을 TOP 계획에 적용했습니다 (Die ${Math.round(dieW)} × ${Math.round(dieH)} µm${counts.length ? ` · ${counts.join(' · ')}` : ''}).` }
+  ].filter(([n]) => n).map(([n, label]) => i18n.t('{{label}} {{count}}개', { label, count: n }))
+  return { plan: next, summary: i18n.t('도면을 TOP 계획에 적용했습니다 (Die {{dieW}} × {{dieH}} µm{{counts}}).', { dieW: Math.round(dieW), dieH: Math.round(dieH), counts: counts.length ? ` · ${counts.join(' · ')}` : '' }) }
 }
 
 /** What still shows under the plan: shapes on the die that did not become plan entries and are not hidden. */

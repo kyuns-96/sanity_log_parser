@@ -19,6 +19,7 @@ import {
 import type { ModuleLayer } from '../moduleContours'
 import { HierPathText, KIND_LABELS } from './InspectorPrimitives'
 import type { FloorplanInspectorProps, MacroKindFilter, OpenCopyMenuFn, SandboxEvaluation } from './inspectorTypes'
+import { useTranslation } from 'react-i18next'
 
 function applyMacroHaloOverride(
   macro: EffectiveMacroBox,
@@ -50,6 +51,7 @@ export function InspectorSelectedMacroCard({
   inspectorProps: FloorplanInspectorProps
   liveSandbox: SandboxEvaluation | null
 }) {
+  const { t } = useTranslation()
   const {
     scene,
     selectedInst,
@@ -71,14 +73,14 @@ export function InspectorSelectedMacroCard({
   const sideLabels = ['L', 'B', 'R', 'T'] as const
 
   return (
-    <section className="fp-card fp-selected-macro" aria-label="선택 Hard Macro 정보">
+    <section className="fp-card fp-selected-macro" aria-label={t('선택 Hard Macro 정보')}>
       <div className="fp-selected-macro-head">
         <div className="fp-row-btns fp-selected-macro-badges">
           <Badge variant="outline">{KIND_LABELS[selectedMacro.kind]} · {selectedMacro.orient} ({DEF_TO_ICC2[selectedMacro.orient]})</Badge>
-          {selectedMacro.locked && <Badge variant="outline">잠금</Badge>}
-          {selectedMacro.changed && <Badge variant="secondary">수정됨 Δ</Badge>}
+          {selectedMacro.locked && <Badge variant="outline">{t('잠금')}</Badge>}
+          {selectedMacro.changed && <Badge variant="secondary">{t('수정됨 Δ')}</Badge>}
           {selectedMacro.polygon && selectedMacro.polygon.length >= 3 && (
-            <Badge variant="outline">다각형 {selectedMacro.polygon.length}꼭짓점</Badge>
+            <Badge variant="outline">{t('다각형 {{polygonCount}}꼭짓점', { polygonCount: selectedMacro.polygon.length })}</Badge>
           )}
           {selectedMacro.bist_group && <Badge variant="outline">BIST {selectedMacro.bist_group}</Badge>}
         </div>
@@ -90,11 +92,11 @@ export function InspectorSelectedMacroCard({
       </div>
       <div className="fp-selected-macro-kv">
         <span>
-          <em>좌표</em>
+          <em>{t('좌표')}</em>
           <code className="fp-coord-val">({selectedMacro.llx}, {selectedMacro.lly}) µm</code>
         </span>
         <span>
-          <em>크기</em>
+          <em>{t('크기')}</em>
           <code className="fp-coord-val">{orientedSize(selectedMacro.width, selectedMacro.height, selectedMacro.orient).join(' × ')} µm</code>
         </span>
         <span>
@@ -103,9 +105,9 @@ export function InspectorSelectedMacroCard({
         </span>
       </div>
       {canWrite && onOverridesChange && (
-        <div className="fp-halo-editor" aria-label="선택 Macro Halo 편집">
+        <div className="fp-halo-editor" aria-label={t('선택 Macro Halo 편집')}>
           <div className="fp-halo-editor-head">
-            <span>Halo 편집 (µm)</span>
+            <span>{t('Halo 편집 (µm)')}</span>
             <div className="fp-halo-editor-btns">
               {!hasHalo ? (
                 <button
@@ -113,7 +115,7 @@ export function InspectorSelectedMacroCard({
                   className="fp-link-btn"
                   onClick={() => applyMacroHaloOverride(selectedMacro, [10, 10, 10, 10], canWrite, overrides, onOverridesChange, onEnsureHaloLayerOn)}
                 >
-                  + Halo 추가 (10µm)
+                  {t('+ Halo 추가 (10µm)')}
                 </button>
               ) : (
                 <button
@@ -121,7 +123,7 @@ export function InspectorSelectedMacroCard({
                   className="fp-link-btn is-danger"
                   onClick={() => applyMacroHaloOverride(selectedMacro, [0, 0, 0, 0], canWrite, overrides, onOverridesChange, onEnsureHaloLayerOn)}
                 >
-                  삭제 (0)
+                  {t('삭제 (0)')}
                 </button>
               )}
               {haloChanged && origMacro && (
@@ -130,7 +132,7 @@ export function InspectorSelectedMacroCard({
                   className="fp-link-btn"
                   onClick={() => applyMacroHaloOverride(selectedMacro, [...origMacro.halo_um] as [number, number, number, number], canWrite, overrides, onOverridesChange, onEnsureHaloLayerOn)}
                 >
-                  원복
+                  {t('원복')}
                 </button>
               )}
             </div>
@@ -203,6 +205,7 @@ export function InspectorMacroAndBlockageSection({
   focusMacroOnCanvas: (m: EffectiveMacroBox, toggle?: boolean) => void
   openCopyMenu: OpenCopyMenuFn
 }) {
+  const { t } = useTranslation()
   const {
     scene,
     selectedInst,
@@ -257,7 +260,7 @@ export function InspectorMacroAndBlockageSection({
 
   return (
     <>
-      <section className="fp-card fp-blk-card is-collapsible" aria-label="전체 Hard Macro 목록">
+      <section className="fp-card fp-blk-card is-collapsible" aria-label={t('전체 Hard Macro 목록')}>
         <button
           type="button"
           className="fp-blk-collapse-toggle"
@@ -268,10 +271,10 @@ export function InspectorMacroAndBlockageSection({
             {macroListOpen
               ? <ChevronDown size={13} aria-hidden="true" />
               : <ChevronRight size={13} aria-hidden="true" />}
-            <span>전체 Hard Macro 목록 ({filteredMacros.length}/{liveSandbox?.effectiveMacros.length || 0})</span>
+            <span>{t('전체 Hard Macro 목록 ({{filteredMacroCount}}/{{effectiveMacroCount}})', { filteredMacroCount: filteredMacros.length, effectiveMacroCount: liveSandbox?.effectiveMacros.length || 0 })}</span>
           </span>
           {liveSandbox && liveSandbox.changedCount > 0 && (
-            <span className="fp-pill is-ok">변경 {liveSandbox.changedCount}개</span>
+            <span className="fp-pill is-ok">{t('변경 {{count}}개', { count: liveSandbox.changedCount })}</span>
           )}
         </button>
 
@@ -284,7 +287,7 @@ export function InspectorMacroAndBlockageSection({
                   className={`fp-chip-toggle${macroKindFilter === 'all' ? ' is-on' : ''}`}
                   onClick={() => onMacroKindFilterChange('all')}
                 >
-                  전체
+                  {t('전체')}
                 </button>
                 {presentKinds.map(k => (
                   <button
@@ -302,14 +305,14 @@ export function InspectorMacroAndBlockageSection({
                     className={`fp-chip-toggle${macroKindFilter === 'changed' ? ' is-on' : ''}`}
                     onClick={() => onMacroKindFilterChange('changed')}
                   >
-                    변경됨 Δ
+                    {t('변경됨 Δ')}
                   </button>
                 )}
               </div>
               <input
                 type="text"
                 className="fp-macro-search"
-                placeholder="Hard Macro 이름 / 마스터 검색…"
+                placeholder={t('Hard Macro 이름 / 마스터 검색…')}
                 value={macroQuery}
                 onChange={e => onMacroQueryChange(e.target.value)}
               />
@@ -324,7 +327,7 @@ export function InspectorMacroAndBlockageSection({
                     type="button"
                     className={`fp-list-row fp-macro-list-row${(selectedInst === m.inst_name || selectedSet.has(m.inst_name)) ? ' is-selected' : ''}`}
                     style={macLayer ? { borderLeftColor: macLayer.color, borderLeftWidth: 3 } : undefined}
-                    title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택 · 우클릭: 경로·이름 복사`}
+                    title={t('{{instName}}\nMaster: {{master}}\n좌표: ({{llx}}, {{lly}}) µm · {{orient}}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택 · 우클릭: 경로·이름 복사', { instName: m.inst_name, master: m.master, llx: m.llx, lly: m.lly, orient: m.orient })}
                     onClick={e => focusMacroOnCanvas(m, e.shiftKey || e.ctrlKey || e.metaKey)}
                     onContextMenu={e =>
                       openCopyMenu(e, {
@@ -342,7 +345,7 @@ export function InspectorMacroAndBlockageSection({
                       <HierPathText path={m.inst_name} />
                       {(m.locked || m.changed) && (
                         <span className="fp-macro-row-flags">
-                          {m.locked && <small title="잠금">🔒</small>}
+                          {m.locked && <small title={t('잠금')}>🔒</small>}
                           {m.changed && <span className="fp-delta-mark">Δ</span>}
                         </span>
                       )}
@@ -361,17 +364,17 @@ export function InspectorMacroAndBlockageSection({
                   style={{ padding: '4px 6px', justifyContent: 'center' }}
                   onClick={() => onMacroListLimitChange(n => n + 100)}
                 >
-                  + {Math.min(100, filteredMacros.length - macroListLimit)}개 더 보기 ({macroListLimit}/{filteredMacros.length.toLocaleString()})
+                  {t('+ {{count}}개 더 보기 ({{searchRowLimit}}/{{matchedInstanceCount}})', { count: Math.min(100, filteredMacros.length - macroListLimit), searchRowLimit: macroListLimit, matchedInstanceCount: filteredMacros.length.toLocaleString() })}
                 </button>
               )}
-              {!filteredMacros.length && <small className="text-muted-foreground">조건에 맞는 Hard Macro가 없습니다.</small>}
+              {!filteredMacros.length && <small className="text-muted-foreground">{t('조건에 맞는 Hard Macro가 없습니다.')}</small>}
             </div>
           </div>
         )}
       </section>
 
       {scene && (
-        <section className="fp-card fp-blk-card is-collapsible" aria-label="Halo 및 Blockage 편집">
+        <section className="fp-card fp-blk-card is-collapsible" aria-label={t('Halo 및 Blockage 편집')}>
           <button
             type="button"
             className="fp-blk-collapse-toggle"
@@ -383,7 +386,7 @@ export function InspectorMacroAndBlockageSection({
                 ? <ChevronDown size={13} aria-hidden="true" />
                 : <ChevronRight size={13} aria-hidden="true" />}
               <ShieldBan size={12} aria-hidden="true" />
-              <span>Halo · Blockage 편집 ({effectiveBlockagesRes.active.length})</span>
+              <span>{t('Halo · Blockage 편집 ({{activeCount}})', { activeCount: effectiveBlockagesRes.active.length })}</span>
             </span>
             <span className="fp-row-btns">
               {modifiedHaloCount > 0 && (
@@ -398,7 +401,7 @@ export function InspectorMacroAndBlockageSection({
           {isBlkExpanded && (
             <div className="fp-blk-collapse-body">
               {canWrite && onUserBlockagesChange && onBlockageDrawKindChange && (
-                <div className="fp-blk-add-bar" role="group" aria-label="Blockage 추가 그리기">
+                <div className="fp-blk-add-bar" role="group" aria-label={t('Blockage 추가 그리기')}>
                   {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => {
                     const active = blockageDrawKind === bk
                     return (
@@ -428,7 +431,7 @@ export function InspectorMacroAndBlockageSection({
 
               {effectiveBlockagesRes.active.length === 0 ? (
                 <div className="fp-blk-empty">
-                  등록된 Blockage가 없습니다. 위 버튼으로 도면에 드래그해 추가하거나, Hard Macro를 선택해 Halo를 편집하세요.
+                  {t('등록된 Blockage가 없습니다. 위 버튼으로 도면에 드래그해 추가하거나, Hard Macro를 선택해 Halo를 편집하세요.')}
                 </div>
               ) : (
                 <div className="fp-compact-list fp-blk-list">
@@ -458,8 +461,8 @@ export function InspectorMacroAndBlockageSection({
                           <button
                             type="button"
                             className="fp-blk-list-del"
-                            aria-label={`${blk.name} 삭제`}
-                            title="Blockage 삭제"
+                            aria-label={t('{{label}} 삭제', { label: blk.name })}
+                            title={t('Blockage 삭제')}
                             onClick={() => {
                               onUserBlockagesChange(deleteUserBlockage(userBlockages, blk))
                               if (selectedBlockageId === blk.id) onSelectBlockage?.(null)
@@ -476,18 +479,18 @@ export function InspectorMacroAndBlockageSection({
 
               {effectiveBlockagesRes.deletedDef.length > 0 && canWrite && onUserBlockagesChange && (
                 <div className="fp-blk-deleted-strip">
-                  <span>삭제된 DEF Blockage ({effectiveBlockagesRes.deletedDef.length})</span>
+                  <span>{t('삭제된 DEF Blockage ({{deletedDefCount}})', { deletedDefCount: effectiveBlockagesRes.deletedDef.length })}</span>
                   <div className="fp-blk-deleted-chips">
                     {effectiveBlockagesRes.deletedDef.map(del => (
                       <button
                         key={del.source_key || del.id}
                         type="button"
                         className="fp-link-btn"
-                        title={`${del.name} 복원`}
+                        title={t('{{name}} 복원', { name: del.name })}
                         onClick={() => onUserBlockagesChange(restoreDefBlockage(userBlockages, del.source_key || del.id))}
                       >
                         <RotateCcw size={10} aria-hidden="true" />
-                        <span>{del.name} 복원</span>
+                        <span>{t('{{name}} 복원', { name: del.name })}</span>
                       </button>
                     ))}
                   </div>

@@ -22,6 +22,8 @@ import {
 import type { HoveredCellStore } from './useFloorplanCellHover'
 import type { PaintedCellItem, SelectedCellItem } from './cellPaintOverlay'
 import { formatArea, formatCellArea, formatCellUm, formatUm } from './helpers'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const NOOP_SUBSCRIBE = () => () => {}
 const NULL_HOVER_CELL = (): HoveredCellInfo | null => null
@@ -63,17 +65,17 @@ export interface CanvasHoverPopoverProps {
 }
 
 const NET_ROUTE_DIFF_LABEL: Record<NetRouteHoverDiffStatus, string> = {
-  added: 'ECO 추가',
-  removed: 'ECO 삭제',
-  modified_new: 'ECO 변경 (신규)',
-  modified_old: 'ECO 변경 (이전)',
-  context: '유지 배선',
+  get added() { return i18n.t('ECO 추가') },
+  get removed() { return i18n.t('ECO 삭제') },
+  get modified_new() { return i18n.t('ECO 변경 (신규)') },
+  get modified_old() { return i18n.t('ECO 변경 (이전)') },
+  get context() { return i18n.t('유지 배선') },
 }
 
 const NET_ROUTE_ORIENT_LABEL: Record<'H' | 'V' | 'D', string> = {
-  H: '수평 (H)',
-  V: '수직 (V)',
-  D: '사선 (D)',
+  get H() { return i18n.t('수평 (H)') },
+  get V() { return i18n.t('수직 (V)') },
+  get D() { return i18n.t('사선 (D)') },
 }
 
 const CELL_VT_CODE_BADGE: Record<number, { label: string; color: string }> = {
@@ -95,9 +97,9 @@ const CELL_DRIVE_CODE_BADGE: Record<number, string> = {
 }
 
 const CELL_KIND_POPOVER_LABEL: Record<'std' | 'ff' | 'lat', string> = {
-  ff: 'FF · 플립플롭',
-  lat: 'LAT · 래치',
-  std: 'STD · 표준 셀',
+  get ff() { return i18n.t('FF · 플립플롭') },
+  get lat() { return i18n.t('LAT · 래치') },
+  get std() { return i18n.t('STD · 표준 셀') },
 }
 
 export function CanvasHoverPopover({
@@ -133,6 +135,7 @@ export function CanvasHoverPopover({
   hoveredDrive = null,
   hoveredNetRoute = null,
 }: CanvasHoverPopoverProps) {
+  const { t } = useTranslation()
   const storeHoveredCell = useSyncExternalStore(
     hoveredCellStore ? hoveredCellStore.subscribe : NOOP_SUBSCRIBE,
     hoveredCellStore ? hoveredCellStore.getSnapshot : NULL_HOVER_CELL,
@@ -193,7 +196,7 @@ export function CanvasHoverPopover({
                   </span>
                 )
               })()}
-              {hoveredSinkRec.outOfBound && <span className="fp-cts-oob-tag">Bound 이탈</span>}
+              {hoveredSinkRec.outOfBound && <span className="fp-cts-oob-tag">{t('Bound 이탈')}</span>}
             </div>
             <strong>{hoveredSinkRec.label}</strong>
             <div className="fp-sink-pop-grid">
@@ -204,7 +207,7 @@ export function CanvasHoverPopover({
               <span>Slew: <b>{hoveredSinkRec.slewPs !== null ? `${hoveredSinkRec.slewPs} ps` : '—'}</b></span>
               <span>Bound: <b>{hoveredSinkRec.boundName}</b></span>
             </div>
-            <small className="fp-sink-pop-hint">클릭하여 Root → Sink 경로 추적</small>
+            <small className="fp-sink-pop-hint">{t('클릭하여 Root → Sink 경로 추적')}</small>
           </div>
         )}
 
@@ -213,19 +216,19 @@ export function CanvasHoverPopover({
             <div className="fp-pop-head">
               <span className={`fp-kind-tag kind-${hovered.kind}`}>{KIND_LABEL[hovered.kind] || hovered.kind}</span>
               {hoveredIsAhb && <span className="fp-pop-flag is-ahb">AHB Access</span>}
-              {hovered.locked && <span className="fp-pop-flag is-locked"><Lock size={11} aria-hidden="true" />잠금</span>}
-              {hovered.changed && <span className="fp-pop-flag is-changed">Δ 변경</span>}
+              {hovered.locked && <span className="fp-pop-flag is-locked"><Lock size={11} aria-hidden="true" />{t('잠금')}</span>}
+              {hovered.changed && <span className="fp-pop-flag is-changed">{t('Δ 변경')}</span>}
             </div>
             <div className="fp-pop-name">{hovered.inst_name}</div>
             <dl className="fp-pop-grid">
               <dt>Master</dt><dd>{hovered.master}</dd>
-              <dt>원점</dt><dd>{formatUm(hovered.llx)}, {formatUm(hovered.lly)} µm</dd>
-              <dt>크기</dt><dd>{orientedSize(hovered.width, hovered.height, hovered.orient).map(formatUm).join(' × ')} µm</dd>
+              <dt>{t('원점')}</dt><dd>{formatUm(hovered.llx)}, {formatUm(hovered.lly)} µm</dd>
+              <dt>{t('크기')}</dt><dd>{orientedSize(hovered.width, hovered.height, hovered.orient).map(formatUm).join(' × ')} µm</dd>
               {hovered.polygon && hovered.polygon.length >= 3 && (
-                <><dt>형태</dt><dd>다각형 ({hovered.polygon.length}꼭짓점 · 실면적 {formatArea(polygonArea(hovered.polygon))})</dd></>
+                <><dt>{t('형태')}</dt><dd>{t('다각형 ({{polygonCount}}꼭짓점 · 실면적 {{polygon}})', { polygonCount: hovered.polygon.length, polygon: formatArea(polygonArea(hovered.polygon)) })}</dd></>
               )}
-              <dt>방향</dt><dd>{hovered.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[hovered.orient]}</span></dd>
-              <dt>상태</dt><dd>{hovered.status}</dd>
+              <dt>{t('방향')}</dt><dd>{hovered.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[hovered.orient]}</span></dd>
+              <dt>{t('상태')}</dt><dd>{hovered.status}</dd>
               {hovered.bist_group ? (
                 <><dt>BIST</dt><dd>{hovered.bist_group}{hovered.bist_controller ? <span className="fp-pop-dim"> · {hovered.bist_controller}</span> : null}</dd></>
               ) : bistControllerMacroMap.get(hovered.inst_name) ? (
@@ -233,9 +236,9 @@ export function CanvasHoverPopover({
               ) : null}
             </dl>
             {hoveredMacroPins && hoveredMacroPins.pins.length > 0 && (
-              <div className="fp-pop-pins" aria-label="매크로 물리 핀 요약">
+              <div className="fp-pop-pins" aria-label={t('매크로 물리 핀 요약')}>
                 <div className="fp-pop-pins-head">
-                  <span>물리 핀 <b>{hoveredMacroPins.pins.length}</b>개</span>
+                  <span><Trans t={t} i18nKey="물리 핀 <b>{{pinCount}}</b>개" values={{ pinCount: hoveredMacroPins.pins.length }} components={{ b: <b /> }} /></span>
                   <span className="fp-pop-dim">
                     IN {hoveredMacroPins.inputCount} · OUT {hoveredMacroPins.outputCount}
                     {hoveredMacroPins.clockCount > 0 ? ` · CLK ${hoveredMacroPins.clockCount}` : ''}
@@ -275,27 +278,27 @@ export function CanvasHoverPopover({
                 {hoveredPin.pin.direction}
               </span>
               {hoveredPin.clusterCount > 1 && (
-                <span className="fp-pop-flag is-pin-cluster">{hoveredPin.clusterCount}개 포트</span>
+                <span className="fp-pop-flag is-pin-cluster">{t('{{count}}개 포트', { count: hoveredPin.clusterCount })}</span>
               )}
             </div>
             <div className="fp-pop-name">
               {hoveredPin.pin.name}
               {hoveredPin.clusterCount > 1 && (
-                <span className="fp-pop-dim"> 외 {hoveredPin.clusterCount - 1}개</span>
+                <span className="fp-pop-dim"> {t('외 {{count}}개', { count: hoveredPin.clusterCount - 1 })}</span>
               )}
             </div>
             <dl className="fp-pop-grid">
-              <dt>방향</dt>
+              <dt>{t('방향')}</dt>
               <dd>{PIN_DIRECTION_KR[hoveredPin.pin.direction] || hoveredPin.pin.direction} <span className="fp-pop-dim">/ {hoveredPin.pin.direction}</span></dd>
-              <dt>좌표</dt>
+              <dt>{t('좌표')}</dt>
               <dd>{formatUm(hoveredPin.pin.x)}, {formatUm(hoveredPin.pin.y)} µm</dd>
-              <dt>위치</dt>
+              <dt>{t('위치')}</dt>
               <dd>{PIN_SIDE_LABEL[hoveredPin.pin.side] || hoveredPin.pin.side}</dd>
               {hoveredPin.clusterCount === 1 && hoveredPin.pin.layer && (
-                <><dt>레이어</dt><dd>{hoveredPin.pin.layer}</dd></>
+                <><dt>{t('레이어')}</dt><dd>{hoveredPin.pin.layer}</dd></>
               )}
               {hoveredPin.clusterCount > 1 && hoveredPin.clusterLayers.length > 0 && (
-                <><dt>레이어</dt><dd>{hoveredPin.clusterLayers.join(', ')}</dd></>
+                <><dt>{t('레이어')}</dt><dd>{hoveredPin.clusterLayers.join(', ')}</dd></>
               )}
             </dl>
             {hoveredPin.clusterCount > 1 && (
@@ -305,10 +308,10 @@ export function CanvasHoverPopover({
                     <span key={name}>{name}</span>
                   ))}
                   {hoveredPin.clusterCount > hoveredPin.sampleNames.length && (
-                    <span className="is-more">+{hoveredPin.clusterCount - hoveredPin.sampleNames.length}개 더</span>
+                    <span className="is-more">{t('+{{count}}개 더', { count: hoveredPin.clusterCount - hoveredPin.sampleNames.length })}</span>
                   )}
                 </div>
-                <small className="fp-sink-pop-hint">확대하면 개별 IO 포트를 확인할 수 있습니다</small>
+                <small className="fp-sink-pop-hint">{t('확대하면 개별 IO 포트를 확인할 수 있습니다')}</small>
               </>
             )}
           </div>
@@ -342,18 +345,18 @@ export function CanvasHoverPopover({
               </dd>
               {hoveredPtPath.manhattanUm !== null && (
                 <>
-                  <dt>거리</dt>
+                  <dt>{t('거리')}</dt>
                   <dd>
                     Manhattan {formatUm(hoveredPtPath.manhattanUm)} µm
                     {hoveredPtPath.euclideanUm !== null && (
-                      <span className="fp-pop-dim"> · 직선 {formatUm(hoveredPtPath.euclideanUm)} µm</span>
+                      <span className="fp-pop-dim"> {t('· 직선 {{euclideanUm}} µm', { euclideanUm: formatUm(hoveredPtPath.euclideanUm) })}</span>
                     )}
                   </dd>
                 </>
               )}
               {(hoveredPtPath.path.arrivalTime !== null || hoveredPtPath.path.requiredTime !== null) && (
                 <>
-                  <dt>타이밍</dt>
+                  <dt>{t('타이밍')}</dt>
                   <dd>
                     Arr {formatPtTime(hoveredPtPath.path.arrivalTime, hoveredPtPath.path.timeUnit)}
                     {' · '}Req {formatPtTime(hoveredPtPath.path.requiredTime, hoveredPtPath.path.timeUnit)}
@@ -362,8 +365,8 @@ export function CanvasHoverPopover({
               )}
               {hoveredPtPath.path.stages.length > 0 && (
                 <>
-                  <dt>경로 단계</dt>
-                  <dd>{hoveredPtPath.path.stages.length} stages (매칭 {hoveredPtPath.resolvedStageCount})</dd>
+                  <dt>{t('경로 단계')}</dt>
+                  <dd>{t('{{stageCount}} stages (매칭 {{resolvedStageCount}})', { stageCount: hoveredPtPath.path.stages.length, resolvedStageCount: hoveredPtPath.resolvedStageCount })}</dd>
                 </>
               )}
             </dl>
@@ -384,7 +387,7 @@ export function CanvasHoverPopover({
                 {diffStatus && (
                   <span className={`fp-pop-flag is-net-diff is-${diffStatus}`}>
                     {NET_ROUTE_DIFF_LABEL[diffStatus]}
-                    {fromCompareVersion ? ' · 기준' : ''}
+                    {fromCompareVersion ? ` ${t('· 기준')}` : ''}
                   </span>
                 )}
                 {net?.ndr_name && (
@@ -395,35 +398,35 @@ export function CanvasHoverPopover({
                 {net ? (
                   net.name
                 ) : status === 'loading' ? (
-                  <span className="fp-pop-dim">넷 정보 조회 중…</span>
+                  <span className="fp-pop-dim">{t('넷 정보 조회 중…')}</span>
                 ) : status === 'error' ? (
-                  <span className="fp-pop-dim">조회 오류{error ? ` (${error})` : ''}</span>
+                  <span className="fp-pop-dim">{t('조회 오류{{error}}', { error: error ? ` (${error})` : '' })}</span>
                 ) : (
-                  <span className="fp-pop-dim">넷 정보 미매칭</span>
+                  <span className="fp-pop-dim">{t('넷 정보 미매칭')}</span>
                 )}
               </div>
               <dl className="fp-pop-grid">
-                <dt>세그먼트</dt>
+                <dt>{t('세그먼트')}</dt>
                 <dd>
-                  폭 {formatCellUm(hit.widthUm)} µm · 길이 {formatCellUm(hit.lengthUm)} µm
+                  {t('폭 {{widthUm}} µm · 길이 {{lengthUm}} µm', { widthUm: formatCellUm(hit.widthUm), lengthUm: formatCellUm(hit.lengthUm) })}
                 </dd>
-                <dt>구간</dt>
+                <dt>{t('구간')}</dt>
                 <dd>
                   ({formatUm(hit.x0)}, {formatUm(hit.y0)}) → ({formatUm(hit.x1)}, {formatUm(hit.y1)}) µm
                 </dd>
                 {net && (
                   <>
-                    <dt>전체 넷</dt>
+                    <dt>{t('전체 넷')}</dt>
                     <dd>
-                      총 {formatUm(net.total_length_um)} µm · {net.segment_count.toLocaleString()} seg · {net.via_count.toLocaleString()} via
+                      {t('총 {{totalLengthUm}} µm · {{segmentCount}} seg · {{viaCount}} via', { totalLengthUm: formatUm(net.total_length_um), segmentCount: net.segment_count.toLocaleString(), viaCount: net.via_count.toLocaleString() })}
                     </dd>
                   </>
                 )}
               </dl>
               {net && net.layers.length > 0 && (
-                <div className="fp-pop-pins" aria-label="레이어별 배선 분포">
+                <div className="fp-pop-pins" aria-label={t('레이어별 배선 분포')}>
                   <div className="fp-pop-pins-head">
-                    <span>레이어별 배선 <b>{net.layers.length}</b>개</span>
+                    <span><Trans t={t} i18nKey="레이어별 배선 <b>{{layerCount}}</b>개" values={{ layerCount: net.layers.length }} components={{ b: <b /> }} /></span>
                   </div>
                   <div className="fp-pop-pin-chips">
                     {net.layers.slice(0, 8).map(ls => (
@@ -463,13 +466,13 @@ export function CanvasHoverPopover({
                   {CELL_KIND_POPOVER_LABEL[displayKind]}
                 </span>
                 {vtBadge && (
-                  <span className="fp-pop-flag is-cell-vt" title={`Vth 클래스: ${vtBadge.label}`}>
+                  <span className="fp-pop-flag is-cell-vt" title={t('Vth 클래스: {{label}}', { label: vtBadge.label })}>
                     <i style={{ background: vtBadge.color }} aria-hidden="true" />
                     {vtBadge.label}
                   </span>
                 )}
                 {driveLabel && (
-                  <span className="fp-pop-flag is-cell-drive" title={`Drive Strength 구간: ${driveLabel}`}>
+                  <span className="fp-pop-flag is-cell-drive" title={t('Drive Strength 구간: {{driveLabel}}', { driveLabel })}>
                     {driveLabel}
                   </span>
                 )}
@@ -485,11 +488,11 @@ export function CanvasHoverPopover({
                 {paintedCellColor && (
                   <span className="fp-pop-flag is-cell-layer">
                     <i style={{ background: paintedCellColor }} aria-hidden="true" />
-                    색칠됨
+                    {t('색칠됨')}
                   </span>
                 )}
                 {isSelected && (
-                  <span className="fp-pop-flag is-changed">선택됨</span>
+                  <span className="fp-pop-flag is-changed">{t('선택됨')}</span>
                 )}
               </div>
               <div className="fp-pop-name">
@@ -498,34 +501,34 @@ export function CanvasHoverPopover({
                 ) : nameLoading ? (
                   <>
                     {hit.nodePath}
-                    <span className="fp-pop-dim"> / 인스턴스명 조회 중…</span>
+                    <span className="fp-pop-dim"> {t('/ 인스턴스명 조회 중…')}</span>
                   </>
                 ) : (
                   <>
                     {hit.nodePath}
-                    <span className="fp-pop-dim">{hasNamePack ? ' (인스턴스명 미매칭)' : ' (익명 셀)'}</span>
+                    <span className="fp-pop-dim">{hasNamePack ? ` ${t('(인스턴스명 미매칭)')}` : ` ${t('(익명 셀)')}`}</span>
                   </>
                 )}
               </div>
               <dl className="fp-pop-grid">
-                <dt>소속 계층</dt>
+                <dt>{t('소속 계층')}</dt>
                 <dd>{hierDisplay}</dd>
                 {groupName && (
                   <>
-                    <dt>그룹</dt>
+                    <dt>{t('그룹')}</dt>
                     <dd>{groupName}</dd>
                   </>
                 )}
-                <dt>원점</dt>
+                <dt>{t('원점')}</dt>
                 <dd>{formatCellUm(hit.llx)}, {formatCellUm(hit.lly)} µm</dd>
-                <dt>크기</dt>
+                <dt>{t('크기')}</dt>
                 <dd>
                   {formatCellUm(hit.width)} × {formatCellUm(hit.height)} µm
                   <span className="fp-pop-dim"> ({formatCellArea(hit.areaUm2)})</span>
                 </dd>
                 {hoveredCellPins && (
                   <>
-                    <dt>방향</dt>
+                    <dt>{t('방향')}</dt>
                     <dd>
                       {hoveredCellPins.orient}
                       <span className="fp-pop-dim"> / {DEF_TO_ICC2[hoveredCellPins.orient]}</span>
@@ -540,7 +543,7 @@ export function CanvasHoverPopover({
                 )}
                 {hit.moduleCellCount > 0 && (
                   <>
-                    <dt>모듈 규모</dt>
+                    <dt>{t('모듈 규모')}</dt>
                     <dd>
                       {hit.moduleCellCount.toLocaleString()} cells
                       {hit.moduleAreaUm2 > 0 ? <span className="fp-pop-dim"> · {formatArea(hit.moduleAreaUm2)}</span> : null}
@@ -549,9 +552,9 @@ export function CanvasHoverPopover({
                 )}
               </dl>
               {hoveredCellPins && hoveredCellPins.pins.length > 0 && (
-                <div className="fp-pop-pins" aria-label="셀 물리 핀 목록">
+                <div className="fp-pop-pins" aria-label={t('셀 물리 핀 목록')}>
                   <div className="fp-pop-pins-head">
-                    <span>핀 <b>{hoveredCellPins.pins.length}</b>개</span>
+                    <span><Trans t={t} i18nKey="핀 <b>{{pinCount}}</b>개" values={{ pinCount: hoveredCellPins.pins.length }} components={{ b: <b /> }} /></span>
                     <span className="fp-pop-dim">
                       IN {hoveredCellPins.inputCount} · OUT {hoveredCellPins.outputCount}
                       {hoveredCellPins.clockCount > 0 ? ` · CLK ${hoveredCellPins.clockCount}` : ''}
@@ -578,8 +581,8 @@ export function CanvasHoverPopover({
               {canSelectCell && (
                 <small className="fp-sink-pop-hint">
                   {cellSelectMode
-                    ? (isSelected ? '클릭: 선택 해제 · 드래그: 영역 다중 선택' : '클릭: 다중 선택에 추가 · 드래그: 영역 다중 선택')
-                    : (isSelected ? '클릭: 선택 해제 · Shift/Ctrl+클릭: 다중 선택 토글' : '클릭: 셀 선택 · Shift/Ctrl+클릭: 다중 선택 · Shift+드래그: 영역 선택')}
+                    ? (isSelected ? t('클릭: 선택 해제 · 드래그: 영역 다중 선택') : t('클릭: 다중 선택에 추가 · 드래그: 영역 다중 선택'))
+                    : (isSelected ? t('클릭: 선택 해제 · Shift/Ctrl+클릭: 다중 선택 토글') : t('클릭: 셀 선택 · Shift/Ctrl+클릭: 다중 선택 · Shift+드래그: 영역 선택'))}
                 </small>
               )}
             </div>
@@ -602,13 +605,13 @@ export function CanvasHoverPopover({
           return (
             <div ref={popoverRef} className="fp-macro-popover fp-drive-popover" role="tooltip">
               <div className="fp-drive-pop-head">
-                <strong className="fp-drive-pop-mod" title={hoveredDrive.modulePath || 'Std-cell 영역'}>
-                  {hoveredDrive.modulePath ? hoveredDrive.modulePath.split('/').slice(-2).join('/') : 'Std-cell 구역'}
+                <strong className="fp-drive-pop-mod" title={hoveredDrive.modulePath || t('Std-cell 영역')}>
+                  {hoveredDrive.modulePath ? hoveredDrive.modulePath.split('/').slice(-2).join('/') : t('Std-cell 구역')}
                 </strong>
-                <span className={`fp-drive-pop-ratio ${loadCls}`} title="단위 면적당 고구동(D4+) 점유 밀도 = 셀밀도 × D4+비율">
-                  D4+밀도 {hoveredDrive.d4AreaDensityPct}%
+                <span className={`fp-drive-pop-ratio ${loadCls}`} title={t('단위 면적당 고구동(D4+) 점유 밀도 = 셀밀도 × D4+비율')}>
+                  {t('D4+밀도 {{d4AreaDensityPct}}%', { d4AreaDensityPct: hoveredDrive.d4AreaDensityPct })}
                 </span>
-                <span className="fp-drive-pop-x" title="이 구역의 면적 가중 평균 Drive Strength">
+                <span className="fp-drive-pop-x" title={t('이 구역의 면적 가중 평균 Drive Strength')}>
                   <b>{hoveredDrive.meanX.toFixed(1)}x</b>
                 </span>
               </div>
@@ -627,7 +630,7 @@ export function CanvasHoverPopover({
                 )}
               </div>
               <div className="fp-drive-pop-nums">
-                <span>셀밀도 <b>{hoveredDrive.cellUtilPct}%</b></span>
+                <span>{t('셀밀도')} <b>{hoveredDrive.cellUtilPct}%</b></span>
                 <span>
                   <i style={{ background: '#f97316' }} />D4+ <b>{hoveredDrive.d4Plus}%</b>
                   {hoveredDrive.d8Plus !== null && hoveredDrive.d8Plus > 0 && (
@@ -635,7 +638,7 @@ export function CanvasHoverPopover({
                   )}
                 </span>
                 {hoveredDrive.modulePowerMw !== null ? (
-                  <span title="소속 모듈의 실제 Power (CSV)">
+                  <span title={t('소속 모듈의 실제 Power (CSV)')}>
                     <b>{hoveredDrive.modulePowerMw}mW</b>
                     {hoveredDrive.modulePowerSharePct !== null ? ` (${hoveredDrive.modulePowerSharePct}%)` : ''}
                   </span>
@@ -650,9 +653,7 @@ export function CanvasHoverPopover({
                 </span>
                 <span className="fp-drive-pop-hint">{hoveredDrive.actionHint}</span>
                 <span className="fp-drive-pop-sub">
-                  평균 대비 {hoveredDrive.deltaFromMeanPct >= 0 ? `+${hoveredDrive.deltaFromMeanPct}` : hoveredDrive.deltaFromMeanPct}%p
-                  {hoveredDrive.lvtPct !== null ? ` · LVT ${hoveredDrive.lvtPct}%` : ''}
-                  {hoveredDrive.deltaD4Pct !== null ? ` · Δ ${hoveredDrive.deltaD4Pct >= 0 ? '+' : ''}${hoveredDrive.deltaD4Pct}%p` : ''}
+                  {t('평균 대비 {{deltaFromMeanPct}}%p{{lvtPct}}{{deltaD4Pct}}', { deltaFromMeanPct: hoveredDrive.deltaFromMeanPct >= 0 ? `+${hoveredDrive.deltaFromMeanPct}` : hoveredDrive.deltaFromMeanPct, lvtPct: hoveredDrive.lvtPct !== null ? ` · LVT ${hoveredDrive.lvtPct}%` : '', deltaD4Pct: hoveredDrive.deltaD4Pct !== null ? ` · Δ ${hoveredDrive.deltaD4Pct >= 0 ? '+' : ''}${hoveredDrive.deltaD4Pct}%p` : '' })}
                 </span>
               </div>
               {hoveredDrive.moduleTopBins.length > 0 && (

@@ -52,6 +52,7 @@ import {
   rasterizeUpsampledCoarseToDataUrl,
   sampleCoarseBilinear,
 } from './heatmapRasterCommon'
+import i18n from '@/lib/i18n'
 
 export {
   DRIVE_CROSS_QUADRANTS,
@@ -1360,24 +1361,24 @@ export function computeDriveStrengthMap(
     ? Math.min(100, Math.round(top3NonOverlapping.reduce((acc, m) => acc + m.d4SharePct, 0)))
     : null
 
-  let summaryLine = '뚜렷한 고구동 전력 밀집 구역 없음 (블록 전반 양호)'
+  let summaryLine = i18n.t('뚜렷한 고구동 전력 밀집 구역 없음 (블록 전반 양호)')
   if (sourceDetail === 'csv_root_uniform') {
-    summaryLine = '공간 분포 없음 — 블록 전체 평균만 표시 중'
+    summaryLine = i18n.t('공간 분포 없음 — 블록 전체 평균만 표시 중')
   } else if (focusBucket === 'delta') {
     summaryLine = (maxIncDeltaD4Pct ?? 0) >= 5
-      ? `이전 대비 D4+ 최대 +${maxIncDeltaD4Pct}%p 증가 · 핫스팟 ${hotspots.length}곳`
-      : '이전 대비 뚜렷한 고구동 급증 구역 없음'
+      ? i18n.t('이전 대비 D4+ 최대 +{{maxIncDeltaD4Pct}}%p 증가 · 핫스팟 {{count}}곳', { maxIncDeltaD4Pct, count: hotspots.length })
+      : i18n.t('이전 대비 뚜렷한 고구동 급증 구역 없음')
   } else if (focusBucket === 'lvt_x_drive') {
     summaryLine = crossCounts.bottleneck > 0
-      ? `동적+누설 이중병목 ${crossCounts.bottleneck} bin · 버퍼/클럭 ${crossCounts.bufferClock} bin`
-      : '고LVT + 고Drive 이중병목 구역 없음'
+      ? i18n.t('동적+누설 이중병목 {{bottleneck}} bin · 버퍼/클럭 {{bufferClock}} bin', { bottleneck: crossCounts.bottleneck, bufferClock: crossCounts.bufferClock })
+      : i18n.t('고LVT + 고Drive 이중병목 구역 없음')
   } else if (hasClockSplit && !useLogicOnly && clockD4ImpactPct !== null && clockD4ImpactPct >= 4) {
-    summaryLine = `전체 D4+ ${meanAllD4PlusPct}% 중 Clock 영향 ~${clockD4ImpactPct}%p (Logic ${meanLogicD4PlusPct}%)`
+    summaryLine = i18n.t('전체 D4+ {{meanAllD4PlusPct}}% 중 Clock 영향 ~{{clockD4ImpactPct}}%p (Logic {{meanLogicD4PlusPct}}%)', { meanAllD4PlusPct, clockD4ImpactPct, meanLogicD4PlusPct })
   } else if (top3D4SharePct !== null && top3D4SharePct >= 35 && top3NonOverlapping[0]) {
-    summaryLine = `고구동 실면적의 ${top3D4SharePct}%가 상위 ${top3NonOverlapping.length}개 모듈에 집중 (1위 ${top3NonOverlapping[0].shortName})`
+    summaryLine = i18n.t('고구동 실면적의 {{top3D4SharePct}}%가 상위 {{count}}개 모듈에 집중 (1위 {{shortName}})', { top3D4SharePct, count: top3NonOverlapping.length, shortName: top3NonOverlapping[0].shortName })
   } else if (hotspots.length > 0) {
     const h0 = hotspots[0]
-    summaryLine = `1위 ${h0.modulePath ? shortModuleName(h0.modulePath) : '구역'} · ${h0.scoreLabel} (셀 ${h0.cellUtilPct}% × D4+ ${h0.d4PlusPct}%)`
+    summaryLine = i18n.t('1위 {{modulePath}} · {{scoreLabel}} (셀 {{cellUtilPct}}% × D4+ {{d4PlusPct}}%)', { modulePath: h0.modulePath ? shortModuleName(h0.modulePath) : i18n.t('구역'), scoreLabel: h0.scoreLabel, cellUtilPct: h0.cellUtilPct, d4PlusPct: h0.d4PlusPct })
   }
 
   const { dynamicTicks, meanMarkerPct } = buildDynamicTicksAndMeanMarker(
@@ -1541,32 +1542,32 @@ export function sampleDriveDetailAtUm(
   const modulePowerMw = modPwr ? modPwr.mw : null
   const modulePowerSharePct = modPwr ? modPwr.sharePct : null
 
-  let reasonLabel = '표준 저전력 구동 구간'
-  let actionHint = '특이 고구동 밀집 없음'
+  let reasonLabel = i18n.t('표준 저전력 구동 구간')
+  let actionHint = i18n.t('특이 고구동 밀집 없음')
   if (drv.sourceDetail === 'csv_root_uniform') {
-    reasonLabel = '블록 전체 평균 표시 중 (공간 분포 없음)'
-    actionHint = 'DEF Drive 재추출 또는 계층 CSV 연결 시 구역별 전력 밀도 표시'
+    reasonLabel = i18n.t('블록 전체 평균 표시 중 (공간 분포 없음)')
+    actionHint = i18n.t('DEF Drive 재추출 또는 계층 CSV 연결 시 구역별 전력 밀도 표시')
   } else if (cellUtilPct < 15 && d4Plus >= 20) {
-    reasonLabel = `저밀도 채널 (셀 ${cellUtilPct}% · D4+ 비율만 높음)`
-    actionHint = '실제 고구동 실면적은 작음 — 장거리 버퍼 통과 구간 추정'
+    reasonLabel = i18n.t('저밀도 채널 (셀 {{cellUtilPct}}% · D4+ 비율만 높음)', { cellUtilPct })
+    actionHint = i18n.t('실제 고구동 실면적은 작음 — 장거리 버퍼 통과 구간 추정')
   } else if (crossQuadrant === 4) {
-    reasonLabel = '동적+누설 이중병목 (고LVT + 고Drive)'
-    actionHint = '타이밍·전력 동시 집중 — 배치 거리 단축 및 셀 분산 검토'
+    reasonLabel = i18n.t('동적+누설 이중병목 (고LVT + 고Drive)')
+    actionHint = i18n.t('타이밍·전력 동시 집중 — 배치 거리 단축 및 셀 분산 검토')
   } else if (d8Plus !== null && d8Plus >= 8 && cellUtilPct >= 20) {
-    reasonLabel = `초고구동 IR·전력 집중 (D8+ ${d8Plus}% · 셀 ${cellUtilPct}%)`
-    actionHint = '피크 전류 집중 구역 — PG/IR 및 고팬아웃 버퍼링 점검'
+    reasonLabel = i18n.t('초고구동 IR·전력 집중 (D8+ {{d8Plus}}% · 셀 {{cellUtilPct}}%)', { d8Plus, cellUtilPct })
+    actionHint = i18n.t('피크 전류 집중 구역 — PG/IR 및 고팬아웃 버퍼링 점검')
   } else if (d4AreaDensityPct >= 18) {
-    reasonLabel = `고구동 전력 밀집 (실밀도 ${d4AreaDensityPct}% = 셀 ${cellUtilPct}% × D4+ ${d4Plus}%)`
-    actionHint = '단위 면적당 고구동 셀 밀집 — 다운사이징·전력망 최우선 점검'
+    reasonLabel = i18n.t('고구동 전력 밀집 (실밀도 {{d4AreaDensityPct}}% = 셀 {{cellUtilPct}}% × D4+ {{d4Plus}}%)', { d4AreaDensityPct, cellUtilPct, d4Plus })
+    actionHint = i18n.t('단위 면적당 고구동 셀 밀집 — 다운사이징·전력망 최우선 점검')
   } else if (crossQuadrant === 3) {
-    reasonLabel = '장거리 버퍼 · 클럭 스파인 (저LVT + 고Drive)'
-    actionHint = 'Clock 제외 토글로 순수 로직 버퍼 여부 확인'
+    reasonLabel = i18n.t('장거리 버퍼 · 클럭 스파인 (저LVT + 고Drive)')
+    actionHint = i18n.t('Clock 제외 토글로 순수 로직 버퍼 여부 확인')
   } else if (crossQuadrant === 2) {
-    reasonLabel = 'LVT 누설 우세 (고LVT + 저Drive)'
-    actionHint = 'Drive보다 누설(LVT) 비중이 큰 구역'
+    reasonLabel = i18n.t('LVT 누설 우세 (고LVT + 저Drive)')
+    actionHint = i18n.t('Drive보다 누설(LVT) 비중이 큰 구역')
   } else if (sub1x >= 20) {
-    reasonLabel = '저구동(Sub-1x) 저전력 구간'
-    actionHint = '전력 부담 낮음 — Slew/Transition 여유만 확인'
+    reasonLabel = i18n.t('저구동(Sub-1x) 저전력 구간')
+    actionHint = i18n.t('전력 부담 낮음 — Slew/Transition 여유만 확인')
   }
 
   return {

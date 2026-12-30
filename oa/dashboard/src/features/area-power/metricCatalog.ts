@@ -1,5 +1,7 @@
 // Columns the hierarchy browser can show. The ids match the server's
 // observable comparison metrics (common/area_power/analysis/observations.py OBSERVABLE).
+import i18n from '@/lib/i18n'
+
 export type MetricDef = { id: string; label: string; group: string; ratio: boolean; unit: string }
 
 const capital = (value: string) => value.toUpperCase() === value ? value : value[0].toUpperCase() + value.slice(1)
@@ -32,8 +34,8 @@ const powerGroupLabel = (group: string) =>
 export const METRIC_CATALOG: MetricDef[] = [
   ...categories.map(group => ({ id: `${group}_area`, label: group === 'total' ? 'Area' : `${group === 'cts' ? 'CTS' : group === 'io' ? 'IO' : group === 'sram' ? 'SRAM' : capital(group)} area`, group: 'Area', ratio: false, unit: '' })),
   { id: 'cts_area_pct', label: 'CTS area', group: 'Area', ratio: true, unit: '%' },
-  { id: 'std_util_pct', label: 'STD Util (전체)', group: 'Area', ratio: true, unit: '%' },
-  { id: 'std_self_util_pct', label: 'STD Util (자체)', group: 'Area', ratio: true, unit: '%' },
+  { id: 'std_util_pct', get label() { return i18n.t('STD Util (전체)') }, group: 'Area', ratio: true, unit: '%' },
+  { id: 'std_self_util_pct', get label() { return i18n.t('STD Util (자체)') }, group: 'Area', ratio: true, unit: '%' },
   // Combi vs F/F (CSV v2 + Floorplan-linked)
   { id: 'comb_area', label: 'Combi area (CSV)', group: 'Combi / F/F', ratio: false, unit: '' },
   { id: 'seq_area', label: 'F/F(Seq) area (CSV)', group: 'Combi / F/F', ratio: false, unit: '' },

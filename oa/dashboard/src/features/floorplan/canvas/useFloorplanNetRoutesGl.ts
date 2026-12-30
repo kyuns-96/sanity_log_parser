@@ -11,6 +11,8 @@ import {
 import { PinOverlayRenderer } from '../pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore } from '../pinPack'
 import { cellKindFilterToScopeMask, type CellKindFilter, type CellNamePackStore } from '../cellNamePack'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface NetRouteClientCacheEntry {
   box: [number, number, number, number]
@@ -149,6 +151,7 @@ export function useFloorplanNetRoutesGl({
   cameraMovingUntilRef,
   isOffscreenCapture,
 }: UseFloorplanNetRoutesGlParams) {
+  const { t } = useTranslation()
   const netRouteLodMaxWidthUm = Math.min(360, Math.max(120, dw * 0.35))
   const netRouteLodExitWidthUm = netRouteLodMaxWidthUm * 1.15
   const wasInAutoLodRangeRef = useRef(false)
@@ -296,7 +299,7 @@ export function useFloorplanNetRoutesGl({
 
     if (!fpVersionId || !authRequest) {
       if (netRouteReqSeqRef.current === reqSeq) setNetRouteLoading(false)
-      setNetRouteError('인증 클라이언트를 사용할 수 없습니다.')
+      setNetRouteError(t('인증 클라이언트를 사용할 수 없습니다.'))
       return
     }
     const params = kind === 'exact'
@@ -312,7 +315,7 @@ export function useFloorplanNetRoutesGl({
       })
       .catch(err => {
         if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
-        setNetRouteError(err instanceof Error ? err.message : '배선 조회 실패')
+        setNetRouteError(err instanceof Error ? err.message : t('배선 조회 실패'))
         if (fit?.fallbackBbox) focusNetRouteBbox(fit.fallbackBbox)
       })
       .finally(() => {
@@ -515,7 +518,7 @@ export function useFloorplanNetRoutesGl({
         })
         .catch(err => {
           if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
-          setNetRouteError(err instanceof Error ? err.message : '배선 로드 실패')
+          setNetRouteError(err instanceof Error ? err.message : i18n.t('배선 로드 실패'))
         })
         .finally(() => {
           if (netRouteReqSeqRef.current === reqSeq) {
@@ -581,7 +584,7 @@ export function useFloorplanNetRoutesGl({
       })
       .catch(err => {
         if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
-        setNetRouteError(err instanceof Error ? err.message : 'ECO Diff 로드 실패')
+        setNetRouteError(err instanceof Error ? err.message : i18n.t('ECO Diff 로드 실패'))
       })
       .finally(() => {
         if (netRouteReqSeqRef.current === reqSeq) {

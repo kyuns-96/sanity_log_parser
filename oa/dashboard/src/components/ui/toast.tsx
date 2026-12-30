@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { CircleAlert, CircleCheck, X } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 
 type Tone = 'status' | 'error'
 type Entry = { id: number; tone: Tone; message: string; dismiss: () => void }
@@ -28,6 +29,7 @@ export function Toast({ message, tone = 'status', onDismiss }: { message: string
 }
 
 function ToastItem({ tone, message, dismiss }: Entry) {
+  const { t } = useTranslation()
   const [paused, setPaused] = useState(false)
   useEffect(() => {
     if (tone === 'error' || paused) return
@@ -37,7 +39,7 @@ function ToastItem({ tone, message, dismiss }: Entry) {
   return <div className={`app-toast is-${tone}`} role={tone === 'error' ? 'alert' : 'status'} onPointerEnter={() => setPaused(true)} onPointerLeave={() => setPaused(false)}>
     {tone === 'error' ? <CircleAlert size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
     <p>{message}</p>
-    <button type="button" aria-label="알림 닫기" onMouseDown={event => event.preventDefault()} onClick={dismiss}><X size={14} aria-hidden="true" /></button>
+    <button type="button" aria-label={t('알림 닫기')} onMouseDown={event => event.preventDefault()} onClick={dismiss}><X size={14} aria-hidden="true" /></button>
   </div>
 }
 

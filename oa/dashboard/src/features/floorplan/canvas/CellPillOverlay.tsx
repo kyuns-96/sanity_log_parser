@@ -5,6 +5,7 @@ import type { BoundTransformDraft } from './UserBoundsOverlay'
 import type { HoveredCellStore } from './useFloorplanCellHover'
 import { flowNode, flowStroke } from './flowStroke'
 import { formatArea } from './helpers'
+import { useTranslation } from 'react-i18next'
 
 const NOOP_SUBSCRIBE = () => () => {}
 const NULL_SNAPSHOT = (): HoveredCellInfo | null => null
@@ -150,6 +151,7 @@ export function CellPillOverlay({
   hoveredFlowSegId,
   openFlowUnit,
 }: CellPillOverlayProps) {
+  const { t } = useTranslation()
   const hoveredOne = draggingFlowId || hoveredFlowSegId
   return (
     <>
@@ -189,12 +191,12 @@ export function CellPillOverlay({
               const isBist = kind === 'bist' && Boolean(bistGroup)
               const grpOrder = !isBist && (groupFlowOverlay.segments.length > 0 || isNumOnly || groupOrderByKey.size >= 2) ? groupOrderByKey.get(key) : undefined
               const isDraggingThis = draggingFlowId === key
-              const roleStr = stepRole === 'from' ? ' · 현재 Step 출발' : stepRole === 'to' ? ' · 현재 Step 도착' : stepRole === 'both' ? ' · 현재 Step' : isStepTrail ? ' · 이전 Step' : ''
+              const roleStr = stepRole === 'from' ? ` ${t('· 현재 Step 출발')}` : stepRole === 'to' ? ` ${t('· 현재 Step 도착')}` : stepRole === 'both' ? ` ${t('· 현재 Step')}` : isStepTrail ? ` ${t('· 이전 Step')}` : ''
               const pillTitle = isBist
-                ? `${bistGroup} · ${bistMemberCount}개 SRAM${bistController ? ` · Controller: ${bistController}${cellCount > 0 ? ` (${cellCount.toLocaleString()} cells)` : (bistCtrlMacroCount > 0 ? ` (${bistCtrlMacroCount} macro)` : '')}` : ''} · 최대 이격 ${bistMaxSpanUm} µm (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
+                ? t('{{bistGroup}} · {{count}}개 SRAM{{bistController}} · 최대 이격 {{bistMaxSpanUm}} µm (클릭: 단독 강조 · 드래그: 위치 조정{{hasManualOffset}})', { bistGroup, count: bistMemberCount, bistController: bistController ? ` · Controller: ${bistController}${cellCount > 0 ? ` (${cellCount.toLocaleString()} cells)` : (bistCtrlMacroCount > 0 ? ` (${bistCtrlMacroCount} macro)` : '')}` : '', bistMaxSpanUm, hasManualOffset: hasManualOffset ? ` ${t('· 더블클릭: 원위치')}` : '' })
                 : groupName
-                  ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName}${roleStr} (${memberPaths.length}개: ${memberPaths.slice(0, 4).join(', ')}) · ${cellCount.toLocaleString()} cells${macroCount > 0 ? ` · ${macroCount} macro` : ''} (클릭: 단독 강조 · 드래그: 위치 조정${hasManualOffset ? ' · 더블클릭: 원위치' : ''})`
-                  : `${layer.path} — ${cellCount.toLocaleString()} cells · ${formatArea(areaUm2)} (클릭: 단독 강조 · 드래그: 위치 조정)`
+                  ? t('{{grpOrder}}{{groupName}}{{roleStr}} ({{count}}개: {{memberPaths}}) · {{cellCount}} cells{{macroCount}} (클릭: 단독 강조 · 드래그: 위치 조정{{hasManualOffset}})', { grpOrder: grpOrder ? `${grpOrder}. ` : '', groupName, roleStr, count: memberPaths.length, memberPaths: memberPaths.slice(0, 4).join(', '), cellCount: cellCount.toLocaleString(), macroCount: macroCount > 0 ? ` · ${macroCount} macro` : '', hasManualOffset: hasManualOffset ? ` ${t('· 더블클릭: 원위치')}` : '' })
+                  : t('{{path}} — {{cellCount}} cells · {{areaUm2}} (클릭: 단독 강조 · 드래그: 위치 조정)', { path: layer.path, cellCount: cellCount.toLocaleString(), areaUm2: formatArea(areaUm2) })
               const roleCls = stepRole === 'from' ? ' is-step-from' : stepRole === 'to' ? ' is-step-to' : isStepTrail ? ' is-step-trail' : ''
               return (
                 <div key={`cell-lbl-${key}`}>
@@ -281,7 +283,7 @@ export function CellPillOverlay({
             width={stageSize.w}
             height={stageSize.h}
             viewBox={`0 0 ${Math.max(1, stageSize.w)} ${Math.max(1, stageSize.h)}`}
-            aria-label="그룹 순서 Data Path 화살표"
+            aria-label={t('그룹 순서 Data Path 화살표')}
           >
             {/* Subtle dashed tether showing physical centroid when user dragged a pill away */}
             {cellLabelLayout.items.map(it => {
@@ -310,11 +312,11 @@ export function CellPillOverlay({
               const stepTag = seg.stepIndex ? `Step ${seg.stepIndex} · ` : ''
               const distStr = seg.manhattanUm !== null ? ` · ${seg.manhattanUm.toLocaleString()} µm` : ''
               const lblStr = seg.label ? ` · ${seg.label}` : ''
-              const detourStr = seg.isDetour ? ' · ⚠ 역행/우회 의심' : ''
+              const detourStr = seg.isDetour ? ` ${t('· ⚠ 역행/우회 의심')}` : ''
               const clickHint = groupFlowOverlay.stepMode === 'all' && seg.stepIndex && onSelectFlowStep
-                ? ' · 클릭: 해당 Step 보기'
+                ? ` ${t('· 클릭: 해당 Step 보기')}`
                 : ''
-              const segTitle = `${stepTag}${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''}${clickHint})`
+              const segTitle = t('{{stepTag}}{{fromName}} {{arrowStr}} {{toName}}{{lblStr}}{{distStr}}{{detourStr}} (드래그: 곡선 조정{{isManual}}{{clickHint}})', { stepTag, fromName: seg.fromName, arrowStr, toName: seg.toName, lblStr, distStr, detourStr, isManual: seg.isManual ? ` ${t('· 더블클릭: 자동 복원')}` : '', clickHint })
               const badgeText = [
                 seg.showLabel ? seg.label : '',
                 hoveredOne === seg.id && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '',

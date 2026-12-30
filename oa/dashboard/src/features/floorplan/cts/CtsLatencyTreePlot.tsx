@@ -24,6 +24,7 @@ import {
   type CtsDockTab,
   type TreeProjectionData,
 } from './useCtsAnalyzerModel'
+import { useTranslation } from 'react-i18next'
 
 export interface CtsLatencyTreePlotProps {
   store: CtsPackStore
@@ -80,6 +81,7 @@ export function CtsLatencyTreePlot({
   onResetGraphView,
   onSelectSink,
 }: CtsLatencyTreePlotProps) {
+  const { t } = useTranslation()
   return (
     <div
       ref={graphBoxRef}
@@ -95,7 +97,7 @@ export function CtsLatencyTreePlot({
       }}
     >
       {treeGraph.nodes.length === 0 ? (
-        <div className="fp-cts-empty-hist">선택한 클럭의 Clock Tree 셀 데이터가 없습니다.</div>
+        <div className="fp-cts-empty-hist">{t('선택한 클럭의 Clock Tree 셀 데이터가 없습니다.')}</div>
       ) : (() => {
         const { vpW, vpH, plotH, effPitch, rScale, barH, valToX, slotToY, ticks } = treeProjection
         const skewXMin = treeGraph.useLatencyX && treeGraph.sinkMinLat !== null ? valToX(treeGraph.sinkMinLat) : null
@@ -274,7 +276,7 @@ export function CtsLatencyTreePlot({
                     }}
                   >
                     <title>
-                      {`${sb.isRolledUp ? 'Subtree' : 'Leaf'} N#${n.nodeId} (${store.clockNameById.get(n.clockId)}) 하위 ${sb.count.toLocaleString()} sinks${hasBandLat ? ` · ${sb.minLat.toFixed(1)}~${sb.maxLat.toFixed(1)} ps (중앙 ${sb.medLat.toFixed(1)} ps)` : ''}${sb.oobCount > 0 ? ` · 이탈 ${sb.oobCount}` : ''} — 클릭하여 최악 Sink 경로 추적`}
+                      {t('{{isRolledUp}} N#{{nodeId}} ({{get}}) 하위 {{count}} sinks{{minLat}}{{oobCount}} — 클릭하여 최악 Sink 경로 추적', { isRolledUp: sb.isRolledUp ? 'Subtree' : 'Leaf', nodeId: n.nodeId, get: store.clockNameById.get(n.clockId), count: sb.count.toLocaleString(), minLat: hasBandLat ? ` ${t('· {{minLat}}~{{maxLat}} ps (중앙 {{medLat}} ps)', { minLat: sb.minLat.toFixed(1), maxLat: sb.maxLat.toFixed(1), medLat: sb.medLat.toFixed(1) })}` : '', oobCount: sb.oobCount > 0 ? ` ${t('· 이탈 {{violationSinkCount}}', { violationSinkCount: sb.oobCount })}` : '' })}
                     </title>
                     <line x1={nx} y1={ny} x2={whiskerEnd} y2={ny} stroke={barCol} strokeWidth={0.95} strokeDasharray="2 2" opacity={0.58} />
                     <rect
@@ -340,7 +342,7 @@ export function CtsLatencyTreePlot({
                     }}
                   >
                     <title>
-                      {`N#${n.nodeId} · ${CTS_ROLE_LABELS[n.role] || 'Cell'} · ${store.clockNameById.get(n.clockId)} · L${n.depth}${Number.isFinite(n.arrivalPs) ? ` · ${n.arrivalPs.toFixed(1)}ps` : Number.isFinite(n.plotArrivalPs) ? ` · ~${n.plotArrivalPs.toFixed(1)}ps (보간)` : ''}${n.stageDelayPs !== null ? ` (+${n.stageDelayPs}ps)` : ''} · Sink ${n.sinkCount.toLocaleString()}${n.prunedChildCount > 0 ? ` · 하위 +${n.prunedChildCount}분기 생략${n.prunedSinkCount > 0 ? ` (${n.prunedSinkCount.toLocaleString()} sinks)` : ''}` : ''}`}
+                      {`N#${n.nodeId} · ${CTS_ROLE_LABELS[n.role] || 'Cell'} · ${store.clockNameById.get(n.clockId)} · L${n.depth}${Number.isFinite(n.arrivalPs) ? ` · ${n.arrivalPs.toFixed(1)}ps` : Number.isFinite(n.plotArrivalPs) ? ` ${t('· ~{{plotArrivalPs}}ps (보간)', { plotArrivalPs: n.plotArrivalPs.toFixed(1) })}` : ''}${n.stageDelayPs !== null ? ` (+${n.stageDelayPs}ps)` : ''} · Sink ${n.sinkCount.toLocaleString()}${n.prunedChildCount > 0 ? ` ${t('· 하위 +{{count}}분기 생략{{prunedSinkCount}}', { count: n.prunedChildCount, prunedSinkCount: n.prunedSinkCount > 0 ? ` (${n.prunedSinkCount.toLocaleString()} sinks)` : '' })}` : ''}`}
                     </title>
                     <circle r={Math.max(8, r + 4)} fill="transparent" pointerEvents="all" className="fp-cts-node-hit" />
                     {(isSelected || isHovered) && (

@@ -30,6 +30,7 @@ import {
 } from '../boundCommands'
 import type { FloorplanAction } from '../floorplanCommandSchema'
 import { compileWildcardMatcher, type FloorplanCommandHost } from './engineTypesAndMatchers'
+import i18n from '@/lib/i18n'
 
 export interface EditExecutionMutableState {
   workingSelectedSet: Set<string>
@@ -98,7 +99,7 @@ export async function executeEditBoundsAndBlockagesAction(
         dieBbox: primaryForBound?.scene?.die_bbox,
       })
       if (!parsed.bounds.length) {
-        const errMsg = parsed.diagnostics[0]?.message || '파싱 가능한 Bound Tcl 명령이 없습니다.'
+        const errMsg = parsed.diagnostics[0]?.message || i18n.t('파싱 가능한 Bound Tcl 명령이 없습니다.')
         record(false, errMsg)
         break
       }
@@ -111,7 +112,7 @@ export async function executeEditBoundsAndBlockagesAction(
         if (!cur.layers.bounds) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, bounds: true } })
         primary.canvasHandle.focusBbox(boundBbox(parsed.bounds[0]), 0.25)
       }
-      record(true, `CMU Bound ${parsed.bounds.length}개 추가 (${parsed.bounds.map(b => b.name).join(', ')})`)
+      record(true, i18n.t('CMU Bound {{count}}개 추가 ({{bounds}})', { count: parsed.bounds.length, bounds: parsed.bounds.map(b => b.name).join(', ') }))
       break
     }
 
@@ -158,7 +159,7 @@ export async function executeEditBoundsAndBlockagesAction(
         if (!cur.layers.bounds) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, bounds: true } })
         primary.canvasHandle.focusBbox(action.bbox, 0.25)
       }
-      record(true, `CMU Bound '${name}' 추가`)
+      record(true, i18n.t('CMU Bound \'{{name}}\' 추가', { name }))
       break
     }
 
@@ -167,7 +168,7 @@ export async function executeEditBoundsAndBlockagesAction(
       const hit = state.workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
         || state.workingUserBounds.find(b => m(b.name))
       if (!hit) {
-        record(false, `수정할 Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+        record(false, i18n.t('수정할 Bound \'{{nameOrId}}\'를 찾지 못했습니다.', { nameOrId: action.nameOrId }))
         break
       }
       const nextName = action.name || hit.name
@@ -196,7 +197,7 @@ export async function executeEditBoundsAndBlockagesAction(
       state.workingUserBounds = state.workingUserBounds.map(b => (b.id === hit.id ? updated : b))
       host.setUserBounds(state.workingUserBounds)
       host.setSelectedUserBoundId(updated.id)
-      record(true, `CMU Bound '${updated.name}' 수정`)
+      record(true, i18n.t('CMU Bound \'{{name}}\' 수정', { name: updated.name }))
       break
     }
 
@@ -204,17 +205,17 @@ export async function executeEditBoundsAndBlockagesAction(
       const notes: string[] = []
       if (action.drawMode !== undefined) {
         host.setBoundDrawMode?.(action.drawMode)
-        notes.push(`그리기 모드 ${action.drawMode ? 'ON' : 'OFF'}`)
+        notes.push(i18n.t('그리기 모드 {{drawMode}}', { drawMode: action.drawMode ? 'ON' : 'OFF' }))
       }
       if (action.drawFfOnly !== undefined) {
         host.setBoundDrawFfOnly?.(action.drawFfOnly)
-        notes.push(`FF 전용 ${action.drawFfOnly ? 'ON' : 'OFF'}`)
+        notes.push(i18n.t('FF 전용 {{drawFfOnly}}', { drawFfOnly: action.drawFfOnly ? 'ON' : 'OFF' }))
       }
       if (action.preferredTool !== undefined) {
         host.setBoundPreferredTool?.(action.preferredTool)
-        notes.push(`기본 툴=${action.preferredTool}`)
+        notes.push(i18n.t('기본 툴={{preferredTool}}', { preferredTool: action.preferredTool }))
       }
-      record(notes.length > 0, `Bound 옵션: ${notes.join(' · ')}`)
+      record(notes.length > 0, i18n.t('Bound 옵션: {{notes}}', { notes: notes.join(' · ') }))
       break
     }
 
@@ -223,7 +224,7 @@ export async function executeEditBoundsAndBlockagesAction(
       const hit = state.workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
         || state.workingUserBounds.find(b => m(b.name))
       if (!hit) {
-        record(false, `Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+        record(false, i18n.t('Bound \'{{nameOrId}}\'를 찾지 못했습니다.', { nameOrId: action.nameOrId }))
         break
       }
       host.setSelectedUserBoundId(hit.id)
@@ -233,13 +234,13 @@ export async function executeEditBoundsAndBlockagesAction(
         if (!cur.layers.bounds) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, bounds: true } })
         primary.canvasHandle.focusBbox(boundBbox(hit), 0.25)
       }
-      record(true, `Bound '${hit.name}' 확대`)
+      record(true, i18n.t('Bound \'{{name}}\' 확대', { name: hit.name }))
       break
     }
 
     case 'bound.toggle_violations': {
       host.setShowUserBoundViolations(action.enabled)
-      record(true, action.enabled ? 'Bound 이탈 강조 활성화' : 'Bound 이탈 강조 비활성화')
+      record(true, action.enabled ? i18n.t('Bound 이탈 강조 활성화') : i18n.t('Bound 이탈 강조 비활성화'))
       break
     }
 
@@ -248,16 +249,16 @@ export async function executeEditBoundsAndBlockagesAction(
       const hit = state.workingUserBounds.find(b => b.id === action.nameOrId || b.name.toLowerCase() === action.nameOrId.toLowerCase())
         || state.workingUserBounds.find(b => m(b.name))
       if (!hit) {
-        record(false, `Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+        record(false, i18n.t('Bound \'{{nameOrId}}\'를 찾지 못했습니다.', { nameOrId: action.nameOrId }))
         break
       }
       const an = host.boundAnalyses.get(hit.id)
       if (!an?.matchedNodePaths?.length) {
-        record(false, `Bound '${hit.name}'에 매칭된 셀 계층이 없습니다.`)
+        record(false, i18n.t('Bound \'{{name}}\'에 매칭된 셀 계층이 없습니다.', { name: hit.name }))
         break
       }
       host.highlightBoundTargets(an.matchedNodePaths, hit.name, hit.color, Boolean(hit.ff_only))
-      record(true, `Bound '${hit.name}' 대상 ${an.matchedNodePaths.length}개 색칠${hit.ff_only ? ' (FF+LAT)' : ''}`)
+      record(true, i18n.t('Bound \'{{name}}\' 대상 {{count}}개 색칠{{ffOnly}}', { name: hit.name, count: an.matchedNodePaths.length, ffOnly: hit.ff_only ? ' (FF+LAT)' : '' }))
       break
     }
 
@@ -265,27 +266,27 @@ export async function executeEditBoundsAndBlockagesAction(
       const rawTarget = action.nameOrId.trim()
       if (/^(all|\*|전체|모두|전부|everything)$/i.test(rawTarget)) {
         if (!state.workingUserBounds.length) {
-          record(false, '삭제할 Bound가 없습니다.')
+          record(false, i18n.t('삭제할 Bound가 없습니다.'))
           break
         }
         const cnt = state.workingUserBounds.length
         state.workingUserBounds = []
         host.setUserBounds(state.workingUserBounds)
         host.setSelectedUserBoundId(null)
-        record(true, `Bound ${cnt}개 전체 삭제 (Undo 가능)`)
+        record(true, i18n.t('Bound {{count}}개 전체 삭제 (Undo 가능)', { count: cnt }))
         break
       }
       const m = compileWildcardMatcher(rawTarget)
       const hit = state.workingUserBounds.find(b => b.id === rawTarget || b.name.toLowerCase() === rawTarget.toLowerCase())
         || state.workingUserBounds.find(b => m(b.name))
       if (!hit) {
-        record(false, `삭제할 Bound '${action.nameOrId}'를 찾지 못했습니다.`)
+        record(false, i18n.t('삭제할 Bound \'{{nameOrId}}\'를 찾지 못했습니다.', { nameOrId: action.nameOrId }))
         break
       }
       state.workingUserBounds = state.workingUserBounds.filter(b => b.id !== hit.id)
       host.setUserBounds(state.workingUserBounds)
       if (host.selectedUserBoundId === hit.id) host.setSelectedUserBoundId(null)
-      record(true, `Bound '${hit.name}' 삭제 (Undo 가능)`)
+      record(true, i18n.t('Bound \'{{name}}\' 삭제 (Undo 가능)', { name: hit.name }))
       break
     }
 
@@ -309,7 +310,7 @@ export async function executeEditBoundsAndBlockagesAction(
         if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
         primary.canvasHandle.focusBbox(blockageBbox(blk.points), 0.25)
       }
-      record(true, `Blockage '${blk.name}' (${blk.kind}) 추가`)
+      record(true, i18n.t('Blockage \'{{name}}\' ({{kind}}) 추가', { name: blk.name, kind: blk.kind }))
       break
     }
 
@@ -320,7 +321,7 @@ export async function executeEditBoundsAndBlockagesAction(
       const hit = resolved.active.find(b => b.id === action.target || b.name.toLowerCase() === action.target.toLowerCase())
         || resolved.active.find(b => m(b.name))
       if (!hit) {
-        record(false, `수정할 Blockage '${action.target}'를 찾지 못했습니다.`)
+        record(false, i18n.t('수정할 Blockage \'{{target}}\'를 찾지 못했습니다.', { target: action.target }))
         break
       }
       const nextKind = action.kind || hit.kind
@@ -338,7 +339,7 @@ export async function executeEditBoundsAndBlockagesAction(
       state.workingUserBlockages = upsertUserBlockages(state.workingUserBlockages, updated)
       host.setUserBlockages?.(state.workingUserBlockages)
       host.setSelectedBlockageId?.(updated.id)
-      record(true, `Blockage '${updated.name}' 수정`)
+      record(true, i18n.t('Blockage \'{{name}}\' 수정', { name: updated.name }))
       break
     }
 
@@ -373,8 +374,8 @@ export async function executeEditBoundsAndBlockagesAction(
       }
       if (!hits.length) {
         const emptyMsg = isAll
-          ? (effKind ? `삭제할 ${effKind} Blockage가 없습니다.` : '현재 활성 Blockage가 없습니다.')
-          : `삭제할 Blockage '${action.target}'를 찾지 못했습니다.`
+          ? (effKind ? i18n.t('삭제할 {{effKind}} Blockage가 없습니다.', { effKind }) : i18n.t('현재 활성 Blockage가 없습니다.'))
+          : i18n.t('삭제할 Blockage \'{{target}}\'를 찾지 못했습니다.', { target: action.target })
         record(false, emptyMsg)
         break
       }
@@ -388,7 +389,7 @@ export async function executeEditBoundsAndBlockagesAction(
         host.setSelectedBlockageId?.(null)
       }
       if (hits.length === 1 && !isAll) {
-        record(true, `Blockage '${hits[0].name}' 삭제 (Undo 가능)`)
+        record(true, i18n.t('Blockage \'{{name}}\' 삭제 (Undo 가능)', { name: hits[0].name }))
       } else {
         const kindPrefix = effKind === 'soft_blockage'
           ? 'Soft '
@@ -397,7 +398,7 @@ export async function executeEditBoundsAndBlockagesAction(
             : effKind === 'blockage'
               ? 'Hard '
               : ''
-        record(true, `${kindPrefix}Blockage ${hits.length}개 삭제 (Undo 가능)`)
+        record(true, i18n.t('{{kindPrefix}}Blockage {{count}}개 삭제 (Undo 가능)', { kindPrefix, count: hits.length }))
       }
       break
     }
@@ -433,8 +434,8 @@ export async function executeEditBoundsAndBlockagesAction(
       }
       if (!hits.length) {
         const emptyMsg = isAll
-          ? '복원할 삭제된 DEF Blockage가 없습니다.'
-          : `복원할 삭제 DEF Blockage '${action.target}'를 찾지 못했습니다.`
+          ? i18n.t('복원할 삭제된 DEF Blockage가 없습니다.')
+          : i18n.t('복원할 삭제 DEF Blockage \'{{target}}\'를 찾지 못했습니다.', { target: action.target })
         record(false, emptyMsg)
         break
       }
@@ -443,9 +444,9 @@ export async function executeEditBoundsAndBlockagesAction(
       }
       host.setUserBlockages?.(state.workingUserBlockages)
       if (hits.length === 1 && !isAll) {
-        record(true, `DEF Blockage '${hits[0].name}' 복원`)
+        record(true, i18n.t('DEF Blockage \'{{name}}\' 복원', { name: hits[0].name }))
       } else {
-        record(true, `삭제된 DEF Blockage ${hits.length}개 복원`)
+        record(true, i18n.t('삭제된 DEF Blockage {{count}}개 복원', { count: hits.length }))
       }
       break
     }
@@ -457,14 +458,14 @@ export async function executeEditBoundsAndBlockagesAction(
       const hit = resolved.active.find(b => b.id === action.target || b.name.toLowerCase() === action.target.toLowerCase())
         || resolved.active.find(b => m(b.name))
       if (!hit || !primary?.canvasHandle) {
-        record(false, `포커스할 Blockage '${action.target}'를 찾지 못했습니다.`)
+        record(false, i18n.t('포커스할 Blockage \'{{target}}\'를 찾지 못했습니다.', { target: action.target }))
         break
       }
       if (action.select !== false) host.setSelectedBlockageId?.(hit.id)
       const cur = primary.canvasHandle.getViewState()
       if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
       primary.canvasHandle.focusBbox(blockageBbox(hit.points), 0.25)
-      record(true, `Blockage '${hit.name}' 확대`)
+      record(true, i18n.t('Blockage \'{{name}}\' 확대', { name: hit.name }))
       break
     }
 
@@ -477,7 +478,7 @@ export async function executeEditBoundsAndBlockagesAction(
           if (!cur.layers.halo) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, halo: true } })
         }
       }
-      record(true, action.kind ? `Blockage 그리기 모드 (${action.kind})` : 'Blockage 그리기 모드 해제')
+      record(true, action.kind ? i18n.t('Blockage 그리기 모드 ({{kind}})', { kind: action.kind }) : i18n.t('Blockage 그리기 모드 해제'))
       break
     }
   }

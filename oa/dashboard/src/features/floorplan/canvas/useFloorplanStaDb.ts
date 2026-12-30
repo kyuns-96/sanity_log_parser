@@ -17,6 +17,7 @@ import {
   type StaRootCause,
 } from '../staFloorplanAnalysis'
 import type { PtTimingPath } from '../ptTiming'
+import i18n from '@/lib/i18n'
 
 export interface FloorplanStaScope {
   projectId: string
@@ -139,7 +140,7 @@ export function useFloorplanStaDb({
   }): Promise<{ ok: boolean; detail: string; count: number }> => {
     const targetDetail = opts?.detailOverride !== undefined ? opts.detailOverride : staDetail
     if (!authRequest || !targetDetail?.timing_pack) {
-      return { ok: false, detail: '현재 블록/버전에 연결된 DB STA 바이너리 팩(DATIM2)이 없습니다.', count: 0 }
+      return { ok: false, detail: i18n.t('현재 블록/버전에 연결된 DB STA 바이너리 팩(DATIM2)이 없습니다.'), count: 0 }
     }
     const packRef = targetDetail.timing_pack
     const nextScenario = opts?.scenario ?? (hasEnvelopeParts(packRef) ? '__ALL_WORST__' : 'ALL')
@@ -182,11 +183,11 @@ export function useFloorplanStaDb({
       const label = nextScenario === '__ALL_WORST__' ? 'ALL_WORST' : nextScenario
       return {
         ok: true,
-        detail: `DB STA(${label}) 위반 경로 ${paths.length}개 로드 완료 (${decoded.decodeMs}ms)`,
+        detail: i18n.t('DB STA({{label}}) 위반 경로 {{count}}개 로드 완료 ({{decodeMs}}ms)', { label, count: paths.length, decodeMs: decoded.decodeMs }),
         count: paths.length,
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'DB STA 팩 해제 실패'
+      const msg = e instanceof Error ? e.message : i18n.t('DB STA 팩 해제 실패')
       setStaError(msg)
       return { ok: false, detail: msg, count: 0 }
     } finally {
@@ -242,7 +243,7 @@ export function useFloorplanStaDb({
         })
       }
     } catch (e) {
-      setStaError(e instanceof Error ? e.message : 'STA 버전 전환 실패')
+      setStaError(e instanceof Error ? e.message : i18n.t('STA 버전 전환 실패'))
     } finally {
       setStaLoading(false)
     }

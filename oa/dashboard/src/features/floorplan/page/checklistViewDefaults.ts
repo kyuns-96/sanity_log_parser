@@ -8,6 +8,7 @@ import {
   type ChecklistViewConfig,
   type FloorplanScene,
 } from '../floorplanApi'
+import i18n from '@/lib/i18n'
 
 export function buildDefaultChecklistViewForItem(params: {
   itemId: string
@@ -40,7 +41,7 @@ export function buildDefaultChecklistViewForItem(params: {
     if (itemId === 'chk_data_chain_mem') {
       return {
         ...base,
-        caption: 'Data chain · Memory & Instance 배치',
+        caption: i18n.t('Data chain · Memory & Instance 배치'),
         colorBy: 'kind',
         layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: true, datapaths: true, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
@@ -49,7 +50,7 @@ export function buildDefaultChecklistViewForItem(params: {
     if (itemId === BIST_CHECKLIST_ITEM_ID) {
       return {
         ...base,
-        caption: 'Memory BIST Group 배치',
+        caption: i18n.t('Memory BIST Group 배치'),
         colorBy: sc?.bist_summary?.length ? 'bist' : 'kind',
         layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: true, labels: true, pins: false, pinLabels: false, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,
@@ -83,7 +84,7 @@ export function buildDefaultChecklistViewForItem(params: {
       })
       return {
         ...base,
-        caption: 'CMU · Clock 배치',
+        caption: i18n.t('CMU · Clock 배치'),
         colorBy: 'kind',
         moduleLayers: cmuLayers,
         selectedInst: '',
@@ -129,7 +130,7 @@ export function buildDefaultChecklistViewForItem(params: {
     if (itemId === 'chk_macro_screenshots') {
       return {
         ...base,
-        caption: '전체 Hard Macro 위치',
+        caption: i18n.t('전체 Hard Macro 위치'),
         colorBy: 'kind',
         layers: { cellOutline: true, density: false, halo: true, bounds: false, notches: true, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: false,

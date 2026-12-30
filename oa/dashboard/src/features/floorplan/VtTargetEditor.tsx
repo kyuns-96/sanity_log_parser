@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, X } from 'lucide-react'
 import { StableLabel } from '@/components/ui/stable-label'
 import { DEFAULT_VT_TARGET_LVT_PCT, computeVtTargetThresholds, formatVtPct } from './densityMap'
+import { useTranslation } from 'react-i18next'
 
 function normalizeVtTargetVal(raw: number | null | undefined): number | null {
   if (raw === null || raw === undefined || !Number.isFinite(raw)) return null
@@ -148,6 +149,7 @@ export function VtTargetControl({
   stopKeyPropagation = false,
   compact = false,
 }: VtTargetControlProps) {
+  const { t } = useTranslation()
   const [localSliderPct, setLocalSliderPct] = useState<number | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   const rafRef = useRef<number | null>(null)
@@ -234,10 +236,10 @@ export function VtTargetControl({
         <span className="fp-vt-target-lbl" title={labelTitle}>
           {label}
           {!thresholds.isCustomTarget && !effectiveDirty && (
-            <em className="fp-vt-target-default-tag">기본</em>
+            <em className="fp-vt-target-default-tag">{t('기본')}</em>
           )}
           {effectiveDirty && (
-            <em className="fp-vt-target-preview-tag">미리보기</em>
+            <em className="fp-vt-target-preview-tag">{t('미리보기')}</em>
           )}
         </span>
         <div className="fp-vt-target-ctrl">
@@ -251,11 +253,11 @@ export function VtTargetControl({
             <button
               type="button"
               className="fp-vt-target-clear"
-              aria-label="목표 LVT 미리보기 되돌리기"
+              aria-label={t('목표 LVT 미리보기 되돌리기')}
               title={
                 savedTarget != null
-                  ? `저장된 블록 목표(${formatVtPct(savedTarget)}%)로 되돌리기`
-                  : `기본값(${DEFAULT_VT_TARGET_LVT_PCT}%)으로 되돌리기`
+                  ? t('저장된 블록 목표({{savedTarget}}%)로 되돌리기', { savedTarget: formatVtPct(savedTarget) })
+                  : t('기본값({{defaultVtTargetLvtPct}}%)으로 되돌리기', { defaultVtTargetLvtPct: DEFAULT_VT_TARGET_LVT_PCT })
               }
               disabled={vtTargetSaving}
               onMouseDown={e => e.preventDefault()}
@@ -268,8 +270,8 @@ export function VtTargetControl({
               <button
                 type="button"
                 className="fp-vt-target-clear"
-                aria-label="블록 목표 LVT 초기화"
-                title={`저장된 블록 목표 해제 (기본 ${DEFAULT_VT_TARGET_LVT_PCT}%로 복귀)`}
+                aria-label={t('블록 목표 LVT 초기화')}
+                title={t('저장된 블록 목표 해제 (기본 {{defaultVtTargetLvtPct}}%로 복귀)', { defaultVtTargetLvtPct: DEFAULT_VT_TARGET_LVT_PCT })}
                 disabled={vtTargetSaving}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => void commitVtTarget(null)}
@@ -289,7 +291,7 @@ export function VtTargetControl({
                 void commitVtTarget(val)
               }}
             >
-              <StableLabel reserve="저장됨">{vtTargetSaving ? '…' : vtTargetSavedFlash && !effectiveDirty ? '저장됨' : '저장'}</StableLabel>
+              <StableLabel reserve={t('저장됨')}>{vtTargetSaving ? '…' : vtTargetSavedFlash && !effectiveDirty ? t('저장됨') : t('저장')}</StableLabel>
             </button>
           )}
         </div>
@@ -305,7 +307,7 @@ export function VtTargetControl({
           <span
             className="fp-vt-slider-saved-mark"
             style={{ left: `${pctToTrackRatio(savedMarkPct)}%` }}
-            title={savedTarget != null ? `저장된 블록 목표 ${formatVtPct(savedTarget)}%` : `기본 목표 ${DEFAULT_VT_TARGET_LVT_PCT}%`}
+            title={savedTarget != null ? t('저장된 블록 목표 {{savedTarget}}%', { savedTarget: formatVtPct(savedTarget) }) : t('기본 목표 {{defaultVtTargetLvtPct}}%', { defaultVtTargetLvtPct: DEFAULT_VT_TARGET_LVT_PCT })}
             aria-hidden="true"
           />
         )}
@@ -313,7 +315,7 @@ export function VtTargetControl({
           <span
             className="fp-vt-slider-actual-mark"
             style={{ left: `${pctToTrackRatio(validActualPct)}%` }}
-            title={`현재 평균 LVT ${formatVtPct(validActualPct)}%`}
+            title={t('현재 평균 LVT {{validActualPct}}%', { validActualPct: formatVtPct(validActualPct) })}
             aria-hidden="true"
           />
         )}
@@ -323,9 +325,9 @@ export function VtTargetControl({
           max={100}
           step={1}
           className="fp-vt-slider-input"
-          aria-label="블록 목표 LVT 비율 (%)"
+          aria-label={t('블록 목표 LVT 비율 (%)')}
           aria-valuetext={`${formatVtPct(displayPct)}%`}
-          title={sliderTitle ?? `슬라이더를 움직여 목표 LVT 기준을 실시간으로 조절합니다 (현재 ${formatVtPct(displayPct)}%)`}
+          title={sliderTitle ?? t('슬라이더를 움직여 목표 LVT 기준을 실시간으로 조절합니다 (현재 {{displayPct}}%)', { displayPct: formatVtPct(displayPct) })}
           value={Math.max(1, Math.min(100, displayPct))}
           disabled={vtTargetSaving}
           onPointerDown={() => setIsDragging(true)}

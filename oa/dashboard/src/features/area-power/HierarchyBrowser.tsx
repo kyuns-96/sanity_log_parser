@@ -11,6 +11,8 @@ import { EffectiveFormulaHint, type LiveEpsItem } from './EffectiveFormulaHint'
 import { columnWidth, INSTANCE_MIN, PANE_MIN, stateWidth, valueWidth } from './comparison/columnWidths'
 import { AREA_THRESHOLD, DEFAULT_COLUMNS, DEFAULT_MIN_AREA, MAX_COLUMNS, METRIC_CATALOG, METRIC_GROUPS, metricDef, type MetricDef } from './metricCatalog'
 import { integerCell, numericCell, textCell, type ExportCell, type ExportCellTone, type ExportColumn, type ExportTable } from './tableExport'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export type HierarchyItem = { path: string; parent_path: string | null; depth: number; area: unknown; logic_area?: unknown; power_mw: unknown }
 export type ResultGroup = { id: string; baselinePaths: string[]; currentPaths: string[]; metrics: Record<string, TrackingRecord['payload']> }
@@ -25,8 +27,8 @@ type Line = { kind: 'row'; row: BrowserRow; depth: number; parent: string; paren
 // Amounts show Δ and Effective/raw Δ%; shares (Vth, drive, CTS) show the percentage-point change.
 const fieldsOf = (metric: MetricDef, pctField: 'effective_pct' | 'relative_change_pct' = 'effective_pct'): [Field, string][] =>
   metric.ratio
-    ? [['baseline', '기준'], ['current', '현재'], ['pct_point_change', 'Δ%p']]
-    : [['baseline', '기준'], ['current', '현재'], ['delta', 'Δ'], [pctField, pctField === 'effective_pct' ? 'Eff. Δ%' : 'Δ%']]
+    ? [['baseline', i18n.t('기준')], ['current', i18n.t('현재')], ['pct_point_change', 'Δ%p']]
+    : [['baseline', i18n.t('기준')], ['current', i18n.t('현재')], ['delta', 'Δ'], [pctField, pctField === 'effective_pct' ? 'Eff. Δ%' : 'Δ%']]
 const PCT_FIELDS: Field[] = ['effective_pct', 'relative_change_pct']
 const changeFields = (metric: MetricDef): Field[] => metric.ratio ? ['pct_point_change'] : [...PCT_FIELDS, 'delta']
 const unitOf = (metric: MetricDef) => metric.unit && metric.unit !== 'GE' ? ` ${metric.unit}` : ''
@@ -49,14 +51,14 @@ const HIGH_POWER_RATIO_METRICS = new Set([
 ])
 const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct', 'fp_comb_util_pct', 'fp_ff_util_pct'])
 const RATIO_REASON_LABEL: Record<string, string> = {
-  library_or_classification_mapping_unconfirmed: '참고용 · library/분류 기준 미확인 또는 다름',
-  structural_metadata_unknown_or_different: '참고용 · 구조 메타데이터 미확인 또는 다름',
-  floorplan_source_different: '참고용 · 양쪽 Floorplan 산출 소스 다름 (cell_pack vs module_regions)',
-  floorplan_not_linked: '연동된 Floorplan 없음',
-  module_not_in_floorplan: 'Floorplan에 해당 모듈 배치 데이터 없음',
+  get library_or_classification_mapping_unconfirmed() { return i18n.t('참고용 · library/분류 기준 미확인 또는 다름') },
+  get structural_metadata_unknown_or_different() { return i18n.t('참고용 · 구조 메타데이터 미확인 또는 다름') },
+  get floorplan_source_different() { return i18n.t('참고용 · 양쪽 Floorplan 산출 소스 다름 (cell_pack vs module_regions)') },
+  get floorplan_not_linked() { return i18n.t('연동된 Floorplan 없음') },
+  get module_not_in_floorplan() { return i18n.t('Floorplan에 해당 모듈 배치 데이터 없음') },
 }
-const MARK_LABEL: Record<string, string> = { unexpected: '이상', needs_review: '확인', expected: '설명됨', minor: '미미' }
-const stateLabel: Record<string, string> = { comparable: '비교', contextual: '조건 차이', unavailable: '불가', pending: '실행 전' }
+const MARK_LABEL: Record<string, string> = { get unexpected() { return i18n.t('이상') }, get needs_review() { return i18n.t('확인') }, get expected() { return i18n.t('설명됨') }, get minor() { return i18n.t('미미') } }
+const stateLabel: Record<string, string> = { get comparable() { return i18n.t('비교') }, get contextual() { return i18n.t('조건 차이') }, get unavailable() { return i18n.t('불가') }, get pending() { return i18n.t('실행 전') } }
 
 // A nested row shows only its path below the displayed parent on the same
 // side (normally the next hierarchy level). Search results keep full paths.
@@ -114,7 +116,7 @@ function reasonOf(row: BrowserRow, hasResult: boolean) {
   const keys = isAreaOnlyPowerRow(row) ? ['total_area'] : ['total_area', 'pwr_all_total_mw']
   const notes = keys.map(metric => {
     const reason = text(row.result?.metrics[metric]?.reason).replace(/^policy_unconfigured( · 정상 판정 아님)?$/, '')
-    return reason || (!row.result ? hasResult ? '결과 없음' : row.baselinePaths.length && row.currentPaths.length ? '비교 실행 전' : '대응 미지정' : '')
+    return reason || (!row.result ? hasResult ? i18n.t('결과 없음') : row.baselinePaths.length && row.currentPaths.length ? i18n.t('비교 실행 전') : i18n.t('대응 미지정') : '')
   })
   if (notes.length === 1) return notes[0]
   return notes[0] === notes[1] ? notes[0] : notes.map((note, index) => note && `${index ? 'Power' : 'Area'} ${note}`).filter(Boolean).join(' · ')
@@ -171,7 +173,8 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   /** Deep-link a hierarchy path to Floorplan Review. */
   onOpenFloorplan?: (path: string) => void
 }) {
-  const sideName = (side: 'baseline' | 'current') => `${side === 'baseline' ? '기준' : '현재'}${labels[side] ? ` · ${labels[side]}` : ''}`
+  const { t } = useTranslation()
+  const sideName = (side: 'baseline' | 'current') => `${side === 'baseline' ? t('기준') : t('현재')}${labels[side] ? ` · ${labels[side]}` : ''}`
   const displayMetric = (metric: MetricDef) => gateBases && metric.id.endsWith('_area')
     ? { ...metric, label: metric.label.replace(/area$/i, 'Gate Count'), unit: 'GE' } : metric
   const metrics = columns.map(id => metricDef.get(id)).filter((metric): metric is MetricDef => !!metric).map(displayMetric)
@@ -188,7 +191,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   const [maximized, setMaximized] = useState(false)
   const singlePctField: 'effective_pct' | 'relative_change_pct' = changeMode === 'pct' ? 'relative_change_pct' : 'effective_pct'
   const activeChangeOf = (metric: MetricDef): [Field, string] =>
-    metric.ratio ? ['pct_point_change', 'Δ%p'] : changeMode === 'abs' ? ['delta', 'Δ'] : changeMode === 'pct' ? ['relative_change_pct', '단순 Δ%'] : ['effective_pct', 'Effective Δ%']
+    metric.ratio ? ['pct_point_change', 'Δ%p'] : changeMode === 'abs' ? ['delta', 'Δ'] : changeMode === 'pct' ? ['relative_change_pct', t('단순 Δ%')] : ['effective_pct', 'Effective Δ%']
   function switchChangeMode(val: ChangeMode) {
     setChangeMode(val)
     const targetField = val === 'abs' ? 'delta' : val === 'pct' ? 'relative_change_pct' : 'effective_pct'
@@ -504,18 +507,18 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         if (isContextual) toneClass += ' ratio-contextual'
         const bText = percent(value(row, metric.id, 'baseline'))
         const cText = percent(value(row, metric.id, 'current'))
-        const hintParts: string[] = [`기준 ${bText} → 현재 ${cText} (${label}%p)`]
+        const hintParts: string[] = [t('기준 {{bText}} → 현재 {{cText}} ({{label}}%p)', { bText, cText, label })]
         if (minorShift) {
-          hintParts.push(ppFrac.n === 0n ? '변화 없음' : '1%p 미만 미세 변동')
+          hintParts.push(ppFrac.n === 0n ? t('변화 없음') : t('1%p 미만 미세 변동'))
         } else if (STD_UTIL_RATIO_METRICS.has(metric.id)) {
-          hintParts.push(direction > 0 ? '배치 밀도(STD Util) 증가' : '배치 밀도(STD Util) 감소')
+          hintParts.push(direction > 0 ? t('배치 밀도(STD Util) 증가') : t('배치 밀도(STD Util) 감소'))
         } else if (LOW_POWER_RATIO_METRICS.has(metric.id)) {
-          hintParts.push(direction > 0 ? '저전력/저드라이브 비중 증가' : '저전력/저드라이브 비중 감소')
+          hintParts.push(direction > 0 ? t('저전력/저드라이브 비중 증가') : t('저전력/저드라이브 비중 감소'))
         } else if (HIGH_POWER_RATIO_METRICS.has(metric.id)) {
-          hintParts.push(direction > 0 ? '고전력/고드라이브 비중 증가' : '고전력/고드라이브 비중 감소')
+          hintParts.push(direction > 0 ? t('고전력/고드라이브 비중 증가') : t('고전력/고드라이브 비중 감소'))
         }
         if (isContextual) {
-          hintParts.push(RATIO_REASON_LABEL[reasonKey] || '참고용 · 조건 차이')
+          hintParts.push(RATIO_REASON_LABEL[reasonKey] || t('참고용 · 조건 차이'))
         }
         tooltip = hintParts.join(' · ')
       } else if (STD_UTIL_RATIO_METRICS.has(metric.id) && reasonKey) {
@@ -528,7 +531,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         const fpSource = (mResult?.evidence as Record<string, unknown> | undefined)?.floorplan_source as Record<string, unknown> | undefined
         const sideSrc = text(fpSource?.[field])
         if (raw != null && raw !== '' && numVal != null && denVal != null) {
-          const kindLabel = metric.id === 'std_self_util_pct' ? '자체 STD' : '구역 전체 STD'
+          const kindLabel = metric.id === 'std_self_util_pct' ? t('자체 STD') : t('구역 전체 STD')
           tooltip = `${percent(raw)} · ${kindLabel} ${format(numVal)} / Placeable ${format(denVal)} µm²${sideSrc ? ` (${sideSrc})` : ''}`
         } else {
           const reasonKey = text(mResult?.reason)
@@ -550,8 +553,8 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         const u = unitOf(metric)
         const rawPctText = percent(value(row, metric.id, 'relative_change_pct'))
         tooltip = field === 'effective_pct'
-          ? `Effective Δ% ${fracToApproxPct(scale.dampedPct)} · 단순 Δ% ${rawPctText} · Δ ${direction > 0 ? '+' : ''}${rawDelta}${u} · 루트 비중 ${fracToApproxPct(scale.rootSharePct).replace(/^\+/, '')}${isNoise ? ' (미소 변화 완충)' : ''}`
-          : `Δ ${direction > 0 ? '+' : ''}${rawDelta}${u} · Effective Δ% ${fracToApproxPct(scale.dampedPct)} · 루트 비중 ${fracToApproxPct(scale.rootSharePct).replace(/^\+/, '')}${isNoise ? ' (미소 변화 완충)' : ''}`
+          ? t('Effective Δ% {{dampedPct}} · 단순 Δ% {{rawPctText}} · Δ {{direction}}{{rawDelta}}{{value}} · 루트 비중 {{rootSharePct}}{{isNoise}}', { dampedPct: fracToApproxPct(scale.dampedPct), rawPctText, direction: direction > 0 ? '+' : '', rawDelta, value: u, rootSharePct: fracToApproxPct(scale.rootSharePct).replace(/^\+/, ''), isNoise: isNoise ? ` ${t('(미소 변화 완충)')}` : '' })
+          : t('Δ {{direction}}{{rawDelta}}{{value}} · Effective Δ% {{dampedPct}} · 루트 비중 {{rootSharePct}}{{isNoise}}', { direction: direction > 0 ? '+' : '', rawDelta, value: u, dampedPct: fracToApproxPct(scale.dampedPct), rootSharePct: fracToApproxPct(scale.rootSharePct).replace(/^\+/, ''), isNoise: isNoise ? ` ${t('(미소 변화 완충)')}` : '' })
       }
       toneClass = isNoise ? ' noise-muted' : direction > 0 ? ' up' : direction < 0 ? ' down' : ''
     }
@@ -574,7 +577,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
       for (const metric of metrics) for (const field of mode === 'split' ? ['baseline', 'current', ...changeFields(metric)] as Field[] : fieldsOf(metric).flatMap(([field]) => field === 'effective_pct' ? PCT_FIELDS : [field])) note(`${metric.id}.${field}`, valueWidth(cellText(line.row, metric, field)))
     }
     return result
-  }, [lines, columns.join('\n'), mode, hasResult, gateBases])
+  }, [lines, columns.join('\n'), mode, hasResult, gateBases, t])
   const widthOf = (metric: MetricDef, field: Field, label: string) => columnWidth(label, longest.get(`${metric.id}.${field}`) || 0)
   const widestOf = (metric: MetricDef, fields: readonly Field[], label: string) => Math.max(...fields.map(field => widthOf(metric, field, label)))
   // Both panes use one width per metric so the two sides line up.
@@ -651,17 +654,17 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
 
   const exportMetaRows = (): [string, string][] => {
     const rowsMeta: [string, string][] = [
-      ['현재', runLabels?.current || labels.current || '—'],
-      ['기준', runLabels?.baseline || labels.baseline || '—'],
-      ['단위', gateBases ? 'Gate Count (GE)' : 'Area'],
-      ['Area 임계값', minArea ? `≥ ${minArea}` : '전체'],
-      ['필터', [changedOnly ? '변화·미대응만' : '전체 표시', flat ? '검색 결과(전체 경로)' : '계층 트리(펼쳐진 행)'].join(' · ')],
-      ['표시 행 수', `${rowLines.length.toLocaleString()}행`],
-      ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+      [t('현재'), runLabels?.current || labels.current || '—'],
+      [t('기준'), runLabels?.baseline || labels.baseline || '—'],
+      [t('단위'), gateBases ? 'Gate Count (GE)' : 'Area'],
+      [t('Area 임계값'), minArea ? `≥ ${minArea}` : t('전체')],
+      [t('필터'), [changedOnly ? t('변화·미대응만') : t('전체 표시'), flat ? t('검색 결과(전체 경로)') : t('계층 트리(펼쳐진 행)')].join(' · ')],
+      [t('표시 행 수'), t('{{count}}행', { count: rowLines.length.toLocaleString() })],
+      [t('내보낸 시각'), new Date().toLocaleString(i18n.language)],
     ]
     if (gateBases) {
-      rowsMeta.push(['기준 Gate Count 환산', gateBases.baseline.note])
-      rowsMeta.push(['현재 Gate Count 환산', gateBases.current.note])
+      rowsMeta.push([t('기준 Gate Count 환산'), gateBases.baseline.note])
+      rowsMeta.push([t('현재 Gate Count 환산'), gateBases.current.note])
     }
     return rowsMeta
   }
@@ -674,8 +677,8 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     const indent = flat ? '' : '  '.repeat(line.depth)
     const suffix = [
       name && baseName && name !== baseName ? `← ${baseName}` : '',
-      !row.currentPaths.length ? '[현재 없음]' : '',
-      !row.baselinePaths.length ? '[기준 없음]' : '',
+      !row.currentPaths.length ? t('[현재 없음]') : '',
+      !row.baselinePaths.length ? t('[기준 없음]') : '',
     ].filter(Boolean).join(' ')
     return `${indent}${name || baseName}${suffix ? ` ${suffix}` : ''}`
   }
@@ -684,16 +687,16 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     const hasMarks = Boolean(marks && marks.size > 0)
     if (mode === 'split') {
       const cols: ExportColumn[] = [
-        { header: '기준 Instance', kind: 'text' },
-        ...metrics.map(m => ({ header: `${m.label}${metricUnitLabel(m)} · 기준`, kind: metricColKind(m, 'baseline') })),
+        { header: t('기준 Instance'), kind: 'text' },
+        ...metrics.map(m => ({ header: t('{{label}}{{metricUnitLabel}} · 기준', { label: m.label, metricUnitLabel: metricUnitLabel(m) }), kind: metricColKind(m, 'baseline') })),
         ...metrics.map(m => {
           const [f, lbl] = activeChangeOf(m)
           return { header: `${m.label} · ${lbl}`, kind: metricColKind(m, f) }
         }),
-        { header: '현재 Instance', kind: 'text' },
-        ...metrics.map(m => ({ header: `${m.label}${metricUnitLabel(m)} · 현재`, kind: metricColKind(m, 'current') })),
-        { header: '상태', kind: 'text' },
-        ...(hasMarks ? [{ header: 'AI 판정', kind: 'text' as const }] : []),
+        { header: t('현재 Instance'), kind: 'text' },
+        ...metrics.map(m => ({ header: t('{{label}}{{metricUnitLabel}} · 현재', { label: m.label, metricUnitLabel: metricUnitLabel(m) }), kind: metricColKind(m, 'current') })),
+        { header: t('상태'), kind: 'text' },
+        ...(hasMarks ? [{ header: t('AI 판정'), kind: 'text' as const }] : []),
       ]
       const rowsData: ExportCell[][] = rowLines.map(line => {
         const { row } = line
@@ -704,16 +707,16 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         const state = stateOf(row)
         const verdict = marks?.get(row.result?.id || row.key)
         return [
-          textCell(baseName || '기준 없음', baseName ? undefined : 'muted'),
+          textCell(baseName || t('기준 없음'), baseName ? undefined : 'muted'),
           ...metrics.map(m => row.baselinePaths.length ? exportMetricCell(row, m, 'baseline') : textCell('')),
           ...metrics.map(m => exportMetricCell(row, m, activeChangeOf(m)[0])),
-          textCell(currName || '현재 없음', currName ? undefined : 'muted'),
+          textCell(currName || t('현재 없음'), currName ? undefined : 'muted'),
           ...metrics.map(m => row.currentPaths.length ? exportMetricCell(row, m, 'current') : textCell('')),
           textCell(stateLabel[state] || state),
           ...(hasMarks ? [textCell(verdict ? (MARK_LABEL[verdict] || verdict) : '')] : []),
         ]
       })
-      return { sheetName: '비교표', filenameBase: exportFilenameBase(), columns: cols, rows: rowsData }
+      return { sheetName: t('비교표'), filenameBase: exportFilenameBase(), columns: cols, rows: rowsData }
     }
 
     const cols: ExportColumn[] = [
@@ -722,8 +725,8 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         header: `${m.label}${f === 'baseline' || f === 'current' || f === 'delta' ? metricUnitLabel(m) : ''} · ${lbl}`,
         kind: metricColKind(m, f),
       }))),
-      { header: '상태', kind: 'text' },
-      ...(hasMarks ? [{ header: 'AI 판정', kind: 'text' as const }] : []),
+      { header: t('상태'), kind: 'text' },
+      ...(hasMarks ? [{ header: t('AI 판정'), kind: 'text' as const }] : []),
     ]
     const rowsData: ExportCell[][] = rowLines.map(line => {
       const { row } = line
@@ -736,7 +739,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         ...(hasMarks ? [textCell(verdict ? (MARK_LABEL[verdict] || verdict) : '')] : []),
       ]
     })
-    return { sheetName: '비교표', filenameBase: exportFilenameBase(), columns: cols, rows: rowsData }
+    return { sheetName: t('비교표'), filenameBase: exportFilenameBase(), columns: cols, rows: rowsData }
   }
 
   const buildHierarchyExportTable = (): ExportTable => {
@@ -745,26 +748,26 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     const hasReasons = reasons.some(Boolean)
     const metricFieldsForExport = (metric: MetricDef): [Field, string][] =>
       metric.ratio
-        ? [['baseline', '기준 (%)'], ['current', '현재 (%)'], ['pct_point_change', 'Δ%p']]
+        ? [['baseline', t('기준 (%)')], ['current', t('현재 (%)')], ['pct_point_change', 'Δ%p']]
         : [
-            ['baseline', `기준${metricUnitLabel(metric)}`],
-            ['current', `현재${metricUnitLabel(metric)}`],
+            ['baseline', t('기준{{metric}}', { metric: metricUnitLabel(metric) })],
+            ['current', t('현재{{metric}}', { metric: metricUnitLabel(metric) })],
             ['delta', `Δ${metricUnitLabel(metric)}`],
             ['effective_pct', 'Eff. Δ%'],
-            ['relative_change_pct', '단순 Δ%'],
+            ['relative_change_pct', t('단순 Δ%')],
           ]
     const cols: ExportColumn[] = [
       ...(!flat ? [{ header: 'Depth', kind: 'integer' as const }] : []),
       { header: 'Instance', kind: 'text' },
-      { header: '현재 경로', kind: 'text' },
-      { header: '기준 경로', kind: 'text' },
+      { header: t('현재 경로'), kind: 'text' },
+      { header: t('기준 경로'), kind: 'text' },
       ...metrics.flatMap(m => metricFieldsForExport(m).map(([f, lbl]) => ({
         header: `${m.label} · ${lbl}`,
         kind: metricColKind(m, f),
       }))),
-      { header: '상태', kind: 'text' },
-      ...(hasMarks ? [{ header: 'AI 판정', kind: 'text' as const }] : []),
-      ...(hasReasons ? [{ header: '사유', kind: 'text' as const }] : []),
+      { header: t('상태'), kind: 'text' },
+      ...(hasMarks ? [{ header: t('AI 판정'), kind: 'text' as const }] : []),
+      ...(hasReasons ? [{ header: t('사유'), kind: 'text' as const }] : []),
     ]
     const rowsData: ExportCell[][] = rowLines.map((line, idx) => {
       const { row } = line
@@ -782,7 +785,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
       ]
     })
     return {
-      sheetName: '비교표',
+      sheetName: t('비교표'),
       filenameBase: exportFilenameBase(),
       columns: cols,
       rows: rowsData,
@@ -790,20 +793,20 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     }
   }
 
-  return <div className={`hierarchy-browser${maximized ? ' maximized' : ''}`} role={maximized ? 'dialog' : undefined} aria-modal={maximized || undefined} aria-label={maximized ? 'Hierarchy 크게 보기' : undefined}>
-    <div className="browser-toolbar" role="toolbar" aria-label="Hierarchy 보기">
+  return <div className={`hierarchy-browser${maximized ? ' maximized' : ''}`} role={maximized ? 'dialog' : undefined} aria-modal={maximized || undefined} aria-label={maximized ? t('Hierarchy 크게 보기') : undefined}>
+    <div className="browser-toolbar" role="toolbar" aria-label={t('Hierarchy 보기')}>
       {maximized && unitSwitch}
-      <div className="view-switch" role="group" aria-label="보기 방식">{([['single', '단일 표'], ['split', '좌우 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}</div>
+      <div className="view-switch" role="group" aria-label={t('보기 방식')}>{([['single', t('단일 표')], ['split', t('좌우 비교')]] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}</div>
       <div className="toolbar-change-group">
-        <div className="view-switch" role="group" aria-label="변화 표시">
-          {([['eff', 'Effective Δ%'], ['pct', '단순 Δ%'], ['abs', '변화 Δ']] as const).map(([val, lbl]) => (
+        <div className="view-switch" role="group" aria-label={t('변화 표시')}>
+          {([['eff', 'Effective Δ%'], ['pct', t('단순 Δ%')], ['abs', t('변화 Δ')]] as const).map(([val, lbl]) => (
             <button
               key={val}
               type="button"
               disabled={val === 'abs' && mode === 'single'}
               aria-pressed={mode === 'split' ? changeMode === val : val !== 'abs' && singlePctField === (val === 'pct' ? 'relative_change_pct' : 'effective_pct')}
               onClick={() => switchChangeMode(val)}
-              title={val === 'eff' ? '미소 분모 노이즈를 완충한 Effective Δ% 표시 및 정렬 (기본)' : val === 'pct' ? '원시 단순 상대 변화율 (C−B)/B 표시 및 정렬' : mode === 'single' ? '단일 표에는 Δ 열이 항상 함께 표시됩니다' : '절대 변화량(Δ) 표시 및 크기순 정렬'}
+              title={val === 'eff' ? t('미소 분모 노이즈를 완충한 Effective Δ% 표시 및 정렬 (기본)') : val === 'pct' ? t('원시 단순 상대 변화율 (C−B)/B 표시 및 정렬') : mode === 'single' ? t('단일 표에는 Δ 열이 항상 함께 표시됩니다') : t('절대 변화량(Δ) 표시 및 크기순 정렬')}
             >
               {lbl}
             </button>
@@ -818,34 +821,34 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         aria-expanded={choosing}
         aria-pressed={choosing}
         onClick={() => setChoosing(value => !value)}
-        title={choosing ? '열 선택 닫기 (다시 클릭 또는 Esc)' : '표시할 지표 열 선택'}
+        title={choosing ? t('열 선택 닫기 (다시 클릭 또는 Esc)') : t('표시할 지표 열 선택')}
       >
-        <Columns3 size={13} /><StableLabel reserve={`열 선택 · ${MAX_COLUMNS}`}>열 선택 · {metrics.length}</StableLabel>
+        <Columns3 size={13} /><StableLabel reserve={t('열 선택 · {{maxColumns}}', { maxColumns: MAX_COLUMNS })}>{t('열 선택 · {{maxColumns}}', { maxColumns: metrics.length })}</StableLabel>
       </Button>
-      <label className="browser-threshold" title="현재·기준 중 큰 total area가 이 값보다 작은 하위 instance를 숨깁니다. 비우면 모두 표시합니다. 루트는 항상 표시합니다."><StableLabel align="end" reserve="원본 Area ≥">{gateBases ? '원본 Area' : 'Area'} ≥</StableLabel><input type="text" inputMode="decimal" value={areaDraft} placeholder="전체" onChange={event => setAreaDraft(event.target.value)} onBlur={commitArea} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commitArea() } if (event.key === 'Escape') setAreaDraft(minArea) }} aria-invalid={areaDraft.trim() !== '' && !AREA_THRESHOLD.test(areaDraft.trim())} /></label>
-      <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(-1)} title="이전 차이 (Alt+↑)"><StepBack size={13} />이전 차이</Button>
-      <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(1)} title="다음 차이 (Alt+↓)"><StepForward size={13} />다음 차이</Button>
-      <span className="diff-count"><StableLabel align="start" reserve="표시 중 차이 9,999">표시 중 차이 {differences.toLocaleString()}</StableLabel></span>
-      <Button variant="outline" size="xs" aria-pressed={maximized} onClick={() => setMaximized(value => !value)} title={maximized ? '원래 크기 (Esc)' : '표만 화면 전체로 보기'}>{maximized ? <><Minimize2 size={13} />원래 크기</> : <><Maximize2 size={13} />크게 보기</>}</Button>
-      <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={flat || !expanded.size}><ChevronsDownUp size={14} />모두 접기</Button>
-      <TableExportActions rowCount={rowLines.length} buildCopyTable={buildHierarchyCopyTable} buildExportTable={buildHierarchyExportTable} ariaLabel="Hierarchy 비교 표 복사 및 내보내기" />
-      <label className="browser-check"><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)} />변화·미대응만</label>
-      <Button variant="ghost" size="xs" disabled={sort.key === 'size'} onClick={() => setSort(defaultSort)} title={`${gateBases ? 'Gate Count' : 'Area'} 큰 순으로 되돌리기`}>정렬 초기화</Button>
+      <label className="browser-threshold" title={t('현재·기준 중 큰 total area가 이 값보다 작은 하위 instance를 숨깁니다. 비우면 모두 표시합니다. 루트는 항상 표시합니다.')}><StableLabel align="end" reserve={t('원본 Area ≥')}>{gateBases ? t('원본 Area') : 'Area'} ≥</StableLabel><input type="text" inputMode="decimal" value={areaDraft} placeholder={t('전체')} onChange={event => setAreaDraft(event.target.value)} onBlur={commitArea} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commitArea() } if (event.key === 'Escape') setAreaDraft(minArea) }} aria-invalid={areaDraft.trim() !== '' && !AREA_THRESHOLD.test(areaDraft.trim())} /></label>
+      <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(-1)} title={t('이전 차이 (Alt+↑)')}><StepBack size={13} />{t('이전 차이')}</Button>
+      <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(1)} title={t('다음 차이 (Alt+↓)')}><StepForward size={13} />{t('다음 차이')}</Button>
+      <span className="diff-count"><StableLabel align="start" reserve={t('표시 중 차이 9,999')}>{t('표시 중 차이 {{differences}}', { differences: differences.toLocaleString() })}</StableLabel></span>
+      <Button variant="outline" size="xs" aria-pressed={maximized} onClick={() => setMaximized(value => !value)} title={maximized ? t('원래 크기 (Esc)') : t('표만 화면 전체로 보기')}>{maximized ? <><Minimize2 size={13} />{t('원래 크기')}</> : <><Maximize2 size={13} />{t('크게 보기')}</>}</Button>
+      <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={flat || !expanded.size}><ChevronsDownUp size={14} />{t('모두 접기')}</Button>
+      <TableExportActions rowCount={rowLines.length} buildCopyTable={buildHierarchyCopyTable} buildExportTable={buildHierarchyExportTable} ariaLabel={t('Hierarchy 비교 표 복사 및 내보내기')} />
+      <label className="browser-check"><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)} />{t('변화·미대응만')}</label>
+      <Button variant="ghost" size="xs" disabled={sort.key === 'size'} onClick={() => setSort(defaultSort)} title={t('{{gateBases}} 큰 순으로 되돌리기', { gateBases: gateBases ? 'Gate Count' : 'Area' })}>{t('정렬 초기화')}</Button>
       <span className="side-legend">{sideName('baseline')} <span aria-hidden="true">↔</span> {sideName('current')}</span>
-      {gateBases && <span className={`gate-count-basis${!gateBases.baseline.factor || !gateBases.current.factor ? ' is-missing' : ''}`} role="status" title={`기준 · ${gateBases.baseline.note}\n현재 · ${gateBases.current.note}`}>기준 · {gateBases.baseline.note} / 현재 · {gateBases.current.note}</span>}
-      <small>{flat ? '검색 결과 · instance 전체 경로 · ' : ''}부모 값에는 자식이 포함됩니다 · 수치 비교이며 정상/이상 판정이 아님</small>
+      {gateBases && <span className={`gate-count-basis${!gateBases.baseline.factor || !gateBases.current.factor ? ' is-missing' : ''}`} role="status" title={t('기준 · {{note}}\n현재 · {{note2}}', { note: gateBases.baseline.note, note2: gateBases.current.note })}>{t('기준 · {{note}} / 현재 · {{note2}}', { note: gateBases.baseline.note, note2: gateBases.current.note })}</span>}
+      <small>{t('{{flat}}부모 값에는 자식이 포함됩니다 · 수치 비교이며 정상/이상 판정이 아님', { flat: flat ? `${t('검색 결과 · instance 전체 경로 ·')} ` : '' })}</small>
     </div>
-    {choosing && <div className="column-chooser" role="group" aria-label="표시할 지표">
+    {choosing && <div className="column-chooser" role="group" aria-label={t('표시할 지표')}>
       <div className="chooser-header">
         <div className="chooser-title">
-          <strong>표시할 지표</strong>
-          <span className="chooser-count">{metrics.length} / {MAX_COLUMNS}개 선택</span>
-          <small>선택은 이 브라우저에만 저장됩니다 · 비율(%)은 Δ%p로 비교합니다</small>
+          <strong>{t('표시할 지표')}</strong>
+          <span className="chooser-count">{t('{{metricCount}} / {{count}}개 선택', { metricCount: metrics.length, count: MAX_COLUMNS })}</span>
+          <small>{t('선택은 이 브라우저에만 저장됩니다 · 비율(%)은 Δ%p로 비교합니다')}</small>
         </div>
         <div className="chooser-actions">
-          <Button variant="ghost" size="xs" onClick={() => onColumns(DEFAULT_COLUMNS)}>기본값 ({gateBases ? 'Logic Gate Count' : 'Logic area'} · Power)</Button>
-          <Button variant="ghost" size="xs" onClick={() => onMinArea(DEFAULT_MIN_AREA)}>Area 임계값 기본 {DEFAULT_MIN_AREA}</Button>
-          <Button variant="outline" size="xs" onClick={() => setChoosing(false)}><X size={13} />닫기</Button>
+          <Button variant="ghost" size="xs" onClick={() => onColumns(DEFAULT_COLUMNS)}>{t('기본값 ({{gateBases}} · Power)', { gateBases: gateBases ? 'Logic Gate Count' : 'Logic area' })}</Button>
+          <Button variant="ghost" size="xs" onClick={() => onMinArea(DEFAULT_MIN_AREA)}>{t('Area 임계값 기본 {{defaultMinArea}}', { defaultMinArea: DEFAULT_MIN_AREA })}</Button>
+          <Button variant="outline" size="xs" onClick={() => setChoosing(false)}><X size={13} />{t('닫기')}</Button>
         </div>
       </div>
       <div className="chooser-groups">
@@ -872,23 +875,23 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
       </div>
     </div>}
     <div className="browser-scroll">
-      <table role={flat ? 'grid' : 'treegrid'} aria-label="Instance hierarchy 비교" className={mode === 'split' ? 'split-view' : undefined} style={{ minWidth }}>
+      <table role={flat ? 'grid' : 'treegrid'} aria-label={t('Instance hierarchy 비교')} className={mode === 'split' ? 'split-view' : undefined} style={{ minWidth }}>
         {mode === 'split'
           ? <colgroup><col className="col-pane" />{metrics.map(metric => <col key={`b${metric.id}`} style={{ width: paneWidth(metric) }} />)}{metrics.map(metric => <col key={`g${metric.id}`} style={{ width: gutterWidth(metric) }} />)}<col className="col-pane" />{metrics.map(metric => <col key={`c${metric.id}`} style={{ width: paneWidth(metric) }} />)}<col className="col-state" style={{ width: stateColumn }} /></colgroup>
           : <colgroup><col className="col-instance" />{singleWidths.map((width, index) => <col key={index} style={{ width }} />)}<col className="col-state" style={{ width: stateColumn }} /></colgroup>}
         <thead>
           {mode === 'split' ? <>
-            <tr><th colSpan={1 + metrics.length} className="pane-head" title={sideName('baseline')}><span className="zone-label">{sideName('baseline')}</span></th><th colSpan={metrics.length} className="group-head gutter-head"><span className="zone-label">변화 <small>{changeMode === 'abs' ? 'Δ · 비율은 Δ%p' : changeMode === 'pct' ? '단순 Δ% · 비율은 Δ%p' : 'Effective Δ% · 비율은 Δ%p'}</small></span></th><th colSpan={2 + metrics.length} className="pane-head current-pane" title={sideName('current')}><span className="zone-label">{sideName('current')}</span></th></tr>
+            <tr><th colSpan={1 + metrics.length} className="pane-head" title={sideName('baseline')}><span className="zone-label">{sideName('baseline')}</span></th><th colSpan={metrics.length} className="group-head gutter-head"><span className="zone-label">{t('변화')} <small>{changeMode === 'abs' ? t('Δ · 비율은 Δ%p') : changeMode === 'pct' ? t('단순 Δ% · 비율은 Δ%p') : t('Effective Δ% · 비율은 Δ%p')}</small></span></th><th colSpan={2 + metrics.length} className="pane-head current-pane" title={sideName('current')}><span className="zone-label">{sideName('current')}</span></th></tr>
             <tr>
               <th className="instance-head" aria-sort={ariaSort('name')}><button type="button" onClick={() => sortBy('name')}>Instance {sortMark('name')}</button></th>
               {metrics.map(metric => sortHead(`${metric.id}.baseline`, `${metric.label}${unitOf(metric)}`))}
               {metrics.map((metric, index) => sortHead(`${metric.id}.${activeChangeOf(metric)[0]}`, `${metric.label} ${activeChangeOf(metric)[1]}`, index ? '' : 'group-start', metric.label))}
               <th className="instance-head group-start"><button type="button" onClick={() => sortBy('name')}>Instance</button></th>
               {metrics.map(metric => sortHead(`${metric.id}.current`, `${metric.label}${unitOf(metric)}`))}
-              <th className="state-head">상태</th>
+              <th className="state-head">{t('상태')}</th>
             </tr>
           </> : <>
-            <tr><th rowSpan={2} className="instance-head" aria-sort={ariaSort('name')}><button type="button" onClick={() => sortBy('name')}>Instance {sortMark('name')}</button></th>{metrics.map(metric => <th key={metric.id} colSpan={fieldsOf(metric, singlePctField).length} className="group-head">{metric.label}{unitOf(metric)}</th>)}<th rowSpan={2} className="state-head">상태</th></tr>
+            <tr><th rowSpan={2} className="instance-head" aria-sort={ariaSort('name')}><button type="button" onClick={() => sortBy('name')}>Instance {sortMark('name')}</button></th>{metrics.map(metric => <th key={metric.id} colSpan={fieldsOf(metric, singlePctField).length} className="group-head">{metric.label}{unitOf(metric)}</th>)}<th rowSpan={2} className="state-head">{t('상태')}</th></tr>
             <tr>{metrics.flatMap(metric => fieldsOf(metric, singlePctField).map(([field, label]) => sortHead(`${metric.id}.${field}`, `${metric.label} ${label}`, field === 'baseline' ? 'group-start' : '', label)))}</tr>
           </>}
         </thead>
@@ -897,10 +900,10 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
             const guides = Array.from({ length: Math.min(line.depth, 24) }, (_, index) => <span key={index} className="tree-guide" aria-hidden="true" />)
             if (line.kind === 'status') {
               const { state } = line
-              const hidden = state.hidden ? <span className="hidden-note">Area {minArea ? `< ${minArea}` : '임계값 미만'}인 하위 {state.hidden.toLocaleString()}개 숨김</span> : null
-              const message = state.loading ? <span role="status"><LoaderCircle size={13} className="spin" />하위 instance 조회 중…</span>
-                : state.error ? <span className="browser-error" role="alert">{state.error} <Button variant="ghost" size="xs" onClick={() => onRequestChildren?.(line.parent, state.rows.length)}>다시 조회</Button></span>
-                : state.rows.length < state.total ? <Button variant="ghost" size="xs" onClick={() => onRequestChildren?.(line.parent, state.rows.length)}>{(state.total - state.rows.length).toLocaleString()}개 더 보기</Button> : null
+              const hidden = state.hidden ? <span className="hidden-note">{t('Area {{minArea}}인 하위 {{count}}개 숨김', { minArea: minArea ? `< ${minArea}` : t('임계값 미만'), count: state.hidden.toLocaleString() })}</span> : null
+              const message = state.loading ? <span role="status"><LoaderCircle size={13} className="spin" />{t('하위 instance 조회 중…')}</span>
+                : state.error ? <span className="browser-error" role="alert">{state.error} <Button variant="ghost" size="xs" onClick={() => onRequestChildren?.(line.parent, state.rows.length)}>{t('다시 조회')}</Button></span>
+                : state.rows.length < state.total ? <Button variant="ghost" size="xs" onClick={() => onRequestChildren?.(line.parent, state.rows.length)}>{t('{{count}}개 더 보기', { count: (state.total - state.rows.length).toLocaleString() })}</Button> : null
               return <tr key={line.key} className="browser-status"><td colSpan={mode === 'split' ? splitColumns : singleColumns}><span className="tree-cell">{guides}<span className="tree-spacer" />{message}{hidden}</span></td></tr>
             }
             const { row } = line
@@ -910,10 +913,10 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
             const state = stateOf(row)
             const reason = reasonOf(row, hasResult)
             const diff = diffOf(row, separator)
-            const toggleButton = row.childCount ? <button type="button" tabIndex={-1} className="tree-toggle" aria-label={`${name || baseName} ${open ? '접기' : '펼치기'}`} onClick={event => { event.stopPropagation(); toggle(row) }}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button> : <span className="tree-spacer" />
+            const toggleButton = row.childCount ? <button type="button" tabIndex={-1} className="tree-toggle" aria-label={`${name || baseName} ${open ? t('접기') : t('펼치기')}`} onClick={event => { event.stopPropagation(); toggle(row) }}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button> : <span className="tree-spacer" />
             const verdict = marks?.get(row.result?.id || row.key)
-            const mark = verdict && <span className={`verdict-tag verdict-${verdict}`} title="AI 분석 판정">{MARK_LABEL[verdict] || verdict}</span>
-            const count = row.childCount > 0 && <span className="child-count" title={row.hiddenChildren ? `표시 ${row.childCount.toLocaleString()} · 임계값 미만 ${row.hiddenChildren.toLocaleString()} 숨김` : undefined}>{row.childCount.toLocaleString()}</span>
+            const mark = verdict && <span className={`verdict-tag verdict-${verdict}`} title={t('AI 분석 판정')}>{MARK_LABEL[verdict] || verdict}</span>
+            const count = row.childCount > 0 && <span className="child-count" title={row.hiddenChildren ? t('표시 {{childCount}} · 임계값 미만 {{hiddenChildren}} 숨김', { childCount: row.childCount.toLocaleString(), hiddenChildren: row.hiddenChildren.toLocaleString() }) : undefined}>{row.childCount.toLocaleString()}</span>
             const stateCell = <td className="state" title={reason || undefined}><span className={`state-dot ${state}`} aria-hidden="true" />{stateLabel[state] || state}</td>
             const attributes = { 'data-key': row.key, tabIndex: selected === row.key || (!selected && line === lines[0]) ? 0 : -1, 'aria-level': line.depth + 1, 'aria-expanded': row.childCount ? open : undefined, 'aria-selected': selected === row.key, onClick: () => setSelected(row.key), onDoubleClick: () => toggle(row), onFocus: () => setSelected(row.key) }
             if (mode === 'split') {
@@ -921,7 +924,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
               // and corresponding instances stay on the same line.
               const side = (present: boolean, label: string, paths: string[], kind: 'baseline' | 'current') => present
                 ? <><td className={`instance pane-${kind}`} title={paths.join(' + ')}><span className="tree-cell">{guides}{toggleButton}<span className="instance-name">{label}</span>{count}{kind === 'current' && mark}</span></td>{metrics.map(metric => numberCell(row, metric, kind, `pane-${kind}`))}</>
-                : <><td className={`instance void pane-${kind}`}><span className="tree-cell">{guides}{toggleButton}<span className="void-label">{kind === 'baseline' ? '기준 없음' : '현재 없음'}</span>{kind === 'current' && mark}</span></td>{metrics.map(metric => <td key={metric.id} className={`void pane-${kind}`} />)}</>
+                : <><td className={`instance void pane-${kind}`}><span className="tree-cell">{guides}{toggleButton}<span className="void-label">{kind === 'baseline' ? t('기준 없음') : t('현재 없음')}</span>{kind === 'current' && mark}</span></td>{metrics.map(metric => <td key={metric.id} className={`void pane-${kind}`} />)}</>
               return <tr key={row.key} {...attributes} className={`diff-${diff}${selected === row.key ? ' selected' : ''}`}>
                 {side(row.baselinePaths.length > 0, baseName, row.baselinePaths, 'baseline')}
                 {metrics.map((metric, index) => numberCell(row, metric, activeChangeOf(metric)[0], `${index ? '' : 'group-start '}gutter`))}
@@ -929,13 +932,13 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
                 {stateCell}
               </tr>
             }
-            const tooltip = [`${sideName('current')}: ${row.currentPaths.join(' + ') || '없음'}`, `${sideName('baseline')}: ${row.baselinePaths.join(' + ') || '없음'}`].join('\n')
+            const tooltip = [`${sideName('current')}: ${row.currentPaths.join(' + ') || t('없음')}`, `${sideName('baseline')}: ${row.baselinePaths.join(' + ') || t('없음')}`].join('\n')
             return <tr key={row.key} {...attributes} className={selected === row.key ? 'selected' : undefined}>
               <td className="instance" title={tooltip}><span className="tree-cell">{guides}{toggleButton}
                 <span className="instance-name">{name || baseName}</span>
                 {name && baseName && name !== baseName && <span className="instance-alias">← {baseName}</span>}
-                {!row.currentPaths.length && <span className="side-tag">현재 없음</span>}
-                {!row.baselinePaths.length && <span className="side-tag">기준 없음</span>}
+                {!row.currentPaths.length && <span className="side-tag">{t('현재 없음')}</span>}
+                {!row.baselinePaths.length && <span className="side-tag">{t('기준 없음')}</span>}
                 {count}{mark}
               </span></td>
               {metrics.flatMap(metric => fieldsOf(metric, singlePctField).map(([field]) => numberCell(row, metric, field, field === 'baseline' ? 'group-start' : '')))}
@@ -945,17 +948,17 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         </tbody>
       </table>
     </div>
-    {!flat && <p className="browser-keys">↑↓ 이동 · → 펼치기 · ← 접기 · Alt+↑↓ 차이 이동</p>}
+    {!flat && <p className="browser-keys">{t('↑↓ 이동 · → 펼치기 · ← 접기 · Alt+↑↓ 차이 이동')}</p>}
     {current && <dl className="browser-detail" aria-live="polite">
-      <div><dt title={sideName('current')}>{sideName('current')}</dt><dd>{current.row.currentPaths.join(' + ') || '대응 없음'}{onOpenFloorplan && current.row.currentPaths[0] && <> <Button variant="outline" size="xs" onClick={() => onOpenFloorplan(current.row.currentPaths[0])}>Floorplan에서 보기 →</Button></>}</dd></div>
-      <div><dt title={sideName('baseline')}>{sideName('baseline')}</dt><dd>{current.row.baselinePaths.join(' + ') || '대응 없음'}</dd></div>
+      <div><dt title={sideName('current')}>{sideName('current')}</dt><dd>{current.row.currentPaths.join(' + ') || t('대응 없음')}{onOpenFloorplan && current.row.currentPaths[0] && <> <Button variant="outline" size="xs" onClick={() => onOpenFloorplan(current.row.currentPaths[0])}>{t('Floorplan에서 보기 →')}</Button></>}</dd></div>
+      <div><dt title={sideName('baseline')}>{sideName('baseline')}</dt><dd>{current.row.baselinePaths.join(' + ') || t('대응 없음')}</dd></div>
       {metrics.map(metric => {
         const sc = !metric.ratio ? scaleMetrics(current.row, metric) : null
         return <div key={metric.id}><dt>{metric.label}{unitOf(metric)}</dt><dd>{metric.ratio
           ? <>{percent(value(current.row, metric.id, 'baseline'))} → {percent(value(current.row, metric.id, 'current'))} · Δ {formatSignedPercent(value(current.row, metric.id, 'pct_point_change'))}%p</>
-          : <>{amount(value(current.row, metric.id, 'baseline'), metric)} → {amount(value(current.row, metric.id, 'current'), metric)} · Δ {amount(value(current.row, metric.id, 'delta'), metric)} · {percent(value(current.row, metric.id, 'relative_change_pct'))}{sc?.dampedPct ? ` (Effective Δ% ${fracToApproxPct(sc.dampedPct)} · 비중 ${fracToApproxPct(sc.rootSharePct).replace(/^\+/, '')})` : ''}</>}</dd></div>
+          : <>{amount(value(current.row, metric.id, 'baseline'), metric)} → {amount(value(current.row, metric.id, 'current'), metric)} · Δ {amount(value(current.row, metric.id, 'delta'), metric)} · {percent(value(current.row, metric.id, 'relative_change_pct'))}{sc?.dampedPct ? ` ${t('(Effective Δ% {{dampedPct}} · 비중 {{rootSharePct}})', { dampedPct: fracToApproxPct(sc.dampedPct), rootSharePct: fracToApproxPct(sc.rootSharePct).replace(/^\+/, '') })}` : ''}</>}</dd></div>
       })}
-      {reasonOf(current.row, hasResult) && <div><dt>사유</dt><dd>{reasonOf(current.row, hasResult)}</dd></div>}
+      {reasonOf(current.row, hasResult) && <div><dt>{t('사유')}</dt><dd>{reasonOf(current.row, hasResult)}</dd></div>}
     </dl>}
   </div>
 }

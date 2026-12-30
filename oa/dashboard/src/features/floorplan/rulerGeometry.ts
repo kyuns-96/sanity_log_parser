@@ -22,6 +22,7 @@ import {
   type EffectiveMacroBox,
   type FloorplanScene,
 } from './floorplanApi'
+import i18n from '@/lib/i18n'
 
 export type Pt = [number, number]
 
@@ -225,7 +226,7 @@ export function snapRulerPoint(
     for (const [rx, ry] of pts) {
       const cd = Math.hypot(rawX - rx, rawY - ry)
       if (cd <= cornerLimit && (!bestCorner || cd < bestCorner.dist)) {
-        bestCorner = { x: rx, y: ry, dist: cd, kind: 'ruler', label: 'Ruler 끝점' }
+        bestCorner = { x: rx, y: ry, dist: cd, kind: 'ruler', label: i18n.t('Ruler 끝점') }
       }
     }
   }

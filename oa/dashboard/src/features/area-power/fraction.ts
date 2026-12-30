@@ -1,7 +1,9 @@
+import i18n from '@/lib/i18n'
+
 export type Fraction = { n: bigint; d: bigint }
 const abs = (value: bigint) => value < 0n ? -value : value
 export function fraction(n: bigint, d = 1n): Fraction {
-  if (!d) throw new RangeError('0으로 나눌 수 없습니다.')
+  if (!d) throw new RangeError(i18n.t('0으로 나눌 수 없습니다.'))
   if (d < 0n) { n = -n; d = -d }
   let a = abs(n), b = d
   while (b) { const next = a % b; a = b; b = next }

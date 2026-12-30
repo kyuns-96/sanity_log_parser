@@ -15,6 +15,8 @@ import { prefetchDashboardPage } from './routePrefetch'
 import AtlasShortcuts from './AtlasShortcuts'
 import { PAGE_KEYS } from './shortcutGuide'
 import { shortcutLabel } from '@/lib/shortcuts'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'atlas-sidebar-collapsed'
 const AUTO_COLLAPSE_PAGES = new Set(['floorplan', 'workbench'])
@@ -32,22 +34,23 @@ const withPageKey = (link: NavigationLink) => PAGE_KEYS[link.page] ? `${link.tit
 
 type NavigationLink = { title: string; path: string; page: string; icon: typeof Home }
 const navigationGroups: { id: string; title: string; links: NavigationLink[] }[] = [
-  { id: 'home', title: '공통 홈', links: [
-    { title: '홈 · 프로젝트', path: '/', page: 'home', icon: Home },
-    { title: '버전 · 자료 현황', path: '/?page=versions', page: 'versions', icon: Layers3 },
+  { id: 'home', get title() { return i18n.t('공통 홈') }, links: [
+    { get title() { return i18n.t('홈 · 프로젝트') }, path: '/', page: 'home', icon: Home },
+    { get title() { return i18n.t('버전 · 자료 현황') }, path: '/?page=versions', page: 'versions', icon: Layers3 },
   ] },
   { id: 'logs', title: 'Sanity', links: [
-    { title: 'Sanity 검토', path: '/?page=workbench', page: 'workbench', icon: BookOpen },
-    { title: 'Sanity 수신 대장', path: '/?page=review', page: 'review', icon: FolderKanban },
+    { get title() { return i18n.t('Sanity 검토') }, path: '/?page=workbench', page: 'workbench', icon: BookOpen },
+    { get title() { return i18n.t('Sanity 수신 대장') }, path: '/?page=review', page: 'review', icon: FolderKanban },
   ] },
-  { id: 'analysis', title: '분석', links: [
-    { title: 'Area · Power 비교', path: '/?page=area-power', page: 'area-power', icon: GitCompareArrows },
-    { title: 'Timing · STA 분석', path: '/?page=timing', page: 'timing', icon: Timer },
-    { title: 'Floorplan 리뷰', path: '/?page=floorplan', page: 'floorplan', icon: LayoutGrid },
+  { id: 'analysis', get title() { return i18n.t('분석') }, links: [
+    { get title() { return i18n.t('Area · Power 비교') }, path: '/?page=area-power', page: 'area-power', icon: GitCompareArrows },
+    { get title() { return i18n.t('Timing · STA 분석') }, path: '/?page=timing', page: 'timing', icon: Timer },
+    { get title() { return i18n.t('Floorplan 리뷰') }, path: '/?page=floorplan', page: 'floorplan', icon: LayoutGrid },
   ] },
 ]
 const links = navigationGroups.flatMap(group => group.links)
 export default function AtlasShell({ children, navigatingPage }: { children: ReactNode; navigatingPage?: string | null }) {
+  const { t } = useTranslation()
   const atlas = useAtlas()!
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
@@ -98,7 +101,7 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
     setHoveredRailItem(null)
   }, [])
 
-  const sidebarToggleLabel = `${isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'} (${shortcutLabel('mod+B')})`
+  const sidebarToggleLabel = `${isSidebarCollapsed ? t('사이드바 펼치기') : t('사이드바 접기')} (${shortcutLabel('mod+B')})`
   const logout = async () => { if (await auth.logout()) await navigate('/', undefined, true) }
   if (!auth.session || auth.session.auth_method === 'sso' && !auth.session.authorization_ready) return <DashboardLogin config={auth.config} session={auth.session} checking={auth.checking} signingOut={auth.signingOut} error={auth.error} accountProblem={auth.accountProblem} onToken={auth.loginWithToken} onRetry={auth.retry} onLogout={logout} />
   const isAdmin = auth.session.is_admin
@@ -111,21 +114,21 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
   const params = new URLSearchParams(atlas.routeSearch)
   const page = params.get('page') || 'home'
   const current = links.find(link => link.page === page)
-  const pageTitle = current?.title || (page === 'admin' ? '서비스 · 권한 관리' : '홈 · 프로젝트')
-  const modeLabel = auth.session.auth_method === 'local_token' ? '로컬 모드' : '회사 SSO · 권한 적용'
-  const logoutLabel = '로그아웃'
-  const go = (path: string) => { close(); hideRailTooltip(); setError(''); void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : '화면을 열지 못했습니다.')) }
-  return <div className={`atlas-shell${isSidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-page={page}><a className="skip-link" href="#atlas-content">본문으로 건너뛰기</a>
-    {mobile && <button className="atlas-scrim" aria-label="메뉴 닫기" onClick={close} />}
-    <aside className={`atlas-sidebar${mobile ? ' is-open' : ''}`} id="atlas-menu" ref={sidebarRef} aria-label="Design Atlas 탐색" role={isMobile && mobile ? 'dialog' : undefined} aria-modal={isMobile && mobile || undefined} inert={isMobile && !mobile}>
+  const pageTitle = current?.title || (page === 'admin' ? t('서비스 · 권한 관리') : t('홈 · 프로젝트'))
+  const modeLabel = auth.session.auth_method === 'local_token' ? t('로컬 모드') : t('회사 SSO · 권한 적용')
+  const logoutLabel = t('로그아웃')
+  const go = (path: string) => { close(); hideRailTooltip(); setError(''); void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : t('화면을 열지 못했습니다.'))) }
+  return <div className={`atlas-shell${isSidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-page={page}><a className="skip-link" href="#atlas-content">{t('본문으로 건너뛰기')}</a>
+    {mobile && <button className="atlas-scrim" aria-label={t('메뉴 닫기')} onClick={close} />}
+    <aside className={`atlas-sidebar${mobile ? ' is-open' : ''}`} id="atlas-menu" ref={sidebarRef} aria-label={t('Design Atlas 탐색')} role={isMobile && mobile ? 'dialog' : undefined} aria-modal={isMobile && mobile || undefined} inert={isMobile && !mobile}>
       <div
         className="atlas-brand-row"
-        onMouseEnter={event => showRailTooltip('Design Atlas 홈', event.currentTarget)}
+        onMouseEnter={event => showRailTooltip(t('Design Atlas 홈'), event.currentTarget)}
         onMouseLeave={hideRailTooltip}
-        onFocus={event => showRailTooltip('Design Atlas 홈', event.currentTarget)}
+        onFocus={event => showRailTooltip(t('Design Atlas 홈'), event.currentTarget)}
         onBlur={hideRailTooltip}
         onClick={event => { if (event.target instanceof Element && event.target.closest('a') && !event.button && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) { event.preventDefault(); go('/') } }}
-      ><WorkspaceBrand href={atlas.href('/')} /><button className="atlas-mobile" onClick={close} aria-label="메뉴 닫기"><X size={20} /></button></div>
+      ><WorkspaceBrand href={atlas.href('/')} /><button className="atlas-mobile" onClick={close} aria-label={t('메뉴 닫기')}><X size={20} /></button></div>
       <button
         type="button"
         className="atlas-sidebar-toggle"
@@ -139,11 +142,11 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
         aria-label={sidebarToggleLabel}
         title={isSidebarCollapsed ? undefined : sidebarToggleLabel}
       >{isSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button>
-      <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{visibleNavGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={`${group.title} 메뉴`}>
+      <nav aria-label={t('업무 메뉴')} onScroll={hideRailTooltip}>{visibleNavGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={t('{{title}} 메뉴', { title: group.title })}>
         {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} className={navigatingPage === link.page ? 'is-navigating' : undefined} aria-busy={navigatingPage === link.page || undefined} aria-current={page === link.page ? 'page' : undefined} title={isSidebarCollapsed ? undefined : withPageKey(link)} onMouseEnter={event => { prefetchDashboardPage(link.page); showRailTooltip(withPageKey(link), event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage(link.page); showRailTooltip(withPageKey(link), event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
       </section>)}
-      {isAdmin && <section className="atlas-nav-group" aria-label="관리 메뉴">
-        <a href={atlas.href('/?page=admin')} className={navigatingPage === 'admin' ? 'is-navigating' : undefined} aria-busy={navigatingPage === 'admin' || undefined} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage('admin'); showRailTooltip('서비스 · 권한 관리', event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage('admin'); showRailTooltip('서비스 · 권한 관리', event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">서비스 · 권한 관리</span></a>
+      {isAdmin && <section className="atlas-nav-group" aria-label={t('관리 메뉴')}>
+        <a href={atlas.href('/?page=admin')} className={navigatingPage === 'admin' ? 'is-navigating' : undefined} aria-busy={navigatingPage === 'admin' || undefined} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage('admin'); showRailTooltip(t('서비스 · 권한 관리'), event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage('admin'); showRailTooltip(t('서비스 · 권한 관리'), event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">{t('서비스 · 권한 관리')}</span></a>
       </section>}</nav>
       {auth.session.auth_method === 'sso' && <div className="atlas-sidebar-tools"><PersonalAiToken key={auth.session.user_id} /></div>}
       <div className="atlas-profile">
@@ -158,12 +161,12 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
         <button
           type="button"
           onClick={() => setGuideOpen(true)}
-          onMouseEnter={event => showRailTooltip('단축키 (?)', event.currentTarget)}
+          onMouseEnter={event => showRailTooltip(t('단축키 (?)'), event.currentTarget)}
           onMouseLeave={hideRailTooltip}
-          onFocus={event => showRailTooltip('단축키 (?)', event.currentTarget)}
+          onFocus={event => showRailTooltip(t('단축키 (?)'), event.currentTarget)}
           onBlur={hideRailTooltip}
-          title={isSidebarCollapsed ? undefined : '단축키 (?)'}
-          aria-label="단축키 보기"
+          title={isSidebarCollapsed ? undefined : t('단축키 (?)')}
+          aria-label={t('단축키 보기')}
         ><Keyboard size={17} aria-hidden="true" /></button>
         <button
           disabled={auth.signingOut}
@@ -189,12 +192,12 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
       openPage={go}
       toggleSidebar={toggleSidebar}
     />
-    <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><strong>{pageTitle}</strong></div></header>
+    <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label={t('메뉴 열기')} aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><strong>{pageTitle}</strong></div></header>
       <Toast tone="error" message={error} onDismiss={() => setError('')} />
       {atlas.error && <div className="atlas-message error" role="alert">{atlas.error}</div>}
-      {atlas.scope.projectId && atlas.catalog && !atlas.project && <div className="atlas-message error" role="alert">이 프로젝트는 현재 카탈로그에 없거나 접근 권한이 없습니다. 다른 범위를 선택하세요.</div>}
-      {atlas.project && atlas.scope.blockId && !atlas.block && <div className="atlas-message error" role="alert">선택한 블록이 이 프로젝트 범위에 없습니다.</div>}
-      {atlas.block && atlas.scope.versionId && !atlas.version && <div className="atlas-message error" role="alert">선택한 버전이 이 블록 범위에 없습니다.</div>}
+      {atlas.scope.projectId && atlas.catalog && !atlas.project && <div className="atlas-message error" role="alert">{t('이 프로젝트는 현재 카탈로그에 없거나 접근 권한이 없습니다. 다른 범위를 선택하세요.')}</div>}
+      {atlas.project && atlas.scope.blockId && !atlas.block && <div className="atlas-message error" role="alert">{t('선택한 블록이 이 프로젝트 범위에 없습니다.')}</div>}
+      {atlas.block && atlas.scope.versionId && !atlas.version && <div className="atlas-message error" role="alert">{t('선택한 버전이 이 블록 범위에 없습니다.')}</div>}
       <div id="atlas-content" className="atlas-content" tabIndex={-1}>{children}</div>
     </div>
   </div>

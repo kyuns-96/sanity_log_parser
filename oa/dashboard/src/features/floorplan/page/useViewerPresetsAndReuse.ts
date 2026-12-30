@@ -10,6 +10,7 @@ import { BIST_CHECKLIST_ITEM_ID, floorplanRequest, type AhbSramEntry, type Check
 import { type UserFloorplanBound } from '../boundCommands'
 import { createInitialWindowTab, type ViewerTabRecord } from './pageHelpers'
 import { buildDefaultHardMacroView } from './checklistViewDefaults'
+import { useTranslation } from 'react-i18next'
 
 export interface UseViewerPresetsAndReuseParams {
   workspace: FloorplanWorkspaceData | null
@@ -114,8 +115,9 @@ export function useViewerPresetsAndReuse({
   activateWindowTab,
   flushActiveTabSnapshot,
 }: UseViewerPresetsAndReuseParams) {
+  const { t } = useTranslation()
   async function handleApplyReusedSettings(payload: ChecklistReuseApplyPayload): Promise<RebindReport> {
-    if (!workspace) throw new Error('프로젝트 워크스페이스가 로드되지 않았습니다.')
+    if (!workspace) throw new Error(t('프로젝트 워크스페이스가 로드되지 않았습니다.'))
     const report = createEmptyRebindReport()
     setError('')
 
@@ -269,7 +271,7 @@ export function useViewerPresetsAndReuse({
       await loadWorkspace()
     }
 
-    setNotice(`설정 재활용 완료 (${payload.sourceLabel}): ${formatRebindSummary(report)}`)
+    setNotice(t('설정 재활용 완료 ({{sourceLabel}}): {{report}}', { sourceLabel: payload.sourceLabel, report: formatRebindSummary(report) }))
     return report
   }
 
@@ -338,7 +340,7 @@ export function useViewerPresetsAndReuse({
 
   async function handleSaveViewerPreset(input: SaveViewerPresetDialogInput): Promise<ViewerPreset> {
     const trimmedName = input.name.trim()
-    if (!trimmedName) throw new Error('프리셋 이름을 입력해 주세요.')
+    if (!trimmedName) throw new Error(t('프리셋 이름을 입력해 주세요.'))
     const strip = input.scope === 'shared'
     const draft = input.views && input.views.length > 0
       ? { views: input.views, activeViewIndex: input.activeViewIndex ?? 0 }
@@ -373,8 +375,8 @@ export function useViewerPresetsAndReuse({
     }
     setNotice(
       saved.scope === 'shared'
-        ? `팀 표준 뷰어 프리셋 '${saved.name}'을 저장했습니다 (프로젝트별 경로·카메라 제거됨).`
-        : `뷰어 프리셋 '${saved.name}'을 저장했습니다.`,
+        ? t('팀 표준 뷰어 프리셋 \'{{name}}\'을 저장했습니다 (프로젝트별 경로·카메라 제거됨).', { name: saved.name })
+        : t('뷰어 프리셋 \'{{name}}\'을 저장했습니다.', { name: saved.name }),
     )
     void loadViewerPresets()
     return saved
@@ -391,7 +393,7 @@ export function useViewerPresetsAndReuse({
     } else {
       setPersonalViewerPresets(prev => prev.filter(p => p.id !== preset.id))
     }
-    setNotice(`뷰어 프리셋 '${preset.name}'을 삭제했습니다.`)
+    setNotice(t('뷰어 프리셋 \'{{name}}\'을 삭제했습니다.', { name: preset.name }))
     void loadViewerPresets()
   }
 

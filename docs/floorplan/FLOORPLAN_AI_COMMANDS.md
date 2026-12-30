@@ -38,7 +38,7 @@ AI 코파일럿은 브라우저의 결정적 실행 엔진과 OA 서버의 허�
 Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라이더·편집기·조회 패널·오버레이·저장 기능**을 추가하거나 기존 동작을 변경할 때는, 구현 완료 전에 **반드시 아래 4곳을 함께 갱신**해야 합니다. 커맨드 미지원 UI 단독 추가는 금지됩니다.
 
 1. **단일 JSON 카탈로그 & 프론트엔드 스키마 (`aiCommandCatalog.json` ↔ `ai_command_catalog.json`, `command/schemaTypes.ts` · `validateAction*.ts` · `validateQueryAndEnvelope.ts` / `topCommandSchema.ts`)**
-   - `oa/dashboard/src/features/floorplan/command/aiCommandCatalog.json`과 동일 내용의 `oa/floorplan/planner/ai_command_catalog.json`에 신규 액션/쿼리 ID, 위험 등급(`tier: 0|1|2`), 한국어 스트리밍 `hint` 라벨을 등록 (`schemaConstants.ts`의 `TIER_2_TYPES`·`TIER_1_TYPES`·`ALL_ACTION_TYPES`·`ALL_QUERY_TYPES`, `catalog.py`의 `ALLOWED_*`, `aiCommandStream.ts`의 `HINT_LABELS`는 JSON 카탈로그에서 자동 로드됨)
+   - `oa/dashboard/src/features/floorplan/command/aiCommandCatalog.json`과 동일 내용의 `oa/floorplan/planner/ai_command_catalog.json`에 신규 액션/쿼리 ID, 위험 등급(`tier: 0|1|2`), 한국어 스트리밍 `hint` 라벨을 등록하고, 그 영어를 `oa/dashboard/src/locales/en/data.json`에 추가 (`schemaConstants.ts`의 `TIER_2_TYPES`·`TIER_1_TYPES`·`ALL_ACTION_TYPES`·`ALL_QUERY_TYPES`, `catalog.py`의 `ALLOWED_*`, `aiCommandStream.ts`의 `HINT_LABELS`는 JSON 카탈로그에서 자동 로드됨)
    - `command/schemaTypes.ts`의 `FloorplanAction` / `FloorplanQuery`(또는 `topCommandSchema.ts`) 유니온에 신규 타입/필드 추가 및 `validateActionView.ts`·`validateActionEdit.ts`·`validateQueryAndEnvelope.ts`의 검증기·`describeActionShort` 갱신
 2. **프론트엔드 실행기·호스트·컨텍스트 (`canvas/types.ts`, `FloorplanCanvas.tsx`, `FloorplanReviewPage.tsx`, `FloorplanSplitPane.tsx`, `command/*`, `topCommandEngine.ts`)**
    - 필요 시 `CanvasHandle` / `CanvasAuxStateSnapshot` / `PaneCommandAccessor` / `FloorplanCommandHost`에 제어·조회 메서드 연결

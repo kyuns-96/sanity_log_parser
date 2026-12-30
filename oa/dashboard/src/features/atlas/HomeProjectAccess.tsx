@@ -20,6 +20,8 @@ import type { AccessRequest, MyAccess } from '@/features/access/accessApi'
 import { accessError, requestStatus, roleLabel } from '@/features/access/accessApi'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatKoDateTime } from '@/lib/utils'
+import { useTranslation } from 'react-i18next'
+import { dataText } from '@/lib/dataText'
 
 export type ProjectPermissionStatus = 'member' | 'pending' | 'rejected' | 'read_only'
 export type ProjectFilterKind = 'all' | 'favorites' | 'member' | 'requestable' | 'pending'
@@ -138,22 +140,23 @@ export function HomeAccessSummaryBar({
   onOpenAdmin: () => void
   onRetry: () => void
 }) {
+  const { t } = useTranslation()
   const isFirstTime = !loading && counts.member === 0
   const hasProjects = counts.total > 0
 
   if (error) {
     return (
-      <section className="atlas-access-bar is-error" aria-label="내 프로젝트 권한">
+      <section className="atlas-access-bar is-error" aria-label={t('내 프로젝트 권한')}>
         <div className="atlas-access-bar-main">
           <div className="atlas-access-bar-icon is-danger" aria-hidden="true"><ShieldAlert size={18} /></div>
           <div className="atlas-access-bar-copy">
-            <strong>내 권한 정보를 불러오지 못했습니다</strong>
+            <strong>{t('내 권한 정보를 불러오지 못했습니다')}</strong>
             <p>{error}</p>
           </div>
         </div>
         <div className="atlas-actions">
           <button type="button" className="atlas-button secondary" onClick={onRetry}>
-            <RefreshCw size={14} />다시 확인
+            <RefreshCw size={14} />{t('다시 확인')}
           </button>
         </div>
       </section>
@@ -162,20 +165,20 @@ export function HomeAccessSummaryBar({
 
   if (isFirstTime) {
     const headline = !hasProjects
-      ? '등록된 프로젝트가 아직 없습니다'
+      ? t('등록된 프로젝트가 아직 없습니다')
       : counts.pending > 0
-        ? `승인 대기 중인 권한 신청이 ${counts.pending}건 있습니다`
-        : '배정된 프로젝트가 아직 없습니다'
+        ? t('승인 대기 중인 권한 신청이 {{count}}건 있습니다', { count: counts.pending })
+        : t('배정된 프로젝트가 아직 없습니다')
     const subtext = !hasProjects
       ? isAdmin
-        ? '관리 화면에서 프로젝트와 블록을 먼저 등록해 주세요.'
-        : '관리자가 프로젝트를 등록하면 이곳에서 멤버 권한을 신청할 수 있습니다.'
+        ? t('관리 화면에서 프로젝트와 블록을 먼저 등록해 주세요.')
+        : t('관리자가 프로젝트를 등록하면 이곳에서 멤버 권한을 신청할 수 있습니다.')
       : counts.pending > 0
-        ? '관리자 승인이 완료되면 해당 프로젝트의 설계 자료와 검토 화면을 조회·수정할 수 있습니다.'
-        : '설계 자료 보안 정책에 따라 프로젝트 멤버로 승인된 프로젝트만 조회·수정할 수 있습니다. 아래 목록에서 ‘권한 신청’을 눌러 요청하세요.'
+        ? t('관리자 승인이 완료되면 해당 프로젝트의 설계 자료와 검토 화면을 조회·수정할 수 있습니다.')
+        : t('설계 자료 보안 정책에 따라 프로젝트 멤버로 승인된 프로젝트만 조회·수정할 수 있습니다. 아래 목록에서 ‘권한 신청’을 눌러 요청하세요.')
 
     return (
-      <section className="atlas-access-bar is-onboarding" aria-label="내 프로젝트 권한 안내">
+      <section className="atlas-access-bar is-onboarding" aria-label={t('내 프로젝트 권한 안내')}>
         <div className="atlas-access-bar-main">
           <div className="atlas-access-bar-icon is-accent" aria-hidden="true">
             {counts.pending > 0 ? <Clock3 size={18} /> : <KeyRound size={18} />}
@@ -184,15 +187,15 @@ export function HomeAccessSummaryBar({
             <div className="atlas-access-bar-title-row">
               <strong>{headline}</strong>
               {hasProjects && (
-                <div className="atlas-access-chips" role="group" aria-label="내 권한 요약">
-                  <span className="atlas-access-pill is-neutral">배정 프로젝트 0개</span>
+                <div className="atlas-access-chips" role="group" aria-label={t('내 권한 요약')}>
+                  <span className="atlas-access-pill is-neutral">{t('배정 프로젝트 0개')}</span>
                   {counts.pending > 0 && (
                     <button
                       type="button"
                       className="atlas-access-pill is-pending is-interactive"
                       onClick={() => onOpenHistory('requests')}
                     >
-                      <Clock3 size={12} aria-hidden="true" />승인 대기 {counts.pending}건
+                      <Clock3 size={12} aria-hidden="true" />{t('승인 대기 {{count}}건', { count: counts.pending })}
                     </button>
                   )}
                   {counts.rejected > 0 && (
@@ -201,7 +204,7 @@ export function HomeAccessSummaryBar({
                       className="atlas-access-pill is-rejected is-interactive"
                       onClick={() => onOpenHistory('requests')}
                     >
-                      <XCircle size={12} aria-hidden="true" />거절 {counts.rejected}건
+                      <XCircle size={12} aria-hidden="true" />{t('거절 {{count}}건', { count: counts.rejected })}
                     </button>
                   )}
                 </div>
@@ -216,16 +219,16 @@ export function HomeAccessSummaryBar({
             className="atlas-button secondary"
             onClick={() => onOpenHistory(counts.pending > 0 || counts.rejected > 0 ? 'requests' : 'grants')}
           >
-            <ShieldCheck size={15} />내 권한 · 신청 현황
+            <ShieldCheck size={15} />{t('내 권한 · 신청 현황')}
           </button>
           {counts.requestable > 0 && (
             <button type="button" className="atlas-button" onClick={onOpenBatchRequest}>
-              <KeyRound size={15} />권한 신청
+              <KeyRound size={15} />{t('권한 신청')}
             </button>
           )}
           {!hasProjects && isAdmin && (
             <button type="button" className="atlas-button" onClick={onOpenAdmin}>
-              <Settings2 size={15} />프로젝트 등록하기
+              <Settings2 size={15} />{t('프로젝트 등록하기')}
             </button>
           )}
         </div>
@@ -234,16 +237,16 @@ export function HomeAccessSummaryBar({
   }
 
   return (
-    <section className="atlas-access-bar" aria-label="내 프로젝트 권한">
+    <section className="atlas-access-bar" aria-label={t('내 프로젝트 권한')}>
       <div className="atlas-access-bar-main">
         <div className="atlas-access-bar-icon is-success" aria-hidden="true"><ShieldCheck size={18} /></div>
         <div className="atlas-access-bar-copy">
           <div className="atlas-access-bar-title-row">
-            <strong>내 권한</strong>
+            <strong>{t('내 권한')}</strong>
             {loading ? (
-              <span className="atlas-access-pill is-neutral">권한 상태 확인 중…</span>
+              <span className="atlas-access-pill is-neutral">{t('권한 상태 확인 중…')}</span>
             ) : (
-              <div className="atlas-access-chips" role="group" aria-label="권한별 필터">
+              <div className="atlas-access-chips" role="group" aria-label={t('권한별 필터')}>
                 <button
                   type="button"
                   className={`atlas-access-pill is-member is-interactive${activeFilter === 'member' ? ' is-active' : ''}`}
@@ -251,7 +254,7 @@ export function HomeAccessSummaryBar({
                   onClick={() => onFilterChange(activeFilter === 'member' ? 'all' : 'member')}
                 >
                   <ShieldCheck size={12} aria-hidden="true" />
-                  접근 가능 {counts.member}개{counts.total > 0 && counts.member === counts.total ? ' (전체)' : ''}
+                  {t('접근 가능 {{count}}개{{member}}', { count: counts.member, member: counts.total > 0 && counts.member === counts.total ? ` ${t('(전체)')}` : '' })}
                 </button>
                 {counts.pending > 0 && (
                   <button
@@ -260,7 +263,7 @@ export function HomeAccessSummaryBar({
                     aria-pressed={activeFilter === 'pending'}
                     onClick={() => onFilterChange(activeFilter === 'pending' ? 'all' : 'pending')}
                   >
-                    <Clock3 size={12} aria-hidden="true" />승인 대기 {counts.pending}건
+                    <Clock3 size={12} aria-hidden="true" />{t('승인 대기 {{count}}건', { count: counts.pending })}
                   </button>
                 )}
                 {counts.rejected > 0 && (
@@ -269,7 +272,7 @@ export function HomeAccessSummaryBar({
                     className="atlas-access-pill is-rejected is-interactive"
                     onClick={() => onOpenHistory('requests')}
                   >
-                    <XCircle size={12} aria-hidden="true" />거절 {counts.rejected}건
+                    <XCircle size={12} aria-hidden="true" />{t('거절 {{count}}건', { count: counts.rejected })}
                   </button>
                 )}
                 {counts.requestable > 0 && (
@@ -279,12 +282,12 @@ export function HomeAccessSummaryBar({
                     aria-pressed={activeFilter === 'requestable'}
                     onClick={() => onFilterChange(activeFilter === 'requestable' ? 'all' : 'requestable')}
                   >
-                    신청 가능 {counts.requestable}개
+                    {t('신청 가능 {{count}}개', { count: counts.requestable })}
                   </button>
                 )}
               </div>
             )}
-            <span className="atlas-access-bar-hint">배정된 프로젝트 멤버만 설계 자료 조회·수정 가능</span>
+            <span className="atlas-access-bar-hint">{t('배정된 프로젝트 멤버만 설계 자료 조회·수정 가능')}</span>
           </div>
         </div>
       </div>
@@ -294,12 +297,12 @@ export function HomeAccessSummaryBar({
           className="atlas-button secondary"
           onClick={() => onOpenHistory(counts.pending > 0 || counts.rejected > 0 ? 'requests' : 'grants')}
         >
-          <ShieldCheck size={15} />내 권한 · 신청 현황
+          <ShieldCheck size={15} />{t('내 권한 · 신청 현황')}
           {(counts.totalPendingRequests > 0) && <span className="atlas-btn-count">{counts.totalPendingRequests}</span>}
         </button>
         {counts.requestable > 0 && (
           <button type="button" className="atlas-button" onClick={onOpenBatchRequest}>
-            <KeyRound size={15} />권한 신청
+            <KeyRound size={15} />{t('권한 신청')}
           </button>
         )}
       </div>
@@ -324,6 +327,7 @@ export function PermissionRequestDialog({
   onClose: () => void
   onSubmitted: (latestAccess: MyAccess, submittedNames: string[]) => void
 }) {
+  const { t } = useTranslation()
   const isSingleFocus = initialProjectId !== null
   const [expandedBatch, setExpandedBatch] = useState(!isSingleFocus)
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
@@ -416,11 +420,11 @@ export function PermissionRequestDialog({
     if (succeededIds.length > 0 && latestAccess) {
       onAccessUpdated?.(latestAccess)
       setSelectedIds(failed.map(item => item.id))
-      setPartialNotice(`${succeededNames.join(', ')} 신청은 완료되었습니다. 아래 미완료 항목만 다시 확인해 주세요.`)
+      setPartialNotice(t('{{succeededNames}} 신청은 완료되었습니다. 아래 미완료 항목만 다시 확인해 주세요.', { succeededNames: succeededNames.join(', ') }))
       setError(failed.map(item => `${item.name}: ${item.message}`).join(' / '))
       return
     }
-    setError(failed.map(item => `${item.name}: ${item.message}`).join(' / ') || '권한 신청을 처리하지 못했습니다.')
+    setError(failed.map(item => `${item.name}: ${item.message}`).join(' / ') || t('권한 신청을 처리하지 못했습니다.'))
   }
 
   const allVisibleSelected = filteredEntries.length > 0 && filteredEntries.every(e => selectedIds.includes(e.project.id))
@@ -432,21 +436,21 @@ export function PermissionRequestDialog({
         <DialogHeader>
           <DialogTitle>
             {singleEntry && !expandedBatch
-              ? `${singleEntry.project.name} 권한 신청`
-              : '프로젝트 멤버 권한 신청'}
+              ? t('{{name}} 권한 신청', { name: singleEntry.project.name })
+              : t('프로젝트 멤버 권한 신청')}
           </DialogTitle>
           <DialogDescription>
-            승인되면 선택한 프로젝트의 모든 블록에서 Floorplan·Area/Power·Timing·Sanity 자료 조회 및 검토·수정을 수행할 수 있습니다.
+            {t('승인되면 선택한 프로젝트의 모든 블록에서 Floorplan·Area/Power·Timing·Sanity 자료 조회 및 검토·수정을 수행할 수 있습니다.')}
           </DialogDescription>
         </DialogHeader>
 
         {!requestableEntries.length ? (
           <div className="atlas-access-empty">
             <CheckCircle2 size={26} />
-            <h3>신청할 수 있는 프로젝트가 없습니다</h3>
-            <p>모든 등록 프로젝트에 이미 멤버 권한이 있거나 승인 대기 중입니다.</p>
+            <h3>{t('신청할 수 있는 프로젝트가 없습니다')}</h3>
+            <p>{t('모든 등록 프로젝트에 이미 멤버 권한이 있거나 승인 대기 중입니다.')}</p>
             <div className="atlas-actions">
-              <button type="button" className="atlas-button" onClick={onClose}>닫기</button>
+              <button type="button" className="atlas-button" onClick={onClose}>{t('닫기')}</button>
             </div>
           </div>
         ) : (
@@ -454,8 +458,8 @@ export function PermissionRequestDialog({
             <div className="atlas-perm-scope-note">
               <ShieldCheck size={16} aria-hidden="true" />
               <div>
-                <strong>요청 권한: 프로젝트 멤버 (조회 · 검토 · 수정 · PoR 지정)</strong>
-                <small>배정된 프로젝트의 설계 자료만 조회할 수 있습니다.</small>
+                <strong>{t('요청 권한: 프로젝트 멤버 (조회 · 검토 · 수정 · PoR 지정)')}</strong>
+                <small>{t('배정된 프로젝트의 설계 자료만 조회할 수 있습니다.')}</small>
               </div>
             </div>
 
@@ -465,18 +469,16 @@ export function PermissionRequestDialog({
                   <div>
                     <strong>{singleEntry.project.name}</strong>
                     <small>
-                      {singleEntry.project.process ? `공정 ${singleEntry.project.process} · ` : ''}
-                      블록 {singleEntry.project.blocks.length}개
-                      {singleEntry.project.description ? ` · ${singleEntry.project.description}` : ''}
+                      {t('{{process}}블록 {{count}}개{{description}}', { process: singleEntry.project.process ? `${t('공정 {{process}} ·', { process: singleEntry.project.process })} ` : '', count: singleEntry.project.blocks.length, description: singleEntry.project.description ? ` · ${dataText(singleEntry.project.description)}` : '' })}
                     </small>
                   </div>
                   {singleEntry.status === 'rejected' && (
-                    <span className="atlas-access-pill is-rejected">이전 요청 거절됨</span>
+                    <span className="atlas-access-pill is-rejected">{t('이전 요청 거절됨')}</span>
                   )}
                 </div>
                 {singleEntry.latestRejected?.decision_reason && (
                   <p className="atlas-prev-reject-note">
-                    이전 관리자 답변: {singleEntry.latestRejected.decision_reason}
+                    {t('이전 관리자 답변: {{decisionReason}}', { decisionReason: singleEntry.latestRejected.decision_reason })}
                   </p>
                 )}
                 {otherCount > 0 && (
@@ -486,21 +488,21 @@ export function PermissionRequestDialog({
                     disabled={busy}
                     onClick={() => setExpandedBatch(true)}
                   >
-                    다른 프로젝트도 함께 신청하기 (+{otherCount}개)
+                    {t('다른 프로젝트도 함께 신청하기 (+{{count}}개)', { count: otherCount })}
                   </button>
                 )}
               </div>
             ) : (
               <div className="atlas-batch-section">
                 <div className="atlas-batch-header">
-                  <span>신청할 프로젝트 선택 <strong>{selectedIds.length} / {requestableEntries.length}</strong></span>
+                  <span>{t('신청할 프로젝트 선택')} <strong>{selectedIds.length} / {requestableEntries.length}</strong></span>
                   <button
                     type="button"
                     className="atlas-text-link"
                     disabled={busy || !filteredEntries.length}
                     onClick={toggleAllFiltered}
                   >
-                    <StableLabel reserve="선택 해제">{allVisibleSelected ? '선택 해제' : '전체 선택'}</StableLabel>
+                    <StableLabel reserve={t('선택 해제')}>{allVisibleSelected ? t('선택 해제') : t('전체 선택')}</StableLabel>
                   </button>
                 </div>
 
@@ -509,8 +511,8 @@ export function PermissionRequestDialog({
                     <Search size={14} aria-hidden="true" />
                     <input
                       type="search"
-                      aria-label="신청할 프로젝트 검색"
-                      placeholder="프로젝트 이름·공정으로 검색"
+                      aria-label={t('신청할 프로젝트 검색')}
+                      placeholder={t('프로젝트 이름·공정으로 검색')}
                       value={query}
                       disabled={busy}
                       onChange={event => setQuery(event.target.value)}
@@ -518,7 +520,7 @@ export function PermissionRequestDialog({
                   </div>
                 )}
 
-                <ul className="atlas-req-project-list" role="group" aria-label="권한 신청 대상 프로젝트">
+                <ul className="atlas-req-project-list" role="group" aria-label={t('권한 신청 대상 프로젝트')}>
                   {filteredEntries.map(entry => {
                     const checked = selectedIds.includes(entry.project.id)
                     return (
@@ -534,17 +536,15 @@ export function PermissionRequestDialog({
                             <span className="atlas-req-project-title">
                               <strong>{entry.project.name}</strong>
                               {entry.status === 'rejected' && (
-                                <em className="atlas-access-pill is-rejected">이전 거절 · 재신청</em>
+                                <em className="atlas-access-pill is-rejected">{t('이전 거절 · 재신청')}</em>
                               )}
                             </span>
                             <small>
-                              {entry.project.process ? `공정 ${entry.project.process} · ` : ''}
-                              블록 {entry.project.blocks.length}개
-                              {entry.project.description ? ` · ${entry.project.description}` : ''}
+                              {t('{{process}}블록 {{count}}개{{description}}', { process: entry.project.process ? `${t('공정 {{process}} ·', { process: entry.project.process })} ` : '', count: entry.project.blocks.length, description: entry.project.description ? ` · ${dataText(entry.project.description)}` : '' })}
                             </small>
                             {entry.latestRejected?.decision_reason && (
                               <small className="atlas-prev-reject-inline">
-                                이전 답변: {entry.latestRejected.decision_reason}
+                                {t('이전 답변: {{decisionReason}}', { decisionReason: entry.latestRejected.decision_reason })}
                               </small>
                             )}
                           </span>
@@ -553,13 +553,13 @@ export function PermissionRequestDialog({
                     )
                   })}
                   {!filteredEntries.length && (
-                    <li className="atlas-req-project-empty">검색 조건에 맞는 프로젝트가 없습니다.</li>
+                    <li className="atlas-req-project-empty">{t('검색 조건에 맞는 프로젝트가 없습니다.')}</li>
                   )}
                 </ul>
 
                 {excludedCount > 0 && (
                   <small className="atlas-excluded-hint">
-                    이미 수정 권한이 있거나 승인 대기 중인 프로젝트 {excludedCount}개는 목록에서 제외되었습니다.
+                    {t('이미 수정 권한이 있거나 승인 대기 중인 프로젝트 {{count}}개는 목록에서 제외되었습니다.', { count: excludedCount })}
                   </small>
                 )}
               </div>
@@ -570,7 +570,7 @@ export function PermissionRequestDialog({
 
             <div className="atlas-actions">
               <button type="button" className="atlas-button secondary" disabled={busy} onClick={onClose}>
-                취소
+                {t('취소')}
               </button>
               <button
                 type="submit"
@@ -578,10 +578,10 @@ export function PermissionRequestDialog({
                 disabled={busy || !selectedIds.length}
               >
                 {busy
-                  ? '신청 중…'
+                  ? t('신청 중…')
                   : selectedIds.length > 1
-                    ? `${selectedIds.length}개 프로젝트 권한 신청`
-                    : '권한 신청 보내기'}
+                    ? t('{{count}}개 프로젝트 권한 신청', { count: selectedIds.length })
+                    : t('권한 신청 보내기')}
                 <ArrowRight size={15} />
               </button>
             </div>
@@ -623,6 +623,7 @@ export function MyAccessDialog({
   onOpenAdmin: () => void
   onClose: () => void
 }) {
+  const { t } = useTranslation()
   const [tab, setTab] = useState<'grants' | 'requests'>(initialTab)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
@@ -637,7 +638,7 @@ export function MyAccessDialog({
       const proj = projectMap.get(grant.project_id)
       rows.push({
         id: grant.project_id,
-        name: proj?.name || '프로젝트 정보 없음',
+        name: proj?.name || t('프로젝트 정보 없음'),
         description: proj?.description,
         process: proj?.process,
         blockCount: proj?.blocks.length,
@@ -657,7 +658,7 @@ export function MyAccessDialog({
       }
     }
     return rows.sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-  }, [myAccess?.grants, projects, projectMap])
+  }, [myAccess?.grants, projects, projectMap, t])
 
   const orderedRequests = useMemo(() => {
     return [...accessState.sortedRequests].sort((a, b) => {
@@ -685,9 +686,9 @@ export function MyAccessDialog({
         <DialogHeader>
           <div className="atlas-access-dialog-head">
             <div>
-              <DialogTitle>내 권한 · 신청 현황</DialogTitle>
+              <DialogTitle>{t('내 권한 · 신청 현황')}</DialogTitle>
               <DialogDescription>
-                <strong>{reviewer}</strong>{userId && <> <code>{userId}</code></>} · {isAdmin ? '서비스 관리자' : 'SSO 계정'}
+                <strong>{reviewer}</strong>{userId && <> <code>{userId}</code></>} · {isAdmin ? t('서비스 관리자') : t('SSO 계정')}
               </DialogDescription>
             </div>
             <button
@@ -696,7 +697,7 @@ export function MyAccessDialog({
               disabled={refreshing || loading}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />새로고침
+              <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />{t('새로고침')}
             </button>
           </div>
         </DialogHeader>
@@ -704,14 +705,14 @@ export function MyAccessDialog({
         <div className="atlas-perm-scope-note">
           <ShieldCheck size={16} aria-hidden="true" />
           <div>
-            <strong>기본 조회 권한: 전체 등록 프로젝트</strong>
-            <small>승인된 프로젝트 멤버 권한이 있으면 로그 판정·분류 수정·PoR 지정 등을 수행할 수 있습니다.</small>
+            <strong>{t('기본 조회 권한: 전체 등록 프로젝트')}</strong>
+            <small>{t('승인된 프로젝트 멤버 권한이 있으면 로그 판정·분류 수정·PoR 지정 등을 수행할 수 있습니다.')}</small>
           </div>
         </div>
 
         {refreshError && <p className="atlas-message error" role="alert">{refreshError}</p>}
 
-        <div className="atlas-access-tabs" role="tablist" aria-label="내 권한 보기">
+        <div className="atlas-access-tabs" role="tablist" aria-label={t('내 권한 보기')}>
           <button
             type="button"
             role="tab"
@@ -720,7 +721,7 @@ export function MyAccessDialog({
             onClick={() => setTab('grants')}
           >
             <ShieldCheck size={14} aria-hidden="true" />
-            승인된 권한 <span>{grantedProjects.length}</span>
+            {t('승인된 권한')} <span>{grantedProjects.length}</span>
           </button>
           <button
             type="button"
@@ -730,10 +731,10 @@ export function MyAccessDialog({
             onClick={() => setTab('requests')}
           >
             <Clock3 size={14} aria-hidden="true" />
-            신청 이력 <span>{orderedRequests.length}</span>
+            {t('신청 이력')} <span>{orderedRequests.length}</span>
             {accessState.counts.totalPendingRequests > 0 && (
-              <em className="atlas-tab-pending-dot" aria-label={`승인 대기 ${accessState.counts.totalPendingRequests}건`}>
-                대기 {accessState.counts.totalPendingRequests}
+              <em className="atlas-tab-pending-dot" aria-label={t('승인 대기 {{count}}건', { count: accessState.counts.totalPendingRequests })}>
+                {t('대기 {{totalPendingRequests}}', { totalPendingRequests: accessState.counts.totalPendingRequests })}
               </em>
             )}
           </button>
@@ -741,7 +742,7 @@ export function MyAccessDialog({
 
         {tab === 'grants' ? (
           grantedProjects.length > 0 ? (
-            <ul className="atlas-access-list" aria-label="승인된 프로젝트 수정 권한">
+            <ul className="atlas-access-list" aria-label={t('승인된 프로젝트 수정 권한')}>
               {grantedProjects.map(item => {
                 const existsInCatalog = projectMap.has(item.id)
                 return (
@@ -749,12 +750,12 @@ export function MyAccessDialog({
                     <div className="atlas-access-list-copy">
                       <div className="atlas-access-list-title">
                         <strong>{item.name}</strong>
-                        <span className="atlas-access-pill is-member"><Check size={11} />수정 가능</span>
+                        <span className="atlas-access-pill is-member"><Check size={11} />{t('수정 가능')}</span>
                       </div>
                       <small>
                         {roleLabel(item.role)}
-                        {item.process ? ` · 공정 ${item.process}` : ''}
-                        {item.blockCount !== undefined ? ` · 블록 ${item.blockCount}개` : ''}
+                        {item.process ? ` ${t('· 공정 {{process}}', { process: item.process })}` : ''}
+                        {item.blockCount !== undefined ? ` ${t('· 블록 {{count}}개', { count: item.blockCount })}` : ''}
                       </small>
                     </div>
                     {existsInCatalog && (
@@ -763,7 +764,7 @@ export function MyAccessDialog({
                         className="atlas-button secondary"
                         onClick={() => { onSelectProject(item.id); onClose() }}
                       >
-                        선택 <ArrowRight size={14} />
+                        {t('선택')} <ArrowRight size={14} />
                       </button>
                     )}
                   </li>
@@ -773,17 +774,17 @@ export function MyAccessDialog({
           ) : (
             <div className="atlas-access-empty">
               <FolderKanban size={26} />
-              <h3>아직 승인된 프로젝트 권한이 없습니다</h3>
-              <p>담당 프로젝트의 멤버 권한을 신청하고 승인받으면 설계 자료를 조회·검토할 수 있습니다.</p>
+              <h3>{t('아직 승인된 프로젝트 권한이 없습니다')}</h3>
+              <p>{t('담당 프로젝트의 멤버 권한을 신청하고 승인받으면 설계 자료를 조회·검토할 수 있습니다.')}</p>
               {accessState.counts.requestable > 0 && (
                 <button type="button" className="atlas-button" onClick={onRequestBatch}>
-                  <KeyRound size={15} />권한 신청하기
+                  <KeyRound size={15} />{t('권한 신청하기')}
                 </button>
               )}
             </div>
           )
         ) : orderedRequests.length > 0 ? (
-          <ul className="atlas-access-list is-history" aria-label="권한 신청 이력">
+          <ul className="atlas-access-list is-history" aria-label={t('권한 신청 이력')}>
             {orderedRequests.map(req => {
               const proj = projectMap.get(req.project_id)
               const entry = accessState.byProjectId.get(req.project_id)
@@ -793,14 +794,14 @@ export function MyAccessDialog({
                 <li key={req.request_id}>
                   <div className="atlas-access-list-copy">
                     <div className="atlas-access-list-title">
-                      <strong>{proj?.name || '프로젝트 정보 없음'}</strong>
+                      <strong>{proj?.name || t('프로젝트 정보 없음')}</strong>
                       <span className={`atlas-access-pill ${statusClass}`}>{requestStatus[req.status]}</span>
                       {req.created_at && <time>{formatKoDateTime(req.created_at, '')}</time>}
                     </div>
                     {req.reason && <p className="atlas-history-reason">{req.reason}</p>}
                     {req.decision_reason && (
                       <p className="atlas-decision-callout">
-                        <strong>관리자 답변:</strong> {req.decision_reason}
+                        <strong>{t('관리자 답변:')}</strong> {req.decision_reason}
                       </p>
                     )}
                   </div>
@@ -810,7 +811,7 @@ export function MyAccessDialog({
                       className="atlas-button secondary"
                       onClick={() => onRequestProject(req.project_id)}
                     >
-                      다시 신청
+                      {t('다시 신청')}
                     </button>
                   )}
                 </li>
@@ -820,11 +821,11 @@ export function MyAccessDialog({
         ) : (
           <div className="atlas-access-empty">
             <Clock3 size={25} />
-            <h3>보낸 권한 신청이 없습니다</h3>
-            <p>수정이 필요한 프로젝트가 있다면 바로 멤버 권한을 신청할 수 있습니다.</p>
+            <h3>{t('보낸 권한 신청이 없습니다')}</h3>
+            <p>{t('수정이 필요한 프로젝트가 있다면 바로 멤버 권한을 신청할 수 있습니다.')}</p>
             {accessState.counts.requestable > 0 && (
               <button type="button" className="atlas-button" onClick={onRequestBatch}>
-                <KeyRound size={15} />권한 신청하기
+                <KeyRound size={15} />{t('권한 신청하기')}
               </button>
             )}
           </div>
@@ -834,18 +835,18 @@ export function MyAccessDialog({
           <div className="atlas-actions">
             {isAdmin && (
               <button type="button" className="atlas-button secondary" onClick={() => { onClose(); onOpenAdmin() }}>
-                <Settings2 size={14} />서비스 · 권한 관리
+                <Settings2 size={14} />{t('서비스 · 권한 관리')}
               </button>
             )}
           </div>
           <div className="atlas-actions">
             {accessState.counts.requestable > 0 && (
               <button type="button" className="atlas-button" onClick={onRequestBatch}>
-                <KeyRound size={14} />새 권한 신청
+                <KeyRound size={14} />{t('새 권한 신청')}
               </button>
             )}
             <button type="button" className="atlas-button secondary" onClick={onClose}>
-              닫기
+              {t('닫기')}
             </button>
           </div>
         </div>

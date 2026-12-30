@@ -11,6 +11,8 @@ import { AREA_THRESHOLD, DEFAULT_COLUMNS, DEFAULT_MIN_AREA, MAX_COLUMNS, METRIC_
 import { integerCell, numericCell, textCell, type ExportCell, type ExportCellTone, type ExportColumn, type ExportTable } from '../tableExport'
 import type { MultiChildState, MultiCompareRow, MultiCompareWarnings, VersionColumnMeta } from './multiCompareApi'
 import type { GateBasisEntry } from './MultiVersionTrendChart'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 type RefMode = 'baseline' | 'step'
 type ChangeMode = 'eff' | 'pct' | 'abs' | 'none'
@@ -150,11 +152,12 @@ export function MultiVersionBrowser({
   onOpenFloorplan?: (path: string, version: VersionColumnMeta) => void
   onOpenPairwise?: (baselineUploadId: string, currentUploadId: string) => void
 }) {
+  const { t } = useTranslation()
   const displayMetric = (metric: MetricDef) => gateBases && metric.id.endsWith('_area')
     ? { ...metric, label: metric.label.replace(/area$/i, 'Gate Count'), unit: 'GE' } : metric
   const metrics = useMemo(
     () => columns.map(id => metricDef.get(id)).filter((m): m is MetricDef => !!m).map(displayMetric),
-    [columns, gateBases],
+    [columns, gateBases, t],
   )
   const [choosing, setChoosing] = useState(false)
   const [areaDraft, setAreaDraft] = useState(minArea)
@@ -269,7 +272,7 @@ export function MultiVersionBrowser({
         direction: 0,
         tone: '',
         barMagnitude: 0,
-        subText: refMode === 'baseline' ? '기준' : '시작',
+        subText: refMode === 'baseline' ? t('기준') : t('시작'),
         plainChange: null,
         isRefSlot: true,
       }
@@ -299,7 +302,7 @@ export function MultiVersionBrowser({
           direction: dir,
           tone: isNoise ? 'muted' : dir > 0 ? 'up' : dir < 0 ? 'down' : '',
           barMagnitude: 0,
-          subText: '신규',
+          subText: t('신규'),
           plainChange: fracToSignedPlainDecimal(dampedPct),
           isRefSlot: false,
         }
@@ -316,7 +319,7 @@ export function MultiVersionBrowser({
         direction: 0,
         tone: '',
         barMagnitude: 0,
-        subText: !row.present[slotIdx] ? '' : !row.present[refIdx] ? '신규' : '—',
+        subText: !row.present[slotIdx] ? '' : !row.present[refIdx] ? t('신규') : '—',
         plainChange: null,
         isRefSlot: false,
       }
@@ -433,7 +436,7 @@ export function MultiVersionBrowser({
     if (contiguous && firstTrue === 0 && lastTrue < versions.length - 1) {
       return { kind: 'removed', label: `− V${lastTrue + 2}~` }
     }
-    return { kind: 'partial', label: `${count}/${versions.length} 버전` }
+    return { kind: 'partial', label: t('{{count}}/{{versionCount}} 버전', { count, versionCount: versions.length }) }
   }
 
   function rowMaxSwing(row: MultiCompareRow): { score: Fraction | null; label: string; tone: 'up' | 'down' | 'muted' | '' } {
@@ -462,11 +465,11 @@ export function MultiVersionBrowser({
     }
     if (bestSigned === null || bestAbs === null) {
       const presence = rowPresenceKind(row)
-      if (presence.kind === 'added') return { score: null, label: '신규', tone: 'up' }
-      if (presence.kind === 'removed') return { score: null, label: '삭제', tone: 'down' }
+      if (presence.kind === 'added') return { score: null, label: t('신규'), tone: 'up' }
+      if (presence.kind === 'removed') return { score: null, label: t('삭제'), tone: 'down' }
       return { score: null, label: '—', tone: '' }
     }
-    if (bestSigned.n === 0n) return { score: ZERO, label: '동일', tone: 'muted' }
+    if (bestSigned.n === 0n) return { score: ZERO, label: t('동일'), tone: 'muted' }
     const label = primary.ratio
       ? `${bestSigned.n > 0n ? '+' : ''}${formatPercent(displayFraction(bestSigned))}%p`
       : changeMode === 'abs'
@@ -698,24 +701,24 @@ export function MultiVersionBrowser({
   const exportMetaRows = (): [string, string][] => {
     const meta: [string, string][] = [
       ['Block', blockName],
-      ['비교 버전 수', `${versions.length}개`],
-      ['기준 버전', `${versions[baselineIndex]?.tag || 'V1'} · ${versions[baselineIndex]?.fullLabel || '—'}`],
-      ['비교 기준', refMode === 'baseline' ? '기준 버전 대비' : '직전 버전 대비 (단계별)'],
-      ['변화 표시', changeMode === 'eff' ? 'Effective Δ%' : changeMode === 'pct' ? '단순 Δ%' : changeMode === 'abs' ? '변화 Δ' : '값만'],
-      ['단위', gateBases ? 'Gate Count (GE)' : 'Area'],
-      ['Area 임계값', minArea ? `≥ ${minArea}` : '전체'],
-      ['표시 행 수', `${rowLines.length.toLocaleString()}행`],
-      ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+      [t('비교 버전 수'), t('{{count}}개', { count: versions.length })],
+      [t('기준 버전'), `${versions[baselineIndex]?.tag || 'V1'} · ${versions[baselineIndex]?.fullLabel || '—'}`],
+      [t('비교 기준'), refMode === 'baseline' ? t('기준 버전 대비') : t('직전 버전 대비 (단계별)')],
+      [t('변화 표시'), changeMode === 'eff' ? 'Effective Δ%' : changeMode === 'pct' ? t('단순 Δ%') : changeMode === 'abs' ? t('변화 Δ') : t('값만')],
+      [t('단위'), gateBases ? 'Gate Count (GE)' : 'Area'],
+      [t('Area 임계값'), minArea ? `≥ ${minArea}` : t('전체')],
+      [t('표시 행 수'), t('{{count}}행', { count: rowLines.length.toLocaleString() })],
+      [t('내보낸 시각'), new Date().toLocaleString(i18n.language)],
     ]
     versions.forEach((v, idx) => {
-      meta.push([`${v.tag}${idx === baselineIndex ? ' (기준)' : ''}`, `${v.fullLabel} · ${v.cornerLabel}`])
+      meta.push([`${v.tag}${idx === baselineIndex ? ` ${t('(기준)')}` : ''}`, `${v.fullLabel} · ${v.cornerLabel}`])
     })
     return meta
   }
 
   const buildCopyTable = (): ExportTable => {
     const includeChange = changeMode !== 'none'
-    const changeLabel = changeMode === 'abs' ? 'Δ' : changeMode === 'pct' ? '단순 Δ%' : 'Eff. Δ%'
+    const changeLabel = changeMode === 'abs' ? 'Δ' : changeMode === 'pct' ? t('단순 Δ%') : 'Eff. Δ%'
     const cols: ExportColumn[] = [
       { header: 'Instance', kind: 'text' },
       ...metrics.flatMap(m => versions.flatMap((v, idx) => {
@@ -724,7 +727,7 @@ export function MultiVersionBrowser({
         if (!includeChange || isRef) return [valCol]
         return [valCol, { header: `${m.label} · ${v.tag} ${m.ratio ? 'Δ%p' : changeLabel}`, kind: exportColKind(m, true) }]
       })),
-      { header: '변동 요약', kind: 'text' },
+      { header: t('변동 요약'), kind: 'text' },
     ]
     const rowsData: ExportCell[][] = rowLines.map(line => {
       const { row } = line
@@ -749,7 +752,7 @@ export function MultiVersionBrowser({
       ]
     })
     return {
-      sheetName: '다중버전비교',
+      sheetName: t('다중버전비교'),
       filenameBase: `multi_${blockName}_${versions.length}v${gateBases ? '_GE' : ''}`,
       columns: cols,
       rows: rowsData,
@@ -765,7 +768,7 @@ export function MultiVersionBrowser({
       columns: [
         { header: 'Depth', kind: 'integer' },
         base.columns[0],
-        { header: '전체 경로', kind: 'text' },
+        { header: t('전체 경로'), kind: 'text' },
         ...base.columns.slice(1),
       ],
       rows: base.rows.map((cells, idx) => [
@@ -787,14 +790,14 @@ export function MultiVersionBrowser({
       className={`hierarchy-browser multi-hierarchy-browser${maximized ? ' maximized' : ''}`}
       role={maximized ? 'dialog' : undefined}
       aria-modal={maximized || undefined}
-      aria-label={maximized ? '여러 버전 Hierarchy 크게 보기' : undefined}
+      aria-label={maximized ? t('여러 버전 Hierarchy 크게 보기') : undefined}
     >
-      <div className="browser-toolbar" role="toolbar" aria-label="여러 버전 비교 도구">
+      <div className="browser-toolbar" role="toolbar" aria-label={t('여러 버전 비교 도구')}>
         {maximized && unitSwitch}
-        <div className="view-switch" role="group" aria-label="비교 기준">
+        <div className="view-switch" role="group" aria-label={t('비교 기준')}>
           {([
-            ['baseline', `기준(${versions[baselineIndex]?.tag || 'V1'}) 대비`],
-            ['step', '직전 버전 대비'],
+            ['baseline', t('기준({{tag}}) 대비', { tag: versions[baselineIndex]?.tag || 'V1' })],
+            ['step', t('직전 버전 대비')],
           ] as const).map(([val, lbl]) => (
             <button key={val} type="button" aria-pressed={refMode === val} onClick={() => setRefMode(val)}>
               {lbl}
@@ -802,12 +805,12 @@ export function MultiVersionBrowser({
           ))}
         </div>
         <div className="toolbar-change-group">
-          <div className="view-switch" role="group" aria-label="변화 표시">
+          <div className="view-switch" role="group" aria-label={t('변화 표시')}>
             {([
               ['eff', 'Effective Δ%'],
-              ['pct', '단순 Δ%'],
-              ['abs', '변화 Δ'],
-              ['none', '값만'],
+              ['pct', t('단순 Δ%')],
+              ['abs', t('변화 Δ')],
+              ['none', t('값만')],
             ] as const).map(([val, lbl]) => (
               <button
                 key={val}
@@ -815,10 +818,10 @@ export function MultiVersionBrowser({
                 aria-pressed={changeMode === val}
                 onClick={() => setChangeMode(val)}
                 title={
-                  val === 'eff' ? '미소 분모 노이즈를 완충한 Effective Δ% 표시'
-                    : val === 'pct' ? '원시 단순 상대 변화율 (C−B)/B 표시'
-                      : val === 'abs' ? '절대 변화량(Δ) 표시 (비율은 Δ%p)'
-                        : '버전별 수치 값만 간결하게 표시'
+                  val === 'eff' ? t('미소 분모 노이즈를 완충한 Effective Δ% 표시')
+                    : val === 'pct' ? t('원시 단순 상대 변화율 (C−B)/B 표시')
+                      : val === 'abs' ? t('절대 변화량(Δ) 표시 (비율은 Δ%p)')
+                        : t('버전별 수치 값만 간결하게 표시')
                 }
               >
                 {lbl}
@@ -835,15 +838,15 @@ export function MultiVersionBrowser({
           aria-pressed={choosing}
           onClick={() => setChoosing(v => !v)}
         >
-          <Columns3 size={13} /><StableLabel reserve={`열 선택 · ${MAX_COLUMNS}`}>열 선택 · {metrics.length}</StableLabel>
+          <Columns3 size={13} /><StableLabel reserve={t('열 선택 · {{maxColumns}}', { maxColumns: MAX_COLUMNS })}>{t('열 선택 · {{maxColumns}}', { maxColumns: metrics.length })}</StableLabel>
         </Button>
-        <label className="browser-threshold" title="선택된 버전 중 최댓값 total area가 이 값보다 작은 하위 instance를 숨깁니다. 루트는 항상 표시합니다.">
-          <StableLabel align="end" reserve="원본 Area ≥">{gateBases ? '원본 Area' : 'Area'} ≥</StableLabel>
+        <label className="browser-threshold" title={t('선택된 버전 중 최댓값 total area가 이 값보다 작은 하위 instance를 숨깁니다. 루트는 항상 표시합니다.')}>
+          <StableLabel align="end" reserve={t('원본 Area ≥')}>{gateBases ? t('원본 Area') : 'Area'} ≥</StableLabel>
           <input
             type="text"
             inputMode="decimal"
             value={areaDraft}
-            placeholder="전체"
+            placeholder={t('전체')}
             onChange={e => setAreaDraft(e.target.value)}
             onBlur={commitArea}
             onKeyDown={e => {
@@ -855,50 +858,50 @@ export function MultiVersionBrowser({
         </label>
         <label className="browser-check">
           <input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />
-          <StableLabel align="start" reserve="변화·출입만 (9,999)">변화·출입만 ({changedCount.toLocaleString()})</StableLabel>
+          <StableLabel align="start" reserve={t('변화·출입만 (9,999)')}>{t('변화·출입만 ({{changedCount}})', { changedCount: changedCount.toLocaleString() })}</StableLabel>
         </label>
         <Button variant="outline" size="xs" aria-pressed={maximized} onClick={() => setMaximized(v => !v)}>
-          {maximized ? <><Minimize2 size={13} />원래 크기</> : <><Maximize2 size={13} />크게 보기</>}
+          {maximized ? <><Minimize2 size={13} />{t('원래 크기')}</> : <><Maximize2 size={13} />{t('크게 보기')}</>}
         </Button>
         <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={flat || !expanded.size}>
-          <ChevronsDownUp size={14} />모두 접기
+          <ChevronsDownUp size={14} />{t('모두 접기')}
         </Button>
         <TableExportActions
           rowCount={rowLines.length}
           buildCopyTable={buildCopyTable}
           buildExportTable={buildExportTable}
-          ariaLabel="여러 버전 비교 표 복사 및 내보내기"
+          ariaLabel={t('여러 버전 비교 표 복사 및 내보내기')}
         />
-        <Button variant="ghost" size="xs" disabled={sort.key === 'size'} onClick={() => setSort(defaultSort)} title={`${gateBases ? 'Gate Count' : 'Area'} 큰 순으로 되돌리기`}>
-          정렬 초기화
+        <Button variant="ghost" size="xs" disabled={sort.key === 'size'} onClick={() => setSort(defaultSort)} title={t('{{gateBases}} 큰 순으로 되돌리기', { gateBases: gateBases ? 'Gate Count' : 'Area' })}>
+          {t('정렬 초기화')}
         </Button>
         {gateBases && (
-          <span className={`gate-count-basis${gateBases.some(b => !b.factor) ? ' is-missing' : ''}`} role="status" title={versions.map((v, i) => `${v.tag} · ${gateBases[i]?.note || '기준 미등록'}`).join('\n')}>
+          <span className={`gate-count-basis${gateBases.some(b => !b.factor) ? ' is-missing' : ''}`} role="status" title={versions.map((v, i) => `${v.tag} · ${gateBases[i]?.note || t('기준 미등록')}`).join('\n')}>
             {gateBases.some(b => !b.factor)
-              ? '일부 버전은 Area 단위 또는 공정 NAND2_D1 기준이 없어 환산할 수 없습니다'
-              : `Gate Count 환산 · ${gateBases[baselineIndex]?.note || gateBases[0]?.note || '기준 미등록'}`}
+              ? t('일부 버전은 Area 단위 또는 공정 NAND2_D1 기준이 없어 환산할 수 없습니다')
+              : t('Gate Count 환산 · {{note}}', { note: gateBases[baselineIndex]?.note || gateBases[0]?.note || t('기준 미등록') })}
           </span>
         )}
-        <small>행을 클릭하면 상단 추이 차트가 해당 instance로 전환됩니다</small>
+        <small>{t('행을 클릭하면 상단 추이 차트가 해당 instance로 전환됩니다')}</small>
       </div>
 
       {choosing && (
-        <div className="column-chooser" role="group" aria-label="표시할 지표">
+        <div className="column-chooser" role="group" aria-label={t('표시할 지표')}>
           <div className="chooser-header">
             <div className="chooser-title">
-              <strong>표시할 지표</strong>
-              <span className="chooser-count">{metrics.length} / {MAX_COLUMNS}개 선택</span>
-              <small>버전이 많을 때는 1~3개 핵심 지표를 권장합니다 · 비율(%)은 Δ%p로 비교합니다</small>
+              <strong>{t('표시할 지표')}</strong>
+              <span className="chooser-count">{t('{{metricCount}} / {{count}}개 선택', { metricCount: metrics.length, count: MAX_COLUMNS })}</span>
+              <small>{t('버전이 많을 때는 1~3개 핵심 지표를 권장합니다 · 비율(%)은 Δ%p로 비교합니다')}</small>
             </div>
             <div className="chooser-actions">
               <Button variant="ghost" size="xs" onClick={() => onColumns(DEFAULT_COLUMNS)}>
-                기본값 ({gateBases ? 'Logic Gate Count' : 'Logic area'} · Power)
+                {t('기본값 ({{gateBases}} · Power)', { gateBases: gateBases ? 'Logic Gate Count' : 'Logic area' })}
               </Button>
               <Button variant="ghost" size="xs" onClick={() => onMinArea(DEFAULT_MIN_AREA)}>
-                Area 임계값 기본 {DEFAULT_MIN_AREA}
+                {t('Area 임계값 기본 {{defaultMinArea}}', { defaultMinArea: DEFAULT_MIN_AREA })}
               </Button>
               <Button variant="outline" size="xs" onClick={() => setChoosing(false)}>
-                <X size={13} />닫기
+                <X size={13} />{t('닫기')}
               </Button>
             </div>
           </div>
@@ -935,7 +938,7 @@ export function MultiVersionBrowser({
       <div className="browser-scroll">
         <table
           role={flat ? 'grid' : 'treegrid'}
-          aria-label="여러 버전 Instance hierarchy 비교"
+          aria-label={t('여러 버전 Instance hierarchy 비교')}
           className={`multi-compare-table${changeMode === 'none' ? ' is-compact-values' : ''}`}
           style={{ minWidth }}
         >
@@ -956,8 +959,8 @@ export function MultiVersionBrowser({
                   {metric.label}{unitOf(metric)}
                 </th>
               ))}
-              <th rowSpan={2} className="state-head numeric" aria-sort={ariaSort('swing')} title="첫 번째 선택 지표 기준 최대 변동폭 순 정렬">
-                <button type="button" onClick={() => sortBy('swing')}>변동 요약 {sortMark('swing')}</button>
+              <th rowSpan={2} className="state-head numeric" aria-sort={ariaSort('swing')} title={t('첫 번째 선택 지표 기준 최대 변동폭 순 정렬')}>
+                <button type="button" onClick={() => sortBy('swing')}>{t('변동 요약')} {sortMark('swing')}</button>
               </th>
             </tr>
             <tr>
@@ -969,7 +972,7 @@ export function MultiVersionBrowser({
                     key={`${metric.id}.${idx}`}
                     className={`numeric multi-ver-head${idx === 0 ? ' group-start' : ''}${isBase ? ' is-baseline-col' : ''}`}
                     aria-sort={ariaSort(sortKey)}
-                    title={`${metric.label} · ${ver.tag}${isBase ? ' (기준)' : ''}\n${ver.fullLabel}\nCorner: ${ver.cornerLabel}`}
+                    title={`${metric.label} · ${ver.tag}${isBase ? ` ${t('(기준)')}` : ''}\n${ver.fullLabel}\nCorner: ${ver.cornerLabel}`}
                   >
                     <button type="button" onClick={() => sortBy(sortKey)}>
                       <span className="multi-ver-head-inner">
@@ -994,14 +997,14 @@ export function MultiVersionBrowser({
               if (line.kind === 'status') {
                 const { state } = line
                 const hidden = state.hidden
-                  ? <span className="hidden-note">Area {minArea ? `< ${minArea}` : '임계값 미만'}인 하위 {state.hidden.toLocaleString()}개 숨김</span>
+                  ? <span className="hidden-note">{t('Area {{minArea}}인 하위 {{count}}개 숨김', { minArea: minArea ? `< ${minArea}` : t('임계값 미만'), count: state.hidden.toLocaleString() })}</span>
                   : null
                 const message = state.loading
-                  ? <span role="status"><LoaderCircle size={13} className="spin" />하위 instance 조회 중…</span>
+                  ? <span role="status"><LoaderCircle size={13} className="spin" />{t('하위 instance 조회 중…')}</span>
                   : state.error
-                    ? <span className="browser-error" role="alert">{state.error} <Button variant="ghost" size="xs" onClick={() => onRequestChildren(line.parent, state.rows.length)}>다시 조회</Button></span>
+                    ? <span className="browser-error" role="alert">{state.error} <Button variant="ghost" size="xs" onClick={() => onRequestChildren(line.parent, state.rows.length)}>{t('다시 조회')}</Button></span>
                     : state.rows.length < state.total
-                      ? <Button variant="ghost" size="xs" onClick={() => onRequestChildren(line.parent, state.rows.length)}>{(state.total - state.rows.length).toLocaleString()}개 더 보기</Button>
+                      ? <Button variant="ghost" size="xs" onClick={() => onRequestChildren(line.parent, state.rows.length)}>{t('{{count}}개 더 보기', { count: (state.total - state.rows.length).toLocaleString() })}</Button>
                       : null
                 return (
                   <tr key={line.key} className="browser-status">
@@ -1023,7 +1026,7 @@ export function MultiVersionBrowser({
                     type="button"
                     tabIndex={-1}
                     className="tree-toggle"
-                    aria-label={`${name} ${open ? '접기' : '펼치기'}`}
+                    aria-label={`${name} ${open ? t('접기') : t('펼치기')}`}
                     onClick={e => { e.stopPropagation(); toggle(row) }}
                   >
                     {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -1031,7 +1034,7 @@ export function MultiVersionBrowser({
                 )
                 : <span className="tree-spacer" />
               const count = row.child_count > 0 && (
-                <span className="child-count" title={row.hidden_child_count ? `표시 ${row.child_count.toLocaleString()} · 임계값 미만 ${row.hidden_child_count.toLocaleString()} 숨김` : undefined}>
+                <span className="child-count" title={row.hidden_child_count ? t('표시 {{childCount}} · 임계값 미만 {{hiddenChildren}} 숨김', { childCount: row.child_count.toLocaleString(), hiddenChildren: row.hidden_child_count.toLocaleString() }) : undefined}>
                   {row.child_count.toLocaleString()}
                 </span>
               )
@@ -1072,25 +1075,25 @@ export function MultiVersionBrowser({
                     const valLabel = absent
                       ? '—'
                       : areaOnlyPower
-                        ? 'Area전용'
+                        ? t('Area전용')
                         : noFp
-                          ? '미연동'
+                          ? t('미연동')
                           : formatPlainNumberFromFraction(ev.value, metric)
-                    const tooltipParts = [`${ver.tag}${isBase ? ' (기준)' : ''} · ${ver.fullLabel}`]
-                    if (absent) tooltipParts.push('이 버전에 instance 없음')
-                    else if (areaOnlyPower) tooltipParts.push('Area 전용 실행 (Power 미포함)')
-                    else if (noFp) tooltipParts.push('연동된 Floorplan 없음')
+                    const tooltipParts = [`${ver.tag}${isBase ? ` ${t('(기준)')}` : ''} · ${ver.fullLabel}`]
+                    if (absent) tooltipParts.push(t('이 버전에 instance 없음'))
+                    else if (areaOnlyPower) tooltipParts.push(t('Area 전용 실행 (Power 미포함)'))
+                    else if (noFp) tooltipParts.push(t('연동된 Floorplan 없음'))
                     else {
                       tooltipParts.push(`${metric.label}: ${formatAmountFromFraction(ev.value, metric)}`)
                       if (!ev.isRefSlot && ev.refIdx !== null && ev.delta) {
                         const refVer = versions[ev.refIdx]
                         if (metric.ratio) {
-                          tooltipParts.push(`${refVer.tag} 대비 ${ev.subText}`)
+                          tooltipParts.push(t('{{tag}} 대비 {{subText}}', { tag: refVer.tag, subText: ev.subText }))
                         } else {
                           const dAmt = formatPlainNumberFromFraction(ev.delta, metric)
-                          tooltipParts.push(`${refVer.tag} 대비 Δ ${ev.direction > 0 ? '+' : ''}${dAmt}${unitOf(metric)}`)
-                          if (ev.pct) tooltipParts.push(`단순 Δ% ${fracToApproxPct(ev.pct)}`)
-                          if (ev.dampedPct) tooltipParts.push(`Effective Δ% ${fracToApproxPct(ev.dampedPct)} · 루트 비중 ${fracToApproxPct(ev.rootSharePct).replace(/^\+/, '')}`)
+                          tooltipParts.push(t('{{tag}} 대비 Δ {{direction}}{{dAmt}}{{metric}}', { tag: refVer.tag, direction: ev.direction > 0 ? '+' : '', dAmt, metric: unitOf(metric) }))
+                          if (ev.pct) tooltipParts.push(t('단순 Δ% {{pct}}', { pct: fracToApproxPct(ev.pct) }))
+                          if (ev.dampedPct) tooltipParts.push(t('Effective Δ% {{dampedPct}} · 루트 비중 {{rootSharePct}}', { dampedPct: fracToApproxPct(ev.dampedPct), rootSharePct: fracToApproxPct(ev.rootSharePct).replace(/^\+/, '') }))
                         }
                       }
                     }
@@ -1126,12 +1129,12 @@ export function MultiVersionBrowser({
         </table>
       </div>
 
-      {!flat && <p className="browser-keys">↑↓ 이동 · → 펼치기 · ← 접기 · 행 클릭 시 상단 추이 차트 동기화</p>}
+      {!flat && <p className="browser-keys">{t('↑↓ 이동 · → 펼치기 · ← 접기 · 행 클릭 시 상단 추이 차트 동기화')}</p>}
 
       {selectedLine && (
         <dl className="browser-detail multi-browser-detail" aria-live="polite">
           <div className="multi-detail-path-row">
-            <dt>선택 Instance</dt>
+            <dt>{t('선택 Instance')}</dt>
             <dd>
               <span>{selectedLine.row.path}</span>
               <span className="multi-detail-actions">
@@ -1140,7 +1143,7 @@ export function MultiVersionBrowser({
                   if (!latestSlot) return null
                   return (
                     <Button variant="outline" size="xs" onClick={() => onOpenFloorplan(selectedLine.row.path, latestSlot)}>
-                      Floorplan ({latestSlot.tag})에서 보기 →
+                      {t('Floorplan ({{tag}})에서 보기 →', { tag: latestSlot.tag })}
                     </Button>
                   )
                 })()}
@@ -1151,7 +1154,7 @@ export function MultiVersionBrowser({
                   if (!baseVer || !curVer || baseVer.upload.id === curVer.upload.id) return null
                   return (
                     <Button variant="outline" size="xs" onClick={() => onOpenPairwise(baseVer.upload.id, curVer.upload.id)}>
-                      <GitCompareArrows size={13} />{baseVer.tag} ↔ {curVer.tag} 1:1 비교·AI 분석
+                      <GitCompareArrows size={13} />{t('{{tag}} ↔ {{tag2}} 1:1 비교·AI 분석', { tag: baseVer.tag, tag2: curVer.tag })}
                     </Button>
                   )
                 })()}
@@ -1164,7 +1167,7 @@ export function MultiVersionBrowser({
               <dd className="multi-detail-series">
                 {versions.map((ver, idx) => {
                   const ev = evaluateCell(selectedLine.row, metric, idx)
-                  const valText = selectedLine.row.present[idx] ? formatPlainNumberFromFraction(ev.value, metric) : '없음'
+                  const valText = selectedLine.row.present[idx] ? formatPlainNumberFromFraction(ev.value, metric) : t('없음')
                   return (
                     <span
                       key={ver.upload.id}

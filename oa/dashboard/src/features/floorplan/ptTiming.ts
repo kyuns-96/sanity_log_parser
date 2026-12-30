@@ -21,6 +21,7 @@ import {
 import type { CellPackStore } from './cellPack'
 import type { ResolvedCellNameEntry } from './cellNamePack'
 import type { CtsPackStore } from './ctsPack'
+import i18n from '@/lib/i18n'
 
 export type PtSlackStatus = 'VIOLATED' | 'MET' | 'UNKNOWN'
 
@@ -145,7 +146,7 @@ const MET_PALETTE = ['#0d9488', '#2563eb', '#16a34a', '#0284c7', '#7c3aed', '#0f
 const UNKNOWN_PALETTE = ['#4f46e5', '#7c3aed', '#0891b2', '#2563eb', '#db2777', '#059669']
 
 export const PT_RESOLUTION_LABEL: Record<PtResolutionKind, string> = {
-  report_coord: 'PT 좌표',
+  get report_coord() { return i18n.t('PT 좌표') },
   cell_ff: 'FF',
   cell_lat: 'LAT',
   cell_std: 'Cell',
@@ -154,7 +155,7 @@ export const PT_RESOLUTION_LABEL: Record<PtResolutionKind, string> = {
   macro: 'Macro',
   hier: 'Hier',
   module_region: 'Module',
-  unresolved: '미매칭',
+  get unresolved() { return i18n.t('미매칭') },
 }
 
 const SKIP_STAGE_PREFIXES = [

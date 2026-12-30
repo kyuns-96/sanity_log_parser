@@ -12,6 +12,7 @@ import {
   DASH_CLIP_THRESHOLD_PX,
   type SvgClipRect,
 } from './svgViewportPrimitives'
+import { useTranslation } from 'react-i18next'
 
 export interface ComputedRulerLeg {
   x1: number
@@ -58,6 +59,7 @@ export function RulerOverlay({
   commitRulers,
   clipRect,
 }: RulerOverlayProps) {
+  const { t } = useTranslation()
   return (
     <>
           {/* EDA Measurement Rulers + Auto-Chop / Manual Chop Overlay */}
@@ -310,8 +312,8 @@ export function RulerOverlay({
                             const txt = isManhattan
                               ? `M ${formatRulerDim(totalUm)} (Δx ${formatUm(absDx)} + Δy ${formatUm(absDy)})`
                               : isDiagonal
-                                ? `총 ${formatRulerDim(totalUm)} (Δx ${formatUm(absDx)} · Δy ${formatUm(absDy)})`
-                                : `총 ${formatRulerDim(totalUm)}`
+                                ? t('총 {{totalUm}} (Δx {{absDx}} · Δy {{absDy}})', { totalUm: formatRulerDim(totalUm), absDx: formatUm(absDx), absDy: formatUm(absDy) })
+                                : t('총 {{totalUm}}', { totalUm: formatRulerDim(totalUm) })
                             const tw = Math.max(54, txt.length * 6.8 + 12)
                             let bx = 10
                             let by = -22
@@ -346,7 +348,7 @@ export function RulerOverlay({
                         >
                           <circle cx={0} cy={0} r={7.5} />
                           <path d="M-2.6,-2.6 L2.6,2.6 M2.6,-2.6 L-2.6,2.6" />
-                          <title>이 자 삭제</title>
+                          <title>{t('이 자 삭제')}</title>
                         </g>
                       )}
                     </g>
@@ -399,7 +401,7 @@ export function RulerOverlay({
                   <line x1={-9} y1={-9} x2={9} y2={9} />
                   <line x1={9} y1={-9} x2={-9} y2={9} />
                   <rect x={10} y={-20} width={44} height={17} rx={4} />
-                  <text x={32} y={-8.5} textAnchor="middle">✂ 분할</text>
+                  <text x={32} y={-8.5} textAnchor="middle">{t('✂ 분할')}</text>
                 </g>
               )}
 
@@ -416,7 +418,7 @@ export function RulerOverlay({
                   />
                   <g transform={screen(Math.min(chopBox.x1, chopBox.x2), -Math.max(chopBox.y1, chopBox.y2))}>
                     <rect x={0} y={-21} width={86} height={18} rx={4} className="fp-ruler-chop-badge" />
-                    <text x={43} y={-8.5} textAnchor="middle">✂ 구간 잘라내기</text>
+                    <text x={43} y={-8.5} textAnchor="middle">{t('✂ 구간 잘라내기')}</text>
                   </g>
                 </g>
               )}

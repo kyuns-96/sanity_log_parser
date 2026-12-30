@@ -12,6 +12,8 @@ import {
 import { CornerChipListEditor } from './CornerChipListEditor'
 import { MailPreviewFrame } from './MailPreviewFrame'
 import { parseCornerSpec, parseCornerSpecList } from './trackingUtils'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 interface ProjectTrackingConfigCardProps {
   auth: Auth
@@ -32,6 +34,7 @@ export function ProjectTrackingConfigCard({
   runAction,
   onReload,
 }: ProjectTrackingConfigCardProps) {
+  const { t } = useTranslation()
   const projCfg = object(data?.project_config)
   const [enabled, setEnabled] = useState(false)
   const [defaultCorners, setDefaultCorners] = useState<CornerSpec[]>([])
@@ -80,7 +83,7 @@ export function ProjectTrackingConfigCard({
 
   async function saveProjectSettings() {
     const days = Number(deadlineDays)
-    if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error('마감 기간은 1~90일 정수여야 합니다.')
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error(t('마감 기간은 1~90일 정수여야 합니다.'))
     await request(auth, `/tracking/projects/${encodeURIComponent(areaProjectId)}/config`, unknownSchema, {
       enabled,
       default_required_corners: defaultCorners,
@@ -113,47 +116,47 @@ export function ProjectTrackingConfigCard({
 
   return (
     <>
-      <section className="panel" aria-label="자동 분석 기본 설정">
+      <section className="panel" aria-label={t('자동 분석 기본 설정')}>
         <div className="section-heading">
           <div>
-            <h2>자동 분석 · 결과 메일 기본 설정</h2>
-            <p>필수 코너가 업로드되면 자동 분석을 실행하고, 완료 시 블록 메일과 마감 시 TOP 요약 메일을 발송합니다.</p>
+            <h2>{t('자동 분석 · 결과 메일 기본 설정')}</h2>
+            <p>{t('필수 코너가 업로드되면 자동 분석을 실행하고, 완료 시 블록 메일과 마감 시 TOP 요약 메일을 발송합니다.')}</p>
           </div>
           <label className="settings-toggle">
             <input type="checkbox" checked={enabled} disabled={!project.can_write} onChange={event => setEnabled(event.target.checked)} />
-            <span>{enabled ? '자동 분석 켜짐' : '자동 분석 꺼짐'}</span>
+            <span>{enabled ? t('자동 분석 켜짐') : t('자동 분석 꺼짐')}</span>
           </label>
         </div>
 
         {aiModel && (
           <p className={aiModel.ready ? 'notice' : 'notice warning'}>
             {aiModel.ready
-              ? `자동 분석 AI 연결됨 · ${aiModel.connection_label || 'VWP'} (${aiModel.model})`
-              : '자동 분석을 켜려면 ‘AI 연결·모델 관리’에서 중앙 VWP AI 연결과 본인 인증값이 먼저 설정되어 있어야 합니다.'}
+              ? t('자동 분석 AI 연결됨 · {{connectionLabel}} ({{model}})', { connectionLabel: aiModel.connection_label || 'VWP', model: aiModel.model })
+              : t('자동 분석을 켜려면 ‘AI 연결·모델 관리’에서 중앙 VWP AI 연결과 본인 인증값이 먼저 설정되어 있어야 합니다.')}
           </p>
         )}
 
         <div className="settings-essential-grid">
-          <Field label="마감 기준 (Netlist 도착 후)">
+          <Field label={t('마감 기준 (Netlist 도착 후)')}>
             <div className="settings-deadline-inline">
-              <input type="number" min={1} max={90} value={deadlineDays} disabled={!project.can_write} onChange={event => setDeadlineDays(event.target.value)} aria-label="마감 일수" />
-              <span>일 뒤</span>
-              <input type="time" value={deadlineTime} disabled={!project.can_write} onChange={event => setDeadlineTime(event.target.value)} aria-label="마감 시각" />
+              <input type="number" min={1} max={90} value={deadlineDays} disabled={!project.can_write} onChange={event => setDeadlineDays(event.target.value)} aria-label={t('마감 일수')} />
+              <span>{t('일 뒤')}</span>
+              <input type="time" value={deadlineTime} disabled={!project.can_write} onChange={event => setDeadlineTime(event.target.value)} aria-label={t('마감 시각')} />
             </div>
           </Field>
 
-          <Field label="TOP 요약 메일 수신자 (쉼표 구분)">
+          <Field label={t('TOP 요약 메일 수신자 (쉼표 구분)')}>
             <input type="text" value={topRecipients} disabled={!project.can_write} onChange={event => setTopRecipients(event.target.value)} placeholder="lead@company.com, top@company.com" />
           </Field>
 
           <div className="field">
-            <span className="field-label">기본 필수 코너</span>
+            <span className="field-label">{t('기본 필수 코너')}</span>
             <CornerChipListEditor
               corners={defaultCorners}
               onChange={setDefaultCorners}
               canWrite={project.can_write}
-              emptyText="등록된 코너 없음"
-              placeholder="코너명 (예: TT, SS)"
+              emptyText={t('등록된 코너 없음')}
+              placeholder={t('코너명 (예: TT, SS)')}
               allowPvtDetail
               removeLabel
             />
@@ -163,73 +166,70 @@ export function ProjectTrackingConfigCard({
         <details className="settings-advanced">
           <summary>
             <ChevronRight size={15} className="chevron" aria-hidden="true" />
-            <span>세부 기준 설정</span>
+            <span>{t('세부 기준 설정')}</span>
             <small>
-              Logic Area +{areaPct}% · Total Power +{powerPct}% · 노이즈 {noiseSharePct}% · 최소 {minArea}
-              {latestPowerTarget ? ` · 목표 전력 ${latestPowerTarget.target_mw} mW` : ''}
-              {typicalSpecs.length ? ` · 대표 조건 ${typicalSpecs.length}건` : ''}
-              {deadlineTz !== 'Asia/Seoul' ? ` · ${deadlineTz}` : ''}
+              {t('Logic Area +{{areaPct}}% · Total Power +{{powerPct}}% · 노이즈 {{noiseSharePct}}% · 최소 {{minArea}}{{targetMw}}{{typicalSpecCount}}{{deadlineTz}}', { areaPct, powerPct, noiseSharePct, minArea, targetMw: latestPowerTarget ? ` ${t('· 목표 전력 {{targetMw}} mW', { targetMw: latestPowerTarget.target_mw })}` : '', typicalSpecCount: typicalSpecs.length ? ` ${t('· 대표 조건 {{count}}건', { count: typicalSpecs.length })}` : '', deadlineTz: deadlineTz !== 'Asia/Seoul' ? ` · ${deadlineTz}` : '' })}
             </small>
           </summary>
           <div className="settings-advanced-body">
             <div className="tracking-settings-grid">
-              <Field label="이상 감지 · Logic Area 증가 (%)">
+              <Field label={t('이상 감지 · Logic Area 증가 (%)')}>
                 <input type="text" value={areaPct} disabled={!project.can_write} onChange={event => setAreaPct(event.target.value)} />
               </Field>
-              <Field label="이상 감지 · Total Power 증가 (%)">
+              <Field label={t('이상 감지 · Total Power 증가 (%)')}>
                 <input type="text" value={powerPct} disabled={!project.can_write} onChange={event => setPowerPct(event.target.value)} />
               </Field>
-              <Field label="기본 노이즈 비율 (루트 대비 %, 기본 0.1)">
+              <Field label={t('기본 노이즈 비율 (루트 대비 %, 기본 0.1)')}>
                 <input type="text" value={noiseSharePct} disabled={!project.can_write} onChange={event => setNoiseSharePct(event.target.value)} placeholder="0.1" />
               </Field>
-              <Field label="최소 Logic Area 크기">
+              <Field label={t('최소 Logic Area 크기')}>
                 <input type="text" value={minArea} disabled={!project.can_write} onChange={event => setMinArea(event.target.value)} />
               </Field>
-              <Field label="마감 시간대">
+              <Field label={t('마감 시간대')}>
                 <input type="text" value={deadlineTz} disabled={!project.can_write} onChange={event => setDeadlineTz(event.target.value)} placeholder="Asia/Seoul" />
               </Field>
             </div>
 
             <div className="tracking-subblock two-columns">
               <div>
-                <h3>Full-chip 목표 전력</h3>
+                <h3>{t('Full-chip 목표 전력')}</h3>
                 <ul className="tracking-mini-list">
                   {powerTargets.map((t, idx) => (
                     <li key={t.effective_net_ver}>
-                      <span>{t.effective_net_ver}부터 · <strong>{t.target_mw} mW 이하</strong></span>
+                      <span>{i18n.t('{{effectiveNetVer}}부터 ·', { effectiveNetVer: t.effective_net_ver })} <strong>{i18n.t('{{targetMw}} mW 이하', { targetMw: t.target_mw })}</strong></span>
                       {project.can_write && <button type="button" onClick={() => setPowerTargets(rows => rows.filter((_, i) => i !== idx))}><Trash2 size={12} /></button>}
                     </li>
                   ))}
-                  {!powerTargets.length && <li className="muted">설정된 목표 전력 없음</li>}
+                  {!powerTargets.length && <li className="muted">{t('설정된 목표 전력 없음')}</li>}
                 </ul>
                 {project.can_write && (
                   <div className="tracking-inline-add">
-                    <input placeholder="적용 시작 버전 (예: NET_023)" value={targetNet} onChange={e => setTargetNet(e.target.value)} />
-                    <input placeholder="목표 mW (예: 85)" value={targetMw} onChange={e => setTargetMw(e.target.value)} />
+                    <input placeholder={t('적용 시작 버전 (예: NET_023)')} value={targetNet} onChange={e => setTargetNet(e.target.value)} />
+                    <input placeholder={t('목표 mW (예: 85)')} value={targetMw} onChange={e => setTargetMw(e.target.value)} />
                     <Button variant="outline" size="sm" onClick={() => {
                       if (!targetNet.trim() || !targetMw.trim()) return
                       setPowerTargets(rows => [...rows.filter(r => r.effective_net_ver !== targetNet.trim()), { effective_net_ver: targetNet.trim(), target_mw: targetMw.trim(), label: '' }])
                       setTargetNet(''); setTargetMw('')
-                    }}><Plus size={14} />추가</Button>
+                    }}><Plus size={14} />{t('추가')}</Button>
                   </div>
                 )}
               </div>
               <div>
-                <h3>대표(Typical) 비교 조건</h3>
+                <h3>{t('대표(Typical) 비교 조건')}</h3>
                 <ul className="tracking-mini-list">
                   {typicalSpecs.map((s, idx) => (
                     <li key={s.effective_net_ver}>
-                      <span>{s.effective_net_ver}부터 · <strong>{s.corner.process_label}{s.corner.voltage_v ? ` @ ${s.corner.voltage_v} V` : ''}</strong></span>
+                      <span>{t('{{effectiveNetVer}}부터 ·', { effectiveNetVer: s.effective_net_ver })} <strong>{s.corner.process_label}{s.corner.voltage_v ? ` @ ${s.corner.voltage_v} V` : ''}</strong></span>
                       {project.can_write && <button type="button" onClick={() => setTypicalSpecs(rows => rows.filter((_, i) => i !== idx))}><Trash2 size={12} /></button>}
                     </li>
                   ))}
-                  {!typicalSpecs.length && <li className="muted">설정된 대표 조건 없음</li>}
+                  {!typicalSpecs.length && <li className="muted">{t('설정된 대표 조건 없음')}</li>}
                 </ul>
                 {project.can_write && (
                   <div className="tracking-inline-add">
-                    <input placeholder="적용 시작 버전" value={typNet} onChange={e => setTypNet(e.target.value)} />
-                    <input placeholder="코너 (예: TT)" value={typProc} onChange={e => setTypProc(e.target.value)} />
-                    <input placeholder="전압 V (선택)" value={typVolt} onChange={e => setTypVolt(e.target.value)} />
+                    <input placeholder={t('적용 시작 버전')} value={typNet} onChange={e => setTypNet(e.target.value)} />
+                    <input placeholder={t('코너 (예: TT)')} value={typProc} onChange={e => setTypProc(e.target.value)} />
+                    <input placeholder={t('전압 V (선택)')} value={typVolt} onChange={e => setTypVolt(e.target.value)} />
                     <Button variant="outline" size="sm" onClick={() => {
                       if (!typNet.trim() || !typProc.trim()) return
                       setTypicalSpecs(rows => [...rows.filter(r => r.effective_net_ver !== typNet.trim()), {
@@ -238,7 +238,7 @@ export function ProjectTrackingConfigCard({
                         corner: { label: typProc.trim(), process_label: typProc.trim(), voltage_v: typVolt.trim() || null, temp_c: null, pex: null },
                       }])
                       setTypNet(''); setTypProc(''); setTypVolt('')
-                    }}><Plus size={14} />추가</Button>
+                    }}><Plus size={14} />{t('추가')}</Button>
                   </div>
                 )}
               </div>
@@ -247,27 +247,27 @@ export function ProjectTrackingConfigCard({
         </details>
 
         <div className="form-actions">
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => runAction(loadPreview, '메일 미리보기를 생성했습니다.')}>
-            <Eye size={14} />메일 미리보기
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => runAction(loadPreview, t('메일 미리보기를 생성했습니다.'))}>
+            <Eye size={14} />{t('메일 미리보기')}
           </Button>
-          <Button size="sm" disabled={busy || !project.can_write} onClick={() => runAction(saveProjectSettings, '기본 설정을 저장했습니다.')}>
-            기본 설정 저장
+          <Button size="sm" disabled={busy || !project.can_write} onClick={() => runAction(saveProjectSettings, t('기본 설정을 저장했습니다.'))}>
+            {t('기본 설정 저장')}
           </Button>
         </div>
       </section>
 
       {preview && (
-        <section className="panel tracking-preview-panel" aria-label="메일 미리보기">
+        <section className="panel tracking-preview-panel" aria-label={t('메일 미리보기')}>
           <div className="section-heading">
-            <h3>메일 미리보기 {preview.round ? `· ${preview.round.net_ver}` : ''}</h3>
-            <Button variant="ghost" size="sm" onClick={() => setPreview(null)}>닫기</Button>
+            <h3>{t('메일 미리보기 {{netVer}}', { netVer: preview.round ? `· ${preview.round.net_ver}` : '' })}</h3>
+            <Button variant="ghost" size="sm" onClick={() => setPreview(null)}>{t('닫기')}</Button>
           </div>
           {!preview.top_mail_preview ? (
-            <p className="muted">등록된 버전 회차가 없어 미리보기를 만들 수 없습니다.</p>
+            <p className="muted">{t('등록된 버전 회차가 없어 미리보기를 만들 수 없습니다.')}</p>
           ) : (
             <div className="tracking-preview-grid">
               <div>
-                <strong>TOP 요약 메일 · {preview.top_mail_preview.subject}</strong>
+                <strong>{t('TOP 요약 메일 · {{subject}}', { subject: preview.top_mail_preview.subject })}</strong>
                 <MailPreviewFrame
                   title={preview.top_mail_preview.subject}
                   subject={preview.top_mail_preview.subject}
@@ -278,7 +278,7 @@ export function ProjectTrackingConfigCard({
               </div>
               {preview.block_mail_previews.map(bp => (
                 <div key={bp.block_id}>
-                  <strong>블록 메일 ({bp.block_name}) · {bp.subject}</strong>
+                  <strong>{t('블록 메일 ({{blockName}}) · {{subject}}', { blockName: bp.block_name, subject: bp.subject })}</strong>
                   <MailPreviewFrame
                     title={bp.subject}
                     subject={bp.subject}

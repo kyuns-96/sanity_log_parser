@@ -26,6 +26,8 @@ import {
 } from '../floorplanApi'
 import type { UserFloorplanBound } from '../boundCommands'
 import type { AuthRequestFn } from './useFloorplanPackLoaders'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface UseFloorplanReviewActionsParams {
   authRequest: AuthRequestFn
@@ -135,6 +137,7 @@ export function useFloorplanReviewActions({
   loadWorkspace,
   loadDetail,
 }: UseFloorplanReviewActionsParams) {
+  const { t } = useTranslation()
   const [savingReview, setSavingReview] = useState(false)
   const [primaryVtTargetDraft, setPrimaryVtTargetDraft] = useState<number | null>(null)
   const [blockTargetOverrides, setBlockTargetOverrides] = useState<Record<string, number | null>>({})
@@ -217,7 +220,7 @@ export function useFloorplanReviewActions({
         checklist_views: flushed.checklistViews,
         custom_views: flushed.customViews,
       })
-      setNotice('Floorplan 리뷰 내용을 저장했습니다.')
+      setNotice(i18n.t('Floorplan 리뷰 내용을 저장했습니다.'))
       await loadWorkspace()
     } finally {
       setSavingReview(false)
@@ -264,7 +267,7 @@ export function useFloorplanReviewActions({
       overrides: [...overrides.values()],
     })
     setOverrides(new Map())
-    setNotice(`Designer 배치 제안안 '${title}'을 저장했습니다.`)
+    setNotice(i18n.t('Designer 배치 제안안 \'{{title}}\'을 저장했습니다.', { title }))
     await loadDetail(selectedFpId)
   }, [authRequest, loadDetail, overrides, selectedFpId, setNotice, setOverrides])
 
@@ -279,7 +282,7 @@ export function useFloorplanReviewActions({
         x: xUm,
         y: yUm,
         severity: 'ACTION',
-        title: `리뷰 코멘트 #${nextNum}`,
+        title: i18n.t('리뷰 코멘트 #{{nextNum}}', { nextNum }),
         comment: '',
         resolved: false,
       },
@@ -303,9 +306,9 @@ export function useFloorplanReviewActions({
       await atlas.reload()
       if (nextTopBlockId) {
         const blkName = blocks.find(b => b.id === nextTopBlockId)?.name || nextTopBlockId
-        setNotice(`‘${blkName}’ 블록을 이 프로젝트의 TOP으로 지정했습니다.`)
+        setNotice(i18n.t('‘{{blkName}}’ 블록을 이 프로젝트의 TOP으로 지정했습니다.', { blkName }))
       } else {
-        setNotice('별도 TOP 블록 지정을 해제했습니다. (기본: 프로젝트 이름과 같은 블록)')
+        setNotice(i18n.t('별도 TOP 블록 지정을 해제했습니다. (기본: 프로젝트 이름과 같은 블록)'))
       }
     } catch (cause) {
       setError(extractErrorMessage(cause, String(cause)))
@@ -319,19 +322,19 @@ export function useFloorplanReviewActions({
   const isStageBlockingLoading = Boolean(detail && detail.scene) && (detailPending || (workspaceLoading && !selectedFpId))
   const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (savingReview || cellBusy || ctsBusy || viewTransitionBusy)
   const dbLoadingLabel = catalogLoading
-    ? '카탈로그 불러오는 중…'
+    ? t('카탈로그 불러오는 중…')
     : detailPending
-      ? 'Floorplan DB 불러오는 중…'
+      ? t('Floorplan DB 불러오는 중…')
       : workspacePending
-        ? 'Floorplan 목록 불러오는 중…'
+        ? t('Floorplan 목록 불러오는 중…')
         : savingReview
-          ? '리뷰 저장 중…'
+          ? t('리뷰 저장 중…')
           : cellBusy && ctsBusy
-            ? 'DB 로딩 중 (Std-Cell · CTS)…'
+            ? t('DB 로딩 중 (Std-Cell · CTS)…')
             : cellBusy
-              ? 'Std-Cell DB 불러오는 중…'
+              ? t('Std-Cell DB 불러오는 중…')
               : ctsBusy
-                ? 'CTS DB 불러오는 중…'
+                ? t('CTS DB 불러오는 중…')
                 : viewTransitionLabel
 
   useLayoutEffect(() => {

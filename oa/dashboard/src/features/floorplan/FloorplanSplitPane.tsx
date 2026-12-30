@@ -70,6 +70,8 @@ import {
   pickPreferredFpId,
   useFloorplanVersionSession,
 } from './page/useFloorplanVersionSession'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export { pickPreferredFpId }
 
@@ -255,12 +257,13 @@ export function SplitPaneHeader({
   onClose,
   onContextMenu,
 }: SplitPaneHeaderProps) {
+  const { t } = useTranslation()
   const atlas = useAtlas()
   const project = projects.find(p => p.id === projectId)
   const blocks = project?.blocks || []
   const versionGroups = useMemo(
     () => groupVersionsByCatalog(workspace?.versions || []),
-    [workspace?.versions],
+    [workspace?.versions, t],
   )
   const activeVersionGroup = useMemo(() => {
     if (!versionGroups.length) return null
@@ -289,21 +292,21 @@ export function SplitPaneHeader({
     >
       <span
         className={`fp-pane-badge${isFocused ? ' is-focused' : ''}`}
-        title={isPrimary ? `기준 창 ${paneNumber} (상단 바·체크리스트 연동)` : `분할 창 ${paneNumber} (클릭 시 우측 패널 연동)`}
+        title={isPrimary ? t('기준 창 {{paneNumber}} (상단 바·체크리스트 연동)', { paneNumber }) : t('분할 창 {{paneNumber}} (클릭 시 우측 패널 연동)', { paneNumber })}
       >
         <i className="fp-pane-badge-dot" aria-hidden="true" />
-        창 {paneNumber}
+        {t('창 {{focusedPaneNumber}}', { focusedPaneNumber: paneNumber })}
       </span>
 
       <div className="fp-pane-selectors">
         <select
           className="fp-pane-select is-proj"
-          aria-label={`창 ${paneNumber} 프로젝트 선택`}
-          title="프로젝트"
+          aria-label={t('창 {{paneNumber}} 프로젝트 선택', { paneNumber })}
+          title={t('프로젝트')}
           value={projectId}
           onChange={e => onChangeProject(e.target.value)}
         >
-          <option value="">프로젝트</option>
+          <option value="">{t('프로젝트')}</option>
           {projects.map(p => (
             <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas?.projectPreferences)}</option>
           ))}
@@ -312,7 +315,7 @@ export function SplitPaneHeader({
         <span className="fp-pane-sep" aria-hidden="true">/</span>
 
         {viewMode === 'top_bus' ? (
-          <span className="fp-pane-top-bus-label" title="TOP Bus 뷰 (선택 블록 연결 버스 강조)">
+          <span className="fp-pane-top-bus-label" title={t('TOP Bus 뷰 (선택 블록 연결 버스 강조)')}>
             <Cable size={12} aria-hidden="true" />
             TOP Bus{topBusTargetLabel ? ` · ${topBusTargetLabel}` : ''}
           </span>
@@ -320,13 +323,13 @@ export function SplitPaneHeader({
           <>
             <select
               className="fp-pane-select is-block"
-              aria-label={`창 ${paneNumber} 블록 선택`}
-              title="대상 블록 (TOP / Sub-block)"
+              aria-label={t('창 {{paneNumber}} 블록 선택', { paneNumber })}
+              title={t('대상 블록 (TOP / Sub-block)')}
               value={selectedBlockId}
               disabled={!blocks.length}
               onChange={e => onChangeBlock(e.target.value)}
             >
-              {!blocks.length && <option value="">블록 없음</option>}
+              {!blocks.length && <option value="">{t('블록 없음')}</option>}
               {blocks.map(b => {
                 const val = b.area_id || b.id
                 const isTop = isProjectTopBlock(project, b)
@@ -338,8 +341,8 @@ export function SplitPaneHeader({
 
             <select
               className="fp-pane-select is-ver"
-              aria-label={`창 ${paneNumber} 버전 선택`}
-              title="버전 (NET_VER · REV · LAYOUT)"
+              aria-label={t('창 {{paneNumber}} 버전 선택', { paneNumber })}
+              title={t('버전 (NET_VER · REV · LAYOUT)')}
               value={activeVersionGroup?.key || ''}
               disabled={!versionGroups.length}
               onChange={e => {
@@ -349,7 +352,7 @@ export function SplitPaneHeader({
                 if (nextRow) onChangeFpId(nextRow.id)
               }}
             >
-              {!versionGroups.length && <option value="">버전 없음</option>}
+              {!versionGroups.length && <option value="">{t('버전 없음')}</option>}
               {versionGroups.map(g => {
                 const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
                 const ecoCount = g.extraStages.length
@@ -365,8 +368,8 @@ export function SplitPaneHeader({
             {availableStages.length > 0 && (
               <select
                 className="fp-pane-select is-eco"
-                aria-label={`창 ${paneNumber} ECO / PnR 단계 선택`}
-                title="ECO / PnR 단계"
+                aria-label={t('창 {{paneNumber}} ECO / PnR 단계 선택', { paneNumber })}
+                title={t('ECO / PnR 단계')}
                 value={selectedFpId}
                 onChange={e => onChangeFpId(e.target.value)}
               >
@@ -379,7 +382,7 @@ export function SplitPaneHeader({
             )}
 
             {loading && (
-              <LoaderCircle size={13} className="spin fp-pane-loading-spin" aria-label="DB 불러오는 중" />
+              <LoaderCircle size={13} className="spin fp-pane-loading-spin" aria-label={t('DB 불러오는 중')} />
             )}
           </>
         )}
@@ -387,11 +390,11 @@ export function SplitPaneHeader({
 
       <div className="fp-pane-actions">
         {onChangeViewMode && (
-          <div className="fp-pane-mode-seg" role="group" aria-label={`창 ${paneNumber} 뷰 전환`}>
+          <div className="fp-pane-mode-seg" role="group" aria-label={t('창 {{paneNumber}} 뷰 전환', { paneNumber })}>
             <button
               type="button"
               aria-pressed={viewMode === 'layout'}
-              title="도면 뷰로 전환"
+              title={t('도면 뷰로 전환')}
               onClick={e => {
                 e.stopPropagation()
                 onFocus()
@@ -399,13 +402,13 @@ export function SplitPaneHeader({
               }}
             >
               <LayoutGrid size={11} aria-hidden="true" />
-              <span>도면</span>
+              <span>{t('도면')}</span>
             </button>
             <button
               type="button"
               aria-pressed={viewMode === 'cts_tree'}
               disabled={!hasCtsPack && viewMode !== 'cts_tree'}
-              title={hasCtsPack ? 'CTS Tree(Latency · Level · 계층도) 뷰로 전환' : '이 버전에 CTS 데이터가 없습니다'}
+              title={hasCtsPack ? t('CTS Tree(Latency · Level · 계층도) 뷰로 전환') : t('이 버전에 CTS 데이터가 없습니다')}
               onClick={e => {
                 e.stopPropagation()
                 onFocus()
@@ -419,7 +422,7 @@ export function SplitPaneHeader({
               type="button"
               aria-pressed={viewMode === 'schematic'}
               disabled={!hasConnectivityPack && viewMode !== 'schematic'}
-              title={hasConnectivityPack ? 'Verdi 스타일 Structural Schematic Trace 뷰로 전환 (도면 양방향 연동)' : '이 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다'}
+              title={hasConnectivityPack ? t('Verdi 스타일 Structural Schematic Trace 뷰로 전환 (도면 양방향 연동)') : t('이 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다')}
               onClick={e => {
                 e.stopPropagation()
                 onFocus()
@@ -432,7 +435,7 @@ export function SplitPaneHeader({
             <button
               type="button"
               aria-pressed={viewMode === 'top_bus'}
-              title="TOP Bus 뷰(선택 블록 연결 버스 강조)로 전환"
+              title={t('TOP Bus 뷰(선택 블록 연결 버스 강조)로 전환')}
               onClick={e => {
                 e.stopPropagation()
                 onFocus()
@@ -447,8 +450,8 @@ export function SplitPaneHeader({
         <button
           type="button"
           className="fp-pane-icon-btn"
-          title={atMaxPanes ? `최대 ${MAX_SPLIT_PANES}분할까지 가능합니다` : '이 창 좌우 분할'}
-          aria-label={`창 ${paneNumber} 좌우 분할`}
+          title={atMaxPanes ? t('최대 {{count}}분할까지 가능합니다', { count: MAX_SPLIT_PANES }) : t('이 창 좌우 분할')}
+          aria-label={t('창 {{paneNumber}} 좌우 분할', { paneNumber })}
           disabled={atMaxPanes}
           onClick={e => {
             e.stopPropagation()
@@ -460,8 +463,8 @@ export function SplitPaneHeader({
         <button
           type="button"
           className="fp-pane-icon-btn"
-          title={atMaxPanes ? `최대 ${MAX_SPLIT_PANES}분할까지 가능합니다` : '이 창 상하 분할'}
-          aria-label={`창 ${paneNumber} 상하 분할`}
+          title={atMaxPanes ? t('최대 {{count}}분할까지 가능합니다', { count: MAX_SPLIT_PANES }) : t('이 창 상하 분할')}
+          aria-label={t('창 {{paneNumber}} 상하 분할', { paneNumber })}
           disabled={atMaxPanes}
           onClick={e => {
             e.stopPropagation()
@@ -473,8 +476,8 @@ export function SplitPaneHeader({
         <button
           type="button"
           className="fp-pane-icon-btn is-close"
-          title="이 분할 창 닫기"
-          aria-label={`창 ${paneNumber} 닫기`}
+          title={t('이 분할 창 닫기')}
+          aria-label={t('창 {{paneNumber}} 닫기', { paneNumber })}
           onClick={e => {
             e.stopPropagation()
             onClose()
@@ -500,6 +503,7 @@ export function SplitDividerHandle({
   onRatioChange,
   onDraggingChange,
 }: SplitDividerHandleProps) {
+  const { t } = useTranslation()
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ pointerId: number } | null>(null)
 
@@ -575,11 +579,11 @@ export function SplitDividerHandle({
       role="separator"
       tabIndex={0}
       aria-orientation={divider.axis === 'row' ? 'vertical' : 'horizontal'}
-      aria-label={divider.axis === 'row' ? '좌우 분할 크기 조절' : '상하 분할 크기 조절'}
+      aria-label={divider.axis === 'row' ? t('좌우 분할 크기 조절') : t('상하 분할 크기 조절')}
       aria-valuemin={Math.round(MIN_SPLIT_RATIO * 100)}
       aria-valuemax={Math.round(MAX_SPLIT_RATIO * 100)}
       aria-valuenow={Math.round(divider.ratio * 100)}
-      title="드래그로 분할 크기 조절 · 더블클릭하면 50:50으로 복원"
+      title={t('드래그로 분할 크기 조절 · 더블클릭하면 50:50으로 복원')}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
@@ -646,6 +650,7 @@ export function SecondarySplitPane({
   topBusTarget,
   onTopBusResolvedColors,
 }: SecondarySplitPaneProps) {
+  const { t } = useTranslation()
   const [paneMode, setPaneMode] = useState<SplitPaneViewMode>(initialSource.initialViewMode || 'layout')
   const paneModeRef = useRef<SplitPaneViewMode>(paneMode)
   paneModeRef.current = paneMode
@@ -1043,7 +1048,7 @@ export function SecondarySplitPane({
         const [x0, y0, x1, y1] = sc?.die_bbox || [0, 0, 1000, 1000]
         return {
           paneNumber: stateRef.current.paneNumber,
-          label: `창 ${stateRef.current.paneNumber}`,
+          label: i18n.t('창 {{focusedPaneNumber}}', { focusedPaneNumber: stateRef.current.paneNumber }),
           contextText: stateRef.current.contextText,
           dieW: Math.max(x1 - x0, 10),
           dieH: Math.max(y1 - y0, 10),
@@ -1298,13 +1303,13 @@ export function SecondarySplitPane({
   }, [paneId, onInspectorBindingChange])
 
   const stageLoadingLabel = detailLoading
-    ? '도면 DB 불러오는 중…'
+    ? t('도면 DB 불러오는 중…')
     : wsLoading
-      ? '목록 불러오는 중…'
+      ? t('목록 불러오는 중…')
       : ctsPackLoading
-        ? 'CTS 데이터 불러오는 중…'
+        ? t('CTS 데이터 불러오는 중…')
         : (cellPackLoading || cellPackStreaming)
-          ? 'Cell 배치 불러오는 중…'
+          ? t('Cell 배치 불러오는 중…')
           : ''
 
   const isLinkedToPrimaryCts = Boolean(
@@ -1417,7 +1422,7 @@ export function SecondarySplitPane({
           initialDirection={initialSource.initialSchematicDirection || 'both'}
           initialDepth={initialSource.initialSchematicDepth ?? 0}
           linkedFloorplan={isLinkedToPrimarySchematic ? primarySchematicLink : null}
-          linkedLayoutLabel={isLinkedToPrimarySchematic && primarySchematicLink ? `창 ${primarySchematicLink.paneNumber} 도면 연동` : undefined}
+          linkedLayoutLabel={isLinkedToPrimarySchematic && primarySchematicLink ? t('창 {{paneNumber}} 도면 연동', { paneNumber: primarySchematicLink.paneNumber }) : undefined}
           onSwitchToLayout={() => setPaneMode('layout')}
           onContextMenu={pos => {
             onFocus()
@@ -1427,7 +1432,7 @@ export function SecondarySplitPane({
       ) : paneMode === 'cts_tree' ? (
         error ? (
           <div className="fp-pane-empty" role="alert">
-            <strong>불러오기 오류</strong>
+            <strong>{t('불러오기 오류')}</strong>
             <p>{error}</p>
           </div>
         ) : effectivePaneCtsStore ? (
@@ -1461,7 +1466,7 @@ export function SecondarySplitPane({
               onFocusNodeInLayout={effectivePaneFocusPoint}
               layoutMode="pane"
               initialGraphMode={initialCtsGraphMode}
-              linkedLayoutLabel={isLinkedToPrimaryCts && primaryCtsLink ? `창 ${primaryCtsLink.paneNumber} 도면 연동` : undefined}
+              linkedLayoutLabel={isLinkedToPrimaryCts && primaryCtsLink ? t('창 {{paneNumber}} 도면 연동', { paneNumber: primaryCtsLink.paneNumber }) : undefined}
               cellPackStore={cellPackStore}
               cellNamePackStore={cellNamePackStore}
             />
@@ -1469,39 +1474,39 @@ export function SecondarySplitPane({
         ) : (wsLoading || detailLoading || ctsPackLoading) ? (
           <div className="fp-pane-empty" role="status" aria-live="polite">
             <LoaderCircle size={22} className="spin" aria-hidden="true" />
-            <strong>CTS Tree 데이터를 불러오는 중…</strong>
-            <p>{contextText || '선택한 DB의 Clock Tree를 준비하고 있습니다.'}</p>
+            <strong>{t('CTS Tree 데이터를 불러오는 중…')}</strong>
+            <p>{contextText || t('선택한 DB의 Clock Tree를 준비하고 있습니다.')}</p>
           </div>
         ) : (
           <div className="fp-pane-empty">
             <GitBranch size={20} aria-hidden="true" />
-            <strong>선택한 버전에 CTS 데이터가 없습니다</strong>
-            <p>CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.</p>
+            <strong>{t('선택한 버전에 CTS 데이터가 없습니다')}</strong>
+            <p>{t('CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.')}</p>
             <button
               type="button"
               className="fp-cts-mini-btn"
               onClick={() => setPaneMode('layout')}
             >
-              도면으로 전환
+              {t('도면으로 전환')}
             </button>
           </div>
         )
       ) : error ? (
         <div className="fp-pane-empty" role="alert">
-          <strong>불러오기 오류</strong>
+          <strong>{t('불러오기 오류')}</strong>
           <p>{error}</p>
         </div>
       ) : !detail?.scene && (wsLoading || detailLoading) ? (
         <div className="fp-pane-empty" role="status" aria-live="polite">
           <LoaderCircle size={22} className="spin" aria-hidden="true" />
-          <strong>{detailLoading ? 'Floorplan DB를 불러오는 중…' : '버전 목록을 불러오는 중…'}</strong>
-          <p>{contextText || '선택한 DB를 준비하고 있습니다.'}</p>
+          <strong>{detailLoading ? t('Floorplan DB를 불러오는 중…') : t('버전 목록을 불러오는 중…')}</strong>
+          <p>{contextText || t('선택한 DB를 준비하고 있습니다.')}</p>
         </div>
       ) : !detail?.scene ? (
         <div className="fp-pane-empty">
           <Terminal size={20} aria-hidden="true" />
-          <strong>수집된 Floorplan 데이터가 없습니다</strong>
-          <p>상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택해 비교하세요.</p>
+          <strong>{t('수집된 Floorplan 데이터가 없습니다')}</strong>
+          <p>{t('상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택해 비교하세요.')}</p>
         </div>
       ) : (
         <FloorplanCanvas

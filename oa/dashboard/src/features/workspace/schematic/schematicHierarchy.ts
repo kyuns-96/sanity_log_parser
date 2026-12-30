@@ -5,6 +5,7 @@
  * canvas shows the module being reviewed instead of every hierarchy level at once.
  */
 import type { SchematicEdge, SchematicNode, SchematicPin } from './schematicTypes'
+import i18n from '@/lib/i18n'
 
 export const HIER_BLOCK_KIND = 'HIER'
 
@@ -66,7 +67,7 @@ export function foldHierarchy(
       id,
       name: path,
       short_name: path.split('/').slice(-1)[0],
-      master: `셀 ${cellCount.toLocaleString()}개`,
+      master: i18n.t('셀 {{count}}개', { count: cellCount.toLocaleString() }),
       logic_kind: HIER_BLOCK_KIND,
       hierarchy: path.split('/').slice(0, -1).join('/'),
       is_focus: false,

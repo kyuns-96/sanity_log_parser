@@ -3,6 +3,7 @@ import { ArrowDownRight, ArrowUpRight, TrendingUp } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { DecodedTimingEndpoint, DecodedTimingPack, TimingVersionItem } from './types'
+import { useTranslation } from 'react-i18next'
 
 type DiffStatus = 'NEW' | 'WORSENED' | 'IMPROVED' | 'FIXED' | 'UNCHANGED'
 
@@ -46,6 +47,7 @@ export function TimingTrendCompare({
   currentPack: DecodedTimingPack | null
   baselinePack: DecodedTimingPack | null
 }) {
+  const { t } = useTranslation()
   const [diffFilter, setDiffFilter] = useState<'ALL' | DiffStatus>('ALL')
 
   // Compute client-side ECO Endpoint Diff (zero OA server CPU!)
@@ -125,14 +127,14 @@ export function TimingTrendCompare({
       <div className="tm-card">
         <div className="tm-card-head">
           <div>
-            <h3><TrendingUp size={16} /> Stage · ECO 통합 PPA 추이 (Timing + Area + Power)</h3>
-            <p className="tm-muted">동일 블록의 스테이지/ECO별 Setup·Hold WNS/TNS/DRV와 Area/Power 트레이드오프를 한눈에 비교합니다.</p>
+            <h3><TrendingUp size={16} /> {t('Stage · ECO 통합 PPA 추이 (Timing + Area + Power)')}</h3>
+            <p className="tm-muted">{t('동일 블록의 스테이지/ECO별 Setup·Hold WNS/TNS/DRV와 Area/Power 트레이드오프를 한눈에 비교합니다.')}</p>
           </div>
         </div>
 
         {versions.length >= 2 && (
           <div className="tm-chart-wrap">
-            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="tm-trend-svg" role="img" aria-label="Setup WNS 추이 그래프">
+            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="tm-trend-svg" role="img" aria-label={t('Setup WNS 추이 그래프')}>
               <line x1={padX} x2={chartW - padX} y1={zeroY} y2={zeroY} stroke="#16a34a" strokeDasharray="4 4" strokeOpacity={0.6} />
               <text x={8} y={zeroY + 4} fontSize="10" fill="#16a34a">0 ps</text>
               <polyline
@@ -166,7 +168,7 @@ export function TimingTrendCompare({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>버전 · Stage</TableHead>
+                <TableHead>{t('버전 · Stage')}</TableHead>
                 <TableHead className="tm-num">Setup WNS</TableHead>
                 <TableHead className="tm-num">Setup TNS (NVP)</TableHead>
                 <TableHead className="tm-num">Hold WNS (NVP)</TableHead>
@@ -181,7 +183,7 @@ export function TimingTrendCompare({
                 <TableRow key={v.id} className={v.id === currentId ? 'is-selected' : ''}>
                   <TableCell className="tm-mono">
                     <span className="tm-version-label" title={v.version_label}>{v.version_label}</span>
-                    {v.id === currentId && <Badge variant="secondary" className="tm-ml">현재</Badge>}
+                    {v.id === currentId && <Badge variant="secondary" className="tm-ml">{t('현재')}</Badge>}
                   </TableCell>
                   <TableCell className={`tm-num tm-mono ${(v.kpi.setup_wns_ps ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}`}>
                     {v.kpi.setup_wns_ps !== null ? `${v.kpi.setup_wns_ps.toFixed(1)} ps` : '—'}
@@ -210,16 +212,16 @@ export function TimingTrendCompare({
       <div className="tm-card">
         <div className="tm-card-head">
           <div>
-            <h3>ECO · 버전 간 엔드포인트 Diff (브라우저 로컬 계산)</h3>
-            <p className="tm-muted">기준 버전과 현재 버전의 `DATIM1` 팩을 브라우저에서 직접 대조해 신규 위반·악화·개선·해소 패스를 분류합니다.</p>
+            <h3>{t('ECO · 버전 간 엔드포인트 Diff (브라우저 로컬 계산)')}</h3>
+            <p className="tm-muted">{t('기준 버전과 현재 버전의 `DATIM1` 팩을 브라우저에서 직접 대조해 신규 위반·악화·개선·해소 패스를 분류합니다.')}</p>
           </div>
           <select
             className="tm-select"
-            aria-label="비교 기준 버전"
+            aria-label={t('비교 기준 버전')}
             value={baselineId}
             onChange={e => onSelectBaseline(e.target.value)}
           >
-            <option value="">기준 버전 선택…</option>
+            <option value="">{t('기준 버전 선택…')}</option>
             {versions.filter(v => v.id !== currentId).map(v => (
               <option key={v.id} value={v.id}>{v.version_label}</option>
             ))}
@@ -227,7 +229,7 @@ export function TimingTrendCompare({
         </div>
 
         {!diffResult ? (
-          <p className="tm-muted">비교 기준 버전을 선택하면(양쪽 모두 `DATIM1` 팩 보유 시) 엔드포인트별 Slack 변화가 즉시 계산됩니다.</p>
+          <p className="tm-muted">{t('비교 기준 버전을 선택하면(양쪽 모두 `DATIM1` 팩 보유 시) 엔드포인트별 Slack 변화가 즉시 계산됩니다.')}</p>
         ) : (
           <>
             <div className="tm-diff-pills">
@@ -240,7 +242,7 @@ export function TimingTrendCompare({
                     className={`tm-diff-pill is-${st.toLowerCase()}${diffFilter === st ? ' is-active' : ''}`}
                     onClick={() => setDiffFilter(st)}
                   >
-                    {st === 'ALL' ? '전체' : st === 'NEW' ? '신규 위반' : st === 'WORSENED' ? '악화' : st === 'IMPROVED' ? '개선' : '해소'} ({cnt})
+                    {st === 'ALL' ? t('전체') : st === 'NEW' ? t('신규 위반') : st === 'WORSENED' ? t('악화') : st === 'IMPROVED' ? t('개선') : t('해소')} ({cnt})
                   </button>
                 )
               })}
@@ -250,12 +252,12 @@ export function TimingTrendCompare({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>상태</TableHead>
-                    <TableHead>시나리오 · 그룹</TableHead>
+                    <TableHead>{t('상태')}</TableHead>
+                    <TableHead>{t('시나리오 · 그룹')}</TableHead>
                     <TableHead>Endpoint</TableHead>
-                    <TableHead className="tm-num">기준 Slack</TableHead>
-                    <TableHead className="tm-num">현재 Slack</TableHead>
-                    <TableHead className="tm-num">변화량</TableHead>
+                    <TableHead className="tm-num">{t('기준 Slack')}</TableHead>
+                    <TableHead className="tm-num">{t('현재 Slack')}</TableHead>
+                    <TableHead className="tm-num">{t('변화량')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -285,7 +287,7 @@ export function TimingTrendCompare({
                   ))}
                   {filteredDiff.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={6} className="tm-empty-cell">해당 분류의 변화 패스가 없습니다.</TableCell>
+                      <TableCell colSpan={6} className="tm-empty-cell">{t('해당 분류의 변화 패스가 없습니다.')}</TableCell>
                     </TableRow>
                   )}
                 </TableBody>

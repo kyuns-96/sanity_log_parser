@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import i18n from '@/lib/i18n'
 
 const count = z.union([z.string(), z.number()]).transform(Number).refine(v => Number.isSafeInteger(v) && v >= 0)
 const optionalText = z.string().nullish()
@@ -189,24 +190,24 @@ export const trackingReportsSchema = z.object({
 export type TrackingReportsData = z.infer<typeof trackingReportsSchema>
 
 export const MAIL_STATE_LABEL: Record<string, string> = {
-  waiting: '발송 대기',
-  requested: '발송 요청됨',
-  accepted: '접수 완료',
-  partially_accepted: '일부 거부',
-  rejected: '수신자 거부',
-  ambiguous: '결과 불명',
-  failed: '발송 실패',
+  get waiting() { return i18n.t('발송 대기') },
+  get requested() { return i18n.t('발송 요청됨') },
+  get accepted() { return i18n.t('접수 완료') },
+  get partially_accepted() { return i18n.t('일부 거부') },
+  get rejected() { return i18n.t('수신자 거부') },
+  get ambiguous() { return i18n.t('결과 불명') },
+  get failed() { return i18n.t('발송 실패') },
 }
 
 export const SLOT_STATE_LABEL: Record<string, string> = {
-  waiting_upload: '미도착',
-  waiting_baseline: '기준 실행 미고정',
-  mapping_review: '매핑 확인 필요',
-  queued: '분석 대기',
-  running: '분석 중',
-  completed: '완료',
-  failed: '분석 실패',
-  auth_error: '인증 오류',
+  get waiting_upload() { return i18n.t('미도착') },
+  get waiting_baseline() { return i18n.t('기준 실행 미고정') },
+  get mapping_review() { return i18n.t('매핑 확인 필요') },
+  get queued() { return i18n.t('분석 대기') },
+  get running() { return i18n.t('분석 중') },
+  get completed() { return i18n.t('완료') },
+  get failed() { return i18n.t('분석 실패') },
+  get auth_error() { return i18n.t('인증 오류') },
 }
 
 export function cornerSpecId(corner: { process_label: string; voltage_v?: string | null; temp_c?: string | null; pex?: string | null }): string {

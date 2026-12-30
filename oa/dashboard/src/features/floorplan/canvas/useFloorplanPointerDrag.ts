@@ -18,6 +18,7 @@ import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAnd
 import { createNewBlockage, findBlockageAtPoint, makeRectPoints, resizeBlockageBbox, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
 import { cellHitToSelectedCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 import type { FlylineOverlayHandle, LiveMacroDragOffset } from './FlylineOverlay'
+import { useTranslation } from 'react-i18next'
 
 export interface UseFloorplanPointerDragParams {
   marqueeRef: import("react").RefObject<HTMLDivElement | null>
@@ -322,6 +323,7 @@ export function useFloorplanPointerDrag({
   onUpdateUtilProbePoints,
   onCaptureRegionRect,
 }: UseFloorplanPointerDragParams) {
+  const { t } = useTranslation()
   type UtilDragState = Extract<
     DragState,
     { kind: 'util-rect-draw' | 'util-move' | 'util-resize' | 'util-poly-edge' | 'util-poly-vertex' }
@@ -1441,9 +1443,9 @@ export function useFloorplanPointerDrag({
         const vt = sampleVtAtUm(densityMapResult, scene.die_bbox, ux, uy)
         if (vt !== null) {
           const tag = vt.status === 'over'
-            ? (vt.deltaPct > 0 ? ` (목표 +${formatVtPct(vt.deltaPct)}%p)` : ' (목표 도달)')
+            ? (vt.deltaPct > 0 ? ` ${t('(목표 +{{deltaPct}}%p)', { deltaPct: formatVtPct(vt.deltaPct) })}` : ` ${t('(목표 도달)')}`)
             : vt.status === 'near'
-              ? ' (목표 근접)'
+              ? ` ${t('(목표 근접)')}`
               : ''
           if (vb.splitLlp) {
             if (vb.focusClass !== 'all') {
@@ -1462,7 +1464,7 @@ export function useFloorplanPointerDrag({
       } else if (densityMapResult?.driveBreakdown) {
         const drv = sampleDriveDetailAtUm(densityMapResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = drv !== null
-          ? `D4+밀도 ${drv.d4AreaDensityPct}% (셀 ${drv.cellUtilPct}% × D4+ ${drv.d4Plus}%${drv.d8Plus !== null && drv.d8Plus > 0 ? `, D8+ ${drv.d8Plus}%` : ''}) · ${drv.meanX.toFixed(1)}x${drv.modulePowerMw !== null ? ` · ${drv.modulePowerMw}mW` : ''}`
+          ? t('D4+밀도 {{d4AreaDensityPct}}% (셀 {{cellUtilPct}}% × D4+ {{d4Plus}}%{{d8Plus}}) · {{meanX}}x{{modulePowerMw}}', { d4AreaDensityPct: drv.d4AreaDensityPct, cellUtilPct: drv.cellUtilPct, d4Plus: drv.d4Plus, d8Plus: drv.d8Plus !== null && drv.d8Plus > 0 ? `, D8+ ${drv.d8Plus}%` : '', meanX: drv.meanX.toFixed(1), modulePowerMw: drv.modulePowerMw !== null ? ` · ${drv.modulePowerMw}mW` : '' })
           : '—'
       } else if (densityMapResult) {
         const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
@@ -1759,9 +1761,9 @@ export function useFloorplanPointerDrag({
           const displayCount = capped ? `${MAX_MULTI_SELECT_CELLS.toLocaleString()}+` : count.toLocaleString()
           if (missingChunks.length > 0 && !capped) {
             cellPackStore.ensureVisibleChunks(missingChunks, scheduleCellPackRev)
-            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${displayCount}+ cells (로딩 중)`
+            box.dataset.label = t('{{isEnclose}} {{displayCount}}+ cells (로딩 중)', { isEnclose: isEnclose ? t('포함') : t('걸침'), displayCount })
           } else {
-            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${displayCount} cells`
+            box.dataset.label = `${isEnclose ? t('포함') : t('걸침')} ${displayCount} cells`
           }
         }
         const now = performance.now()

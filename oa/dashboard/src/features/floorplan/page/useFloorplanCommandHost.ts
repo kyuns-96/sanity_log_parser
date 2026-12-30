@@ -30,6 +30,7 @@ import type {
   UtilProbeRegion,
 } from '../stdUtilization'
 import { type ViewerTabRecord } from './pageHelpers'
+import { useTranslation } from 'react-i18next'
 
 export interface UseFloorplanCommandHostParams {
   paneOrderById: Map<string, number>
@@ -512,6 +513,7 @@ export function useFloorplanCommandHost({
   handleHighlightPpaFindings,
   handleOpenPpaSplitCompare,
 }: UseFloorplanCommandHostParams) {
+  const { t } = useTranslation()
   const aiCommandHostRef = useRef<FloorplanCommandHost | null>(null)
   const primaryPaneAccessor: PaneCommandAccessor = {
     paneId: PRIMARY_PANE_ID,
@@ -784,7 +786,7 @@ export function useFloorplanCommandHost({
       }
       const handle = findHandle()
       if (!handle) {
-        if (patch.clear) return { ok: true, detail: '활성 Schematic Trace 창이 없습니다.' }
+        if (patch.clear) return { ok: true, detail: t('활성 Schematic Trace 창이 없습니다.') }
         handleOpenSchematicSplit(paneId || PRIMARY_PANE_ID, 'row', {
           target: patch.target,
           direction: patch.direction,
@@ -792,7 +794,7 @@ export function useFloorplanCommandHost({
         })
         return {
           ok: true,
-          detail: `Schematic Trace 분할 창을 열고 추적을 시작합니다${patch.target ? ` (${patch.target})` : ''}.`,
+          detail: t('Schematic Trace 분할 창을 열고 추적을 시작합니다{{target}}.', { target: patch.target ? ` (${patch.target})` : '' }),
         }
       }
       return handle.applyCommand(patch)

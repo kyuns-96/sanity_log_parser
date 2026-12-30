@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { isTypingTarget, shortcutKey } from '@/lib/shortcuts'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { PAGE_KEYS, SHORTCUT_GROUPS, type ShortcutGroup } from './shortcutGuide'
+import { useTranslation } from 'react-i18next'
 
 const SECOND_KEY_MS = 1500
 
 /** The search box of the open screen: pages kept hidden by <Activity> have no visible one. */
 function findPageSearch(): HTMLInputElement | undefined {
   const inputs = document.querySelectorAll<HTMLInputElement>(
-    /* i18n-ignore */ '#atlas-content :is(input[type="search"], input[aria-label*="검색"], input[placeholder*="검색"], input[aria-label*="search" i], input[placeholder*="search" i])',
+    '#atlas-content :is(input[type="search"], input[aria-label*="검색"], input[placeholder*="검색"], input[aria-label*="search" i], input[placeholder*="search" i])',
   )
   return Array.from(inputs).find(input => !input.disabled && input.checkVisibility({ visibilityProperty: true }))
 }
@@ -66,8 +67,9 @@ function ShortcutsDialog({ page, pages, onClose }: {
   pages: { page: string; title: string }[]
   onClose: () => void
 }) {
+  const { t } = useTranslation()
   const moves: ShortcutGroup = {
-    title: '페이지 이동',
+    title: t('페이지 이동'),
     rows: pages.filter(link => PAGE_KEYS[link.page]).map(link => ({ keys: ['G', PAGE_KEYS[link.page].toUpperCase()], label: link.title })),
   }
   const [screen] = useState(() => Array.from(document.querySelectorAll<HTMLElement>('#atlas-content [data-shortcut-screen]'))
@@ -77,8 +79,8 @@ function ShortcutsDialog({ page, pages, onClose }: {
     <Dialog open onOpenChange={open => { if (!open) onClose() }}>
       <DialogContent className="atlas-shortcuts" onOpenAutoFocus={event => { event.preventDefault(); (event.target as HTMLElement).focus() }}>
         <DialogHeader>
-          <DialogTitle>단축키</DialogTitle>
-          <DialogDescription className="sr-only">지금 화면과 모든 화면에서 쓰는 단축키 목록입니다.</DialogDescription>
+          <DialogTitle>{t('단축키')}</DialogTitle>
+          <DialogDescription className="sr-only">{t('지금 화면과 모든 화면에서 쓰는 단축키 목록입니다.')}</DialogDescription>
         </DialogHeader>
         <div className="atlas-shortcut-groups">
           {groups.map(group => (

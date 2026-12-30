@@ -45,6 +45,7 @@ import {
 import type { CellPackStore } from '../cellPack'
 import type { CellNamePackStore } from '../cellNamePack'
 import { resolveLegacyCtsSinkNames, useCtsFallbackSinkNameVersion } from '../ctsLegacySinkNames'
+import { useTranslation } from 'react-i18next'
 
 export type CtsDockTab = 'sinks' | 'tree'
 export type CtsPanelTab = 'overview' | 'sinks' | 'tree'
@@ -207,6 +208,7 @@ export function useCtsAnalyzerModel({
   cellPackStore,
   cellNamePackStore,
 }: UseCtsAnalyzerModelParams) {
+  const { t } = useTranslation()
   const fallbackNameVer = useCtsFallbackSinkNameVersion(store)
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDarkTheme = colorTheme === 'dark'
@@ -1191,7 +1193,7 @@ export function useCtsAnalyzerModel({
   const headerStat = useMemo<CtsHeaderStat | null>(() => {
     if (view.clockId === null) {
       return {
-        label: `전체 ${store.index.clocks.length} clocks`,
+        label: t('전체 {{clockCount}} clocks', { clockCount: store.index.clocks.length }),
         sub: hasHierarchy ? `M ${masterCount} · G ${generatedCount}` : '',
         minDepth: 0,
         maxDepth: store.index.totals.max_depth,
@@ -1205,7 +1207,7 @@ export function useCtsAnalyzerModel({
     const useFam = includeDerived && activeClockFamily && activeClockFamily.descendantCount > 0
     return {
       label: activeClock.name,
-      sub: useFam ? `+하위 ${activeClockFamily!.descendantCount} gen` : (activeClock.gen_rule || ''),
+      sub: useFam ? t('+하위 {{descendantCount}} gen', { descendantCount: activeClockFamily!.descendantCount }) : (activeClock.gen_rule || ''),
       minDepth: useFam ? activeClockFamily!.minDepth : activeClock.min_depth,
       maxDepth: useFam ? activeClockFamily!.maxDepth : activeClock.max_depth,
       minLat: useFam ? activeClockFamily!.minLat : activeClock.min_latency_ps,
@@ -1213,7 +1215,7 @@ export function useCtsAnalyzerModel({
       skew: useFam ? activeClockFamily!.globalSkew : activeClock.global_skew_ps,
       oob: useFam ? activeClockFamily!.familyOob : (activeClockFamily ? activeClockFamily.directOob : activeClock.out_of_bound_sinks),
     }
-  }, [store, view.clockId, activeClock, activeClockFamily, includeDerived, hasHierarchy, masterCount, generatedCount])
+  }, [store, view.clockId, activeClock, activeClockFamily, includeDerived, hasHierarchy, masterCount, generatedCount, t])
 
   return {
     isDarkTheme,

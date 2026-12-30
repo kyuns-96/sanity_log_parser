@@ -36,6 +36,7 @@ import {
   isRecord,
 } from './schemaConstants'
 import { validateAction } from './validateActionEdit'
+import i18n from '@/lib/i18n'
 
 export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
   if (!isRecord(raw)) return { ok: false, errors: ['Query must be an object.'] }
@@ -712,7 +713,7 @@ const VALID_UNSUPPORTED_REASONS = new Set<FloorplanUnsupportedReasonCode>([
 
 function validateClarification(raw: unknown, fallbackReply: string): FloorplanClarification {
   const obj = isRecord(raw) ? raw : {}
-  const question = asNonEmptyString(obj.question, 400) || fallbackReply || '세부 대상을 선택해 주세요.'
+  const question = asNonEmptyString(obj.question, 400) || fallbackReply || i18n.t('세부 대상을 선택해 주세요.')
   const reason: FloorplanClarificationReason =
     typeof obj.reason === 'string' && VALID_CLARIFY_REASONS.has(obj.reason as FloorplanClarificationReason)
       ? (obj.reason as FloorplanClarificationReason)
@@ -750,7 +751,7 @@ function validateUnsupported(raw: unknown, fallbackReply: string): FloorplanUnsu
   const missingRequirement =
     asNonEmptyString(obj.missingRequirement ?? obj.missing_requirement, 400)
     || fallbackReply
-    || '현재 Floorplan 뷰어에서 수행할 수 없는 작업입니다.'
+    || i18n.t('현재 Floorplan 뷰어에서 수행할 수 없는 작업입니다.')
   const alternatives: FloorplanUnsupportedAlternative[] = []
   if (Array.isArray(obj.alternatives)) {
     for (const item of obj.alternatives.slice(0, 4)) {
@@ -766,7 +767,7 @@ function validateUnsupported(raw: unknown, fallbackReply: string): FloorplanUnsu
 export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanAiPlanEnvelope> {
   // Accept shorthand array of actions: `[ { type: "camera.fit" }, ... ]`
   if (Array.isArray(raw)) {
-    return validatePlanEnvelope({ mode: 'execute', reply: 'JSON 액션 배치를 실행합니다.', actions: raw })
+    return validatePlanEnvelope({ mode: 'execute', reply: i18n.t('JSON 액션 배치를 실행합니다.'), actions: raw })
   }
   if (!isRecord(raw)) {
     return { ok: false, errors: ['Plan must be a JSON object or action array.'] }
@@ -811,7 +812,7 @@ export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanA
               : 'reply'
 
   const reply = asOptionalString(raw.reply, 2000)?.trim()
-    || (actions.length ? `액션 ${actions.length}건을 실행합니다.` : queries.length ? `조회 ${queries.length}건을 실행합니다.` : '')
+    || (actions.length ? i18n.t('액션 {{count}}건을 실행합니다.', { count: actions.length }) : queries.length ? i18n.t('조회 {{count}}건을 실행합니다.', { count: queries.length }) : '')
   const warnings = asStringArray(raw.warnings, 12, 300)
 
   if (errors.length > 0 && actions.length === 0 && queries.length === 0 && inferredMode !== 'clarify' && inferredMode !== 'unsupported') {
@@ -838,62 +839,62 @@ export function validatePlanEnvelope(raw: unknown): ValidationOutcome<FloorplanA
 
 export function describeActionShort(action: FloorplanAction): string {
   switch (action.type) {
-    case 'camera.fit': return '화면 맞춤'
-    case 'camera.pan_zoom': return action.zoom ? `줌 ${Math.round(action.zoom * 100)}%` : '카메라 이동'
-    case 'camera.focus_point': return `좌표 (${Math.round(action.x)}, ${Math.round(action.y)})`
-    case 'camera.focus_bbox': return `영역 확대 [${action.bbox.map(v => Math.round(v)).join(', ')}]`
-    case 'camera.focus_cell': return `셀 '${action.name || `${action.x},${action.y}`}'`
-    case 'camera.focus_macro': return `매크로 '${action.query}'`
-    case 'camera.focus_module': return `모듈 '${action.query}'`
-    case 'viewport.set_fullscreen': return action.enabled ? '전체화면 켜기' : '전체화면 끄기'
-    case 'view.set_layers': return `레이어 (${Object.entries(action.layers).map(([k, v]) => `${k}:${v ? 'ON' : 'OFF'}`).join(', ')})`
-    case 'view.set_color_by': return action.colorBy === 'bist' ? `BIST 모드${action.bistGroup ? ` (${action.bistGroup})` : ''}` : '매크로 종류 모드'
-    case 'view.set_cell_style': return '셀 라벨 모드 변경'
-    case 'view.set_ahb_highlight': return action.enabled ? 'AHB SRAM 강조' : 'AHB 강조 해제'
+    case 'camera.fit': return i18n.t('화면 맞춤')
+    case 'camera.pan_zoom': return action.zoom ? i18n.t('줌 {{zoom}}%', { zoom: Math.round(action.zoom * 100) }) : i18n.t('카메라 이동')
+    case 'camera.focus_point': return i18n.t('좌표 ({{action}}, {{action2}})', { action: Math.round(action.x), action2: Math.round(action.y) })
+    case 'camera.focus_bbox': return i18n.t('영역 확대 [{{bbox}}]', { bbox: action.bbox.map(v => Math.round(v)).join(', ') })
+    case 'camera.focus_cell': return i18n.t('셀 \'{{name}}\'', { name: action.name || `${action.x},${action.y}` })
+    case 'camera.focus_macro': return i18n.t('매크로 \'{{query}}\'', { query: action.query })
+    case 'camera.focus_module': return i18n.t('모듈 \'{{query}}\'', { query: action.query })
+    case 'viewport.set_fullscreen': return action.enabled ? i18n.t('전체화면 켜기') : i18n.t('전체화면 끄기')
+    case 'view.set_layers': return i18n.t('레이어 ({{entries}})', { entries: Object.entries(action.layers).map(([k, v]) => `${k}:${v ? 'ON' : 'OFF'}`).join(', ') })
+    case 'view.set_color_by': return action.colorBy === 'bist' ? i18n.t('BIST 모드{{bistGroup}}', { bistGroup: action.bistGroup ? ` (${action.bistGroup})` : '' }) : i18n.t('매크로 종류 모드')
+    case 'view.set_cell_style': return i18n.t('셀 라벨 모드 변경')
+    case 'view.set_ahb_highlight': return action.enabled ? i18n.t('AHB SRAM 강조') : i18n.t('AHB 강조 해제')
     case 'heatmap.set': {
       const scopeTag = action.cellScope && action.cellScope !== 'all' ? ` [${action.cellScope.toUpperCase()}]` : ''
-      if (action.mode === 'off') return '히트맵 끄기'
-      if (action.mode === 'cell_kind_ratio') return 'Combi / F/F 면적 비율 히트맵'
-      if (action.mode === 'vt_ratio') return `Vth 히트맵${scopeTag}${action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : ''}`
+      if (action.mode === 'off') return i18n.t('히트맵 끄기')
+      if (action.mode === 'cell_kind_ratio') return i18n.t('Combi / F/F 면적 비율 히트맵')
+      if (action.mode === 'vt_ratio') return i18n.t('Vth 히트맵{{scopeTag}}{{vtMinLvtPct}}', { scopeTag, vtMinLvtPct: action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : '' })
       if (action.mode === 'drive_strength') {
         const parts: string[] = []
         if (action.driveFocusBucket && action.driveFocusBucket !== 'all') parts.push(action.driveFocusBucket)
-        if (action.driveExcludeClock) parts.push('Clock제외')
-        if (action.driveRelativeScale === false) parts.push('절대기준')
-        return `고구동 전력밀도 맵${scopeTag}${parts.length ? ` (${parts.join(' · ')})` : ''}`
+        if (action.driveExcludeClock) parts.push(i18n.t('Clock제외'))
+        if (action.driveRelativeScale === false) parts.push(i18n.t('절대기준'))
+        return i18n.t('고구동 전력밀도 맵{{scopeTag}}{{parts}}', { scopeTag, parts: parts.length ? ` (${parts.join(' · ')})` : '' })
       }
       if (action.mode === 'routing_density') return `Routing${action.routingLayer ? ` ${action.routingLayer}` : ''}${action.routingMinPct ? ` ≥${action.routingMinPct}%` : ''}`
       return `Cell Density${scopeTag}`
     }
-    case 'heatmap.set_delta': return action.enabled ? `밀도 Δ 비교${action.compareStep ? ` (${action.compareStep})` : ''}` : '밀도 Δ 끄기'
-    case 'heatmap.save_target_lvt': return `목표 LVT ${action.targetLvtPct}% DB 저장 (확인 필요)`
-    case 'pins.set_state': return action.enabled === false ? '물리 핀 끄기' : `물리 핀${action.colorMode ? ` (${action.colorMode})` : ''}`
+    case 'heatmap.set_delta': return action.enabled ? i18n.t('밀도 Δ 비교{{compareStep}}', { compareStep: action.compareStep ? ` (${action.compareStep})` : '' }) : i18n.t('밀도 Δ 끄기')
+    case 'heatmap.save_target_lvt': return i18n.t('목표 LVT {{targetLvtPct}}% DB 저장 (확인 필요)', { targetLvtPct: action.targetLvtPct })
+    case 'pins.set_state': return action.enabled === false ? i18n.t('물리 핀 끄기') : i18n.t('물리 핀{{colorMode}}', { colorMode: action.colorMode ? ` (${action.colorMode})` : '' })
     case 'pmk.set_state': {
-      if (action.enabled === false) return 'PMK 오버레이 끄기'
-      const tag = action.types === 'all' ? '전체' : Array.isArray(action.types) && action.types.length > 0 ? action.types.map(t => t.toUpperCase()).join('/') : ''
-      return `PMK 오버레이${tag ? ` (${tag})` : ''}`
+      if (action.enabled === false) return i18n.t('PMK 오버레이 끄기')
+      const tag = action.types === 'all' ? i18n.t('전체') : Array.isArray(action.types) && action.types.length > 0 ? action.types.map(t => t.toUpperCase()).join('/') : ''
+      return i18n.t('PMK 오버레이{{tag}}', { tag: tag ? ` (${tag})` : '' })
     }
-    case 'routes.set_state': return action.enabled === false ? 'Data Routes 끄기' : `Data Routes${action.mode ? ` (${action.mode})` : ''}`
-    case 'routes.search': return `넷 배선 검색 '${action.query}'`
-    case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`
-    case 'flyline.set_state': return action.enabled === false ? 'Data Flyline 끄기' : `Data Flyline${action.mode ? ` (${action.mode})` : ''}${action.direction && action.direction !== 'both' ? ` · ${action.direction}` : ''}`
-    case 'schematic.open_split': return action.target ? `Schematic Trace 분할 열기 (${action.target})` : 'Schematic Trace 분할 창 열기'
-    case 'schematic.trace': return action.clear ? 'Schematic Trace 초기화' : action.target ? `Schematic 추적 (${action.target})` : action.selectNet ? `Schematic 넷 선택 (${action.selectNet})` : action.selectNode ? `Schematic 노드 선택 (${action.selectNode})` : 'Schematic Trace 조작'
-    case 'cells.set_filter': return `셀 종류 필터 (${action.kind})`
+    case 'routes.set_state': return action.enabled === false ? i18n.t('Data Routes 끄기') : `Data Routes${action.mode ? ` (${action.mode})` : ''}`
+    case 'routes.search': return i18n.t('넷 배선 검색 \'{{query}}\'', { query: action.query })
+    case 'routes.focus_pin': return i18n.t('매칭 핀 포커스{{pinName}}', { pinName: action.pinName ? ` '${action.pinName}'` : '' })
+    case 'flyline.set_state': return action.enabled === false ? i18n.t('Data Flyline 끄기') : `Data Flyline${action.mode ? ` (${action.mode})` : ''}${action.direction && action.direction !== 'both' ? ` · ${action.direction}` : ''}`
+    case 'schematic.open_split': return action.target ? i18n.t('Schematic Trace 분할 열기 ({{target}})', { target: action.target }) : i18n.t('Schematic Trace 분할 창 열기')
+    case 'schematic.trace': return action.clear ? i18n.t('Schematic Trace 초기화') : action.target ? i18n.t('Schematic 추적 ({{target}})', { target: action.target }) : action.selectNet ? i18n.t('Schematic 넷 선택 ({{selectNet}})', { selectNet: action.selectNet }) : action.selectNode ? i18n.t('Schematic 노드 선택 ({{selectNode}})', { selectNode: action.selectNode }) : i18n.t('Schematic Trace 조작')
+    case 'cells.set_filter': return i18n.t('셀 종류 필터 ({{kind}})', { kind: action.kind })
     case 'cells.select': {
-      if (action.mode === 'clear') return '셀·모듈 선택 해제'
+      if (action.mode === 'clear') return i18n.t('셀·모듈 선택 해제')
       const isMod = action.scope === 'module' || Boolean(action.modules?.length || action.allTopModules)
       if (isMod) {
-        if (action.allTopModules) return '최상위 모듈 전체 선택'
+        if (action.allTopModules) return i18n.t('최상위 모듈 전체 선택')
         const label = action.modules?.slice(0, 2).join(', ') || action.pattern || ''
-        return `모듈 선택${label ? ` '${label}'` : ''}`
+        return i18n.t('모듈 선택{{label}}', { label: label ? ` '${label}'` : '' })
       }
-      return `셀 다중 선택${action.pattern ? ` '${action.pattern}'` : ''}`
+      return i18n.t('셀 다중 선택{{pattern}}', { pattern: action.pattern ? ` '${action.pattern}'` : '' })
     }
-    case 'cells.clear_highlight': return '셀·모듈 선택 해제'
+    case 'cells.clear_highlight': return i18n.t('셀·모듈 선택 해제')
     case 'color.apply': {
-      if (action.target === 'all_modules') return '최상위 모듈 전체 색칠'
-      if (action.target === 'selected') return `선택 대상 색칠${action.color ? ` (${action.color})` : ''}`
+      if (action.target === 'all_modules') return i18n.t('최상위 모듈 전체 색칠')
+      if (action.target === 'selected') return i18n.t('선택 대상 색칠{{color}}', { color: action.color ? ` (${action.color})` : '' })
       const desc = action.groupName
         || [
           action.side,
@@ -902,94 +903,94 @@ export function describeActionShort(action: FloorplanAction): string {
           action.master,
           action.module,
         ].filter(Boolean).join(' · ')
-      const styleTag = action.fillStyle === 'fill' ? ' [채우기]' : action.fillStyle === 'outline' ? ' [윤곽선]' : ''
-      return `대상 색칠 (${desc || '전체'})${styleTag}`
+      const styleTag = action.fillStyle === 'fill' ? ` ${i18n.t('[채우기]')}` : action.fillStyle === 'outline' ? ` ${i18n.t('[윤곽선]')}` : ''
+      return i18n.t('대상 색칠 ({{desc}}){{styleTag}}', { desc: desc || i18n.t('전체'), styleTag })
     }
     case 'color.clear': {
-      if (action.scope === 'selected') return '선택 대상 색칠 해제'
-      if (action.scope === 'color') return `색상 해제${action.color ? ` (${action.color})` : ''}`
-      if (action.scope === 'modules') return '모듈·매크로 색칠 초기화'
-      if (action.scope === 'cells') return '개별 셀 색칠 초기화'
-      return '색칠 전체 초기화'
+      if (action.scope === 'selected') return i18n.t('선택 대상 색칠 해제')
+      if (action.scope === 'color') return i18n.t('색상 해제{{color}}', { color: action.color ? ` (${action.color})` : '' })
+      if (action.scope === 'modules') return i18n.t('모듈·매크로 색칠 초기화')
+      if (action.scope === 'cells') return i18n.t('개별 셀 색칠 초기화')
+      return i18n.t('색칠 전체 초기화')
     }
-    case 'color.manage': return `색칠·그룹 관리 (${action.operation})`
+    case 'color.manage': return i18n.t('색칠·그룹 관리 ({{operation}})', { operation: action.operation })
     case 'cts.set_state':
       if (action.enabled === false && action.longestPathClocks === undefined && action.showLongestPathSinks === undefined) {
-        return 'CTS 끄기'
+        return i18n.t('CTS 끄기')
       }
       if (action.longestPathClocks !== undefined) {
         return action.longestPathClocks.length
-          ? `CTS Longest Path (${action.longestPathClocks.slice(0, 2).join(', ')}${action.longestPathClocks.length > 2 ? ` 외 ${action.longestPathClocks.length - 2}` : ''})`
-          : 'CTS Longest Path 해제'
+          ? `CTS Longest Path (${action.longestPathClocks.slice(0, 2).join(', ')}${action.longestPathClocks.length > 2 ? ` ${i18n.t('외 {{excludedNameCount}}', { excludedNameCount: action.longestPathClocks.length - 2 })}` : ''})`
+          : i18n.t('CTS Longest Path 해제')
       }
-      return `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}${action.showLongestPathSinks !== undefined ? (action.showLongestPathSinks ? ' · Sink 표시' : ' · Sink 숨김') : ''}`
+      return `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}${action.showLongestPathSinks !== undefined ? (action.showLongestPathSinks ? ` ${i18n.t('· Sink 표시')}` : ` ${i18n.t('· Sink 숨김')}`) : ''}`
     case 'cts.focus_sink': return action.pattern ? `CTS Sink (${action.pattern})` : `CTS Sink (${action.mode})`
-    case 'cts.open_tab': return `CTS ${action.tab} 탭`
-    case 'cts.open_tree_split': return 'CTS Tree 분할 창 열기'
+    case 'cts.open_tab': return i18n.t('CTS {{tab}} 탭', { tab: action.tab })
+    case 'cts.open_tree_split': return i18n.t('CTS Tree 분할 창 열기')
     case 'scan.set_state':
-      if (action.enabled === false) return 'Scan 오버레이 끄기'
-      return `Scan 오버레이${action.occClusterThresholdUm ? ` (임계 ${action.occClusterThresholdUm}μm)` : ''}${action.partition ? ` · ${action.partition}` : ''}`
+      if (action.enabled === false) return i18n.t('Scan 오버레이 끄기')
+      return i18n.t('Scan 오버레이{{occClusterThresholdUm}}{{partition}}', { occClusterThresholdUm: action.occClusterThresholdUm ? ` ${i18n.t('(임계 {{occClusterThresholdUm}}μm)', { occClusterThresholdUm: action.occClusterThresholdUm })}` : '', partition: action.partition ? ` · ${action.partition}` : '' })
     case 'scan.focus_occ_cluster':
-      return action.occName ? `OCC 포커스 (${action.occName})` : action.clusterId !== undefined && action.clusterId >= 0 ? `OCC 군집 #${action.clusterId + 1} 포커스` : 'OCC 군집 포커스'
+      return action.occName ? i18n.t('OCC 포커스 ({{occName}})', { occName: action.occName }) : action.clusterId !== undefined && action.clusterId >= 0 ? i18n.t('OCC 군집 #{{clusterId}} 포커스', { clusterId: action.clusterId + 1 }) : i18n.t('OCC 군집 포커스')
     case 'scan.focus_chain':
-      return action.chainName ? `Scan 체인 (${action.chainName})` : `Scan 체인 (${action.mode || 'chain'})`
-    case 'scan.open_tab': return `Scan ${action.tab} 탭`
-    case 'tabs.create': return `새 탭${action.title ? ` '${action.title}'` : ''}`
-    case 'tabs.select': return `탭 전환`
-    case 'tabs.rename': return `탭 이름 '${action.title}'`
-    case 'tabs.close': return '탭 닫기'
-    case 'tabs.reorder': return `탭 순서 이동 (#${action.toIndex + 1})`
-    case 'split.split': return action.axis === 'row' ? '좌우 분할' : '상하 분할'
+      return action.chainName ? i18n.t('Scan 체인 ({{chainName}})', { chainName: action.chainName }) : i18n.t('Scan 체인 ({{chainName}})', { chainName: action.mode || 'chain' })
+    case 'scan.open_tab': return i18n.t('Scan {{tab}} 탭', { tab: action.tab })
+    case 'tabs.create': return i18n.t('새 탭{{title}}', { title: action.title ? ` '${action.title}'` : '' })
+    case 'tabs.select': return i18n.t('탭 전환')
+    case 'tabs.rename': return i18n.t('탭 이름 \'{{title}}\'', { title: action.title })
+    case 'tabs.close': return i18n.t('탭 닫기')
+    case 'tabs.reorder': return i18n.t('탭 순서 이동 (#{{toIndex}})', { toIndex: action.toIndex + 1 })
+    case 'split.split': return action.axis === 'row' ? i18n.t('좌우 분할') : i18n.t('상하 분할')
     case 'split.compare': {
-      const labels = action.panes.map(p => (p.step || p.version || p.block || '현재').toUpperCase())
-      return `${action.panes.length}분할 DB 비교 (${labels.join(' vs ')})`
+      const labels = action.panes.map(p => (p.step || p.version || p.block || i18n.t('현재')).toUpperCase())
+      return i18n.t('{{count}}분할 DB 비교 ({{labels}})', { count: action.panes.length, labels: labels.join(' vs ') })
     }
-    case 'split.focus': return `창 ${action.pane} 포커스`
-    case 'split.close': return '분할 창 닫기'
-    case 'split.unsplit_all': return '분할 해제'
-    case 'split.swap': return '창 위치 바꾸기'
-    case 'split.set_camera_sync': return action.enabled ? '카메라 동기화 ON' : '카메라 동기화 OFF'
-    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? '창 CTS Tree 전환' : action.viewMode === 'schematic' ? '창 Schematic Trace 전환' : action.viewMode === 'top_bus' ? '창 TOP Bus 뷰 전환' : '창 도면 보기 전환'
-    case 'split.set_ratio': return `분할 비율 ${Math.round(action.ratio * 100)}%`
+    case 'split.focus': return i18n.t('창 {{pane}} 포커스', { pane: action.pane })
+    case 'split.close': return i18n.t('분할 창 닫기')
+    case 'split.unsplit_all': return i18n.t('분할 해제')
+    case 'split.swap': return i18n.t('창 위치 바꾸기')
+    case 'split.set_camera_sync': return action.enabled ? i18n.t('카메라 동기화 ON') : i18n.t('카메라 동기화 OFF')
+    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? i18n.t('창 CTS Tree 전환') : action.viewMode === 'schematic' ? i18n.t('창 Schematic Trace 전환') : action.viewMode === 'top_bus' ? i18n.t('창 TOP Bus 뷰 전환') : i18n.t('창 도면 보기 전환')
+    case 'split.set_ratio': return i18n.t('분할 비율 {{ratio}}%', { ratio: Math.round(action.ratio * 100) })
     case 'scope.switch_step': return `Step ${(action.step || action.fpId || '').toUpperCase()}`
-    case 'scope.set_compare': return action.step || action.fpId ? `비교 대상 ${(action.step || action.fpId || '').toUpperCase()}` : '비교 해제'
-    case 'scope.select_workspace': return `워크스페이스 전환 (${[action.project, action.block, action.version].filter(Boolean).join(' / ')})`
-    case 'scope.open_home': return 'Floorplan 홈(블록 선택) 열기'
-    case 'scope.set_favorite': return `${action.target === 'project' ? '프로젝트' : '블록'}${action.block || action.project ? ` '${[action.project, action.block].filter(Boolean).join(' / ')}'` : ''} 즐겨찾기 ${action.favorite ? '추가' : '해제'} (확인 필요)`
+    case 'scope.set_compare': return action.step || action.fpId ? i18n.t('비교 대상 {{step}}', { step: (action.step || action.fpId || '').toUpperCase() }) : i18n.t('비교 해제')
+    case 'scope.select_workspace': return i18n.t('워크스페이스 전환 ({{value}})', { value: [action.project, action.block, action.version].filter(Boolean).join(' / ') })
+    case 'scope.open_home': return i18n.t('Floorplan 홈(블록 선택) 열기')
+    case 'scope.set_favorite': return i18n.t('{{target}}{{block}} 즐겨찾기 {{favorite}} (확인 필요)', { target: action.target === 'project' ? i18n.t('프로젝트') : i18n.t('블록'), block: action.block || action.project ? ` '${[action.project, action.block].filter(Boolean).join(' / ')}'` : '', favorite: action.favorite ? i18n.t('추가') : i18n.t('해제') })
     case 'scope.set_top_block': return action.clear || action.block === null
-      ? '별도 TOP 블록 지정 해제 (확인 필요)'
-      : `TOP 블록 '${action.block}' 지정 (확인 필요)`
-    case 'ui.set_inspector_tab': return `패널 '${action.tab}'`
-    case 'ui.set_floating_panel': return `${action.panel} 패널 ${action.open ? '열기' : '접기'}`
-    case 'ui.set_layout': return '화면 레이아웃/모드 변경'
-    case 'preset.apply': return `프리셋 '${action.name}'`
-    case 'preset.save': return `프리셋 '${action.name}' 저장 (확인 필요)`
-    case 'preset.delete': return `프리셋 '${action.target}' 삭제 (확인 필요)`
-    case 'ruler.measure': return '거리 측정 룰러'
-    case 'ruler.clear': return '룰러 초기화'
-    case 'ruler.set_options': return '룰러 옵션 변경'
-    case 'util.probe_region': return action.label ? `영역 Util '${action.label}' 측정` : '영역 STD Utilization 측정'
-    case 'util.edit_probe': return `영역 직교 다각형 편집 (${action.op})`
-    case 'util.clear_probes': return '영역 STD Utilization 초기화'
-    case 'util.inspect_instance': return action.enabled === false ? 'Instance STD Util 닫기' : `Instance '${action.path || '현재'}' STD Util 분석`
-    case 'pt.control': return `PT 타이밍 (${action.action})`
-    case 'ppa.highlight_findings': return 'PPA 이상치 도면 하이라이트'
-    case 'ppa.open_compare_split': return 'PPA 기준 도면 분할 비교'
-    case 'tool.set': return `도구 '${action.tool}'`
+      ? i18n.t('별도 TOP 블록 지정 해제 (확인 필요)')
+      : i18n.t('TOP 블록 \'{{block}}\' 지정 (확인 필요)', { block: action.block })
+    case 'ui.set_inspector_tab': return i18n.t('패널 \'{{tab}}\'', { tab: action.tab })
+    case 'ui.set_floating_panel': return i18n.t('{{panel}} 패널 {{open}}', { panel: action.panel, open: action.open ? i18n.t('열기') : i18n.t('접기') })
+    case 'ui.set_layout': return i18n.t('화면 레이아웃/모드 변경')
+    case 'preset.apply': return i18n.t('프리셋 \'{{name}}\'', { name: action.name })
+    case 'preset.save': return i18n.t('프리셋 \'{{name}}\' 저장 (확인 필요)', { name: action.name })
+    case 'preset.delete': return i18n.t('프리셋 \'{{target}}\' 삭제 (확인 필요)', { target: action.target })
+    case 'ruler.measure': return i18n.t('거리 측정 룰러')
+    case 'ruler.clear': return i18n.t('룰러 초기화')
+    case 'ruler.set_options': return i18n.t('룰러 옵션 변경')
+    case 'util.probe_region': return action.label ? i18n.t('영역 Util \'{{label}}\' 측정', { label: action.label }) : i18n.t('영역 STD Utilization 측정')
+    case 'util.edit_probe': return i18n.t('영역 직교 다각형 편집 ({{action}})', { action: action.op })
+    case 'util.clear_probes': return i18n.t('영역 STD Utilization 초기화')
+    case 'util.inspect_instance': return action.enabled === false ? i18n.t('Instance STD Util 닫기') : i18n.t('Instance \'{{path}}\' STD Util 분석', { path: action.path || i18n.t('현재') })
+    case 'pt.control': return i18n.t('PT 타이밍 ({{action}})', { action: action.action })
+    case 'ppa.highlight_findings': return i18n.t('PPA 이상치 도면 하이라이트')
+    case 'ppa.open_compare_split': return i18n.t('PPA 기준 도면 분할 비교')
+    case 'tool.set': return i18n.t('도구 \'{{tool}}\'', { tool: action.tool })
     case 'capture.snapshot': {
-      const regionPart = action.bbox ? '영역 ' : ''
-      return action.copyToClipboard ? `${regionPart}캡처 클립보드 복사` : `${regionPart}화면 스냅샷 캡처`
+      const regionPart = action.bbox ? `${i18n.t('영역')} ` : ''
+      return action.copyToClipboard ? i18n.t('{{regionPart}}캡처 클립보드 복사', { regionPart }) : i18n.t('{{regionPart}}화면 스냅샷 캡처', { regionPart })
     }
-    case 'bound.add_from_tcl': return 'CMU Bound Tcl 추가'
+    case 'bound.add_from_tcl': return i18n.t('CMU Bound Tcl 추가')
     case 'bound.add_box': return `CMU Bound '${action.name || 'BOX'}'`
-    case 'bound.update': return `CMU Bound '${action.nameOrId}' 수정`
-    case 'bound.set_options': return 'CMU Bound 옵션 변경'
-    case 'bound.focus': return `Bound '${action.nameOrId}' 확대`
-    case 'bound.toggle_violations': return action.enabled ? 'Bound 이탈 강조 ON' : 'Bound 이탈 강조 OFF'
-    case 'bound.highlight_targets': return `Bound '${action.nameOrId}' 대상 색칠`
-    case 'bound.remove': return `Bound '${action.nameOrId}' 삭제`
-    case 'blockage.add': return `Blockage '${action.name || action.kind || 'soft'}' 추가`
-    case 'blockage.update': return `Blockage '${action.target}' 수정`
+    case 'bound.update': return i18n.t('CMU Bound \'{{name}}\' 수정', { name: action.nameOrId })
+    case 'bound.set_options': return i18n.t('CMU Bound 옵션 변경')
+    case 'bound.focus': return i18n.t('Bound \'{{name}}\' 확대', { name: action.nameOrId })
+    case 'bound.toggle_violations': return action.enabled ? i18n.t('Bound 이탈 강조 ON') : i18n.t('Bound 이탈 강조 OFF')
+    case 'bound.highlight_targets': return i18n.t('Bound \'{{nameOrId}}\' 대상 색칠', { nameOrId: action.nameOrId })
+    case 'bound.remove': return i18n.t('Bound \'{{nameOrId}}\' 삭제', { nameOrId: action.nameOrId })
+    case 'blockage.add': return i18n.t('Blockage \'{{name}}\' 추가', { name: action.name || action.kind || 'soft' })
+    case 'blockage.update': return i18n.t('Blockage \'{{name}}\' 수정', { name: action.target })
     case 'blockage.remove': {
       const isAll = /^(all|\*|전체|모두|전부)$/i.test(action.target.trim())
       const kindPrefix = action.kind === 'soft_blockage'
@@ -999,7 +1000,7 @@ export function describeActionShort(action: FloorplanAction): string {
           : action.kind === 'blockage'
             ? 'Hard '
             : ''
-      return isAll ? `${kindPrefix}Blockage 전체 삭제` : `Blockage '${action.target}' 삭제`
+      return isAll ? i18n.t('{{kindPrefix}}Blockage 전체 삭제', { kindPrefix }) : i18n.t('Blockage \'{{target}}\' 삭제', { target: action.target })
     }
     case 'blockage.restore': {
       const isAll = /^(all|\*|전체|모두|전부)$/i.test(action.target.trim())
@@ -1010,98 +1011,98 @@ export function describeActionShort(action: FloorplanAction): string {
           : action.kind === 'blockage'
             ? 'Hard '
             : ''
-      return isAll ? `삭제된 ${kindPrefix}DEF Blockage 전체 복원` : `DEF Blockage '${action.target}' 복원`
+      return isAll ? i18n.t('삭제된 {{kindPrefix}}DEF Blockage 전체 복원', { kindPrefix }) : i18n.t('DEF Blockage \'{{name}}\' 복원', { name: action.target })
     }
-    case 'blockage.focus': return `Blockage '${action.target}' 확대`
-    case 'blockage.set_draw_mode': return action.kind ? `Blockage 그리기 (${action.kind})` : 'Blockage 그리기 종료'
-    case 'sandbox.select_macros': return `매크로 선택 (${action.filter || action.patterns?.join(', ') || action.bistGroup || action.master || ''})`
-    case 'sandbox.move': return '매크로 이동'
+    case 'blockage.focus': return i18n.t('Blockage \'{{name}}\' 확대', { name: action.target })
+    case 'blockage.set_draw_mode': return action.kind ? i18n.t('Blockage 그리기 ({{kind}})', { kind: action.kind }) : i18n.t('Blockage 그리기 종료')
+    case 'sandbox.select_macros': return i18n.t('매크로 선택 ({{filter}})', { filter: action.filter || action.patterns?.join(', ') || action.bistGroup || action.master || '' })
+    case 'sandbox.move': return i18n.t('매크로 이동')
     case 'sandbox.swap': {
       const a = action.sideA || action.targetsA?.[0] || 'A'
       const b = action.sideB || action.targetsB?.[0] || 'B'
-      return `매크로 위치 교환 (${a} ↔ ${b})`
+      return i18n.t('매크로 위치 교환 ({{value}} ↔ {{value2}})', { value: a, value2: b })
     }
-    case 'sandbox.align': return `매크로 정렬 (${action.edge})`
-    case 'sandbox.stack': return `매크로 배치 (${action.axis.toUpperCase()}${action.gapUm !== undefined ? `, ${action.gapUm}µm` : ''})`
+    case 'sandbox.align': return i18n.t('매크로 정렬 ({{edge}})', { edge: action.edge })
+    case 'sandbox.stack': return i18n.t('매크로 배치 ({{axis}}{{gapUm}})', { axis: action.axis.toUpperCase(), gapUm: action.gapUm !== undefined ? `, ${action.gapUm}µm` : '' })
     case 'sandbox.pack_grid': {
-      const tLabel = action.tiers ? `${action.tiers}${action.maxTiers && action.maxTiers > action.tiers ? `~${action.maxTiers}` : ''}단` : '다단'
+      const tLabel = action.tiers ? i18n.t('{{tiers}}{{maxTiers}}단', { tiers: action.tiers, maxTiers: action.maxTiers && action.maxTiers > action.tiers ? `~${action.maxTiers}` : '' }) : i18n.t('다단')
       const gLabel = action.gapUm !== undefined ? ` ${action.gapUm}µm` : ''
-      return `매크로 구석 적재 (${tLabel}${gLabel})`
+      return i18n.t('매크로 구석 적재 ({{tLabel}}{{gLabel}})', { tLabel, gLabel })
     }
     case 'sandbox.unplace': {
-      const sideLabel = action.side === 'right' ? '우측' : action.side === 'top' ? '상단' : action.side === 'left' ? '좌측' : '하단'
-      return `매크로 Unplace (${sideLabel} 정리)`
+      const sideLabel = action.side === 'right' ? i18n.t('우측') : action.side === 'top' ? i18n.t('상단') : action.side === 'left' ? i18n.t('좌측') : i18n.t('하단')
+      return i18n.t('매크로 Unplace ({{sideLabel}} 정리)', { sideLabel })
     }
     case 'sandbox.auto_place': {
       const optLabel = action.optimizeFor && action.optimizeFor !== 'balanced' ? ` · ${action.optimizeFor}` : ''
-      const zpLabel = action.zonePlan?.length ? ` · 구역 ${action.zonePlan.length}건` : ''
+      const zpLabel = action.zonePlan?.length ? ` ${i18n.t('· 구역 {{count}}건', { count: action.zonePlan.length })}` : ''
       const edgeNote = action.edges?.length ? ` · ${action.edges.join('/')}` : ''
       if (action.flyline) {
-        const dirLabel = action.flyline.direction === 'fanin' ? '입력' : action.flyline.direction === 'fanout' ? '출력' : '입출력'
-        const basis = action.flyline.basis === 'placed' ? `${dirLabel} flyline 미세 조정`
-          : action.flyline.basis === 'diagram' ? '도면의 Data-path 기준' : `${dirLabel} dataflow 기준`
-        const stackNote = action.maxStack ? ` · 최대 ${action.maxStack}단` : ''
-        return `매크로 자동 배치 (${basis}${zpLabel}${edgeNote}${stackNote})`
+        const dirLabel = action.flyline.direction === 'fanin' ? i18n.t('입력') : action.flyline.direction === 'fanout' ? i18n.t('출력') : i18n.t('입출력')
+        const basis = action.flyline.basis === 'placed' ? i18n.t('{{dirLabel}} flyline 미세 조정', { dirLabel })
+          : action.flyline.basis === 'diagram' ? i18n.t('도면의 Data-path 기준') : i18n.t('{{dirLabel}} dataflow 기준', { dirLabel })
+        const stackNote = action.maxStack ? ` ${i18n.t('· 최대 {{maxStack}}단', { maxStack: action.maxStack })}` : ''
+        return i18n.t('매크로 자동 배치 ({{basis}}{{zpLabel}}{{edgeNote}}{{stackNote}})', { basis, zpLabel, edgeNote, stackNote })
       }
-      return `매크로 자동 배치 (${action.strategy || 'perimeter'}${optLabel}${zpLabel}${edgeNote})`
+      return i18n.t('매크로 자동 배치 ({{basis}}{{zpLabel}}{{edgeNote}}{{stackNote}})', { basis: action.strategy || 'perimeter', zpLabel: optLabel, edgeNote: zpLabel, stackNote: edgeNote })
     }
-    case 'sandbox.orient': return `매크로 방향 (${action.orient || action.op})`
-    case 'sandbox.toggle_lock': return action.locked === false ? '매크로 잠금 해제' : '매크로 잠금'
-    case 'sandbox.set_halo': return action.reset ? '매크로 Halo 원복' : '매크로 Halo 설정'
-    case 'sandbox.set_snap': return 'Sandbox 스냅/그리드 설정'
-    case 'sandbox.history': return action.direction === 'undo' ? '도면 편집 실행 취소' : '도면 편집 다시 실행'
-    case 'sandbox.export_tcl': return `배치 ${action.format.toUpperCase()}${action.cleanSlate ? ' (Clean-Slate)' : ''} 내보내기`
-    case 'sandbox.reset': return 'Sandbox 배치 초기화'
-    case 'auto_place.run': return `자동 배치 실행 (${action.mode || 'clean_slate_re_floorplan'}${action.vlmModelId ? ` · ${action.vlmModelId}` : ''}${action.enableGwtw ? ' · GWTW' : ''})`
-    case 'auto_place.select_candidate': return `자동 배치 후보안 전환 (${action.candidateId || `#${action.index}`})`
-    case 'auto_place.toggle_drc_overlay': return action.enabled === false ? '브라우저 간이 DRC 오버레이 숨김' : '브라우저 간이 DRC 오버레이 표시'
-    case 'auto_place.save_decision': return `배치 확정 '${action.title}' 저장 (확인 필요)`
-    case 'auto_place.register_golden': return action.registered === false ? '현재 버전을 Golden FP 풀에서 해제 (확인 필요)' : '현재 버전을 Golden FP로 등록 (확인 필요)'
-    case 'auto_place.build_playbook_loo': return `Golden 팀 Playbook 귀납·LOO 검증 실행${action.projectFilter ? ` (${action.projectFilter})` : ''} (확인 필요)`
-    case 'review.select_step': return action.summary ? '체크리스트 요약' : `체크리스트 이동`
-    case 'checklist.open_view': return `체크리스트 뷰 열기`
-    case 'checklist.add_view': return `체크리스트 뷰 추가${action.caption ? ` '${action.caption}'` : ''}`
-    case 'checklist.rename_view': return `체크리스트 뷰 이름 '${action.caption}'`
-    case 'checklist.remove_view': return '체크리스트 뷰 삭제'
-    case 'checklist.reset_view': return '체크리스트 뷰 기본값 초기화'
-    case 'checklist.add_custom_view': return `요약 추가 뷰 등록${action.caption ? ` '${action.caption}'` : ''}`
-    case 'checklist.open_custom_view': return '요약 추가 뷰 열기'
-    case 'checklist.rename_custom_view': return `요약 추가 뷰 이름 '${action.caption}'`
-    case 'checklist.remove_custom_view': return '요약 추가 뷰 삭제'
-    case 'checklist.save_template': return `체크리스트 템플릿 저장 (${action.operation}, 확인 필요)`
-    case 'review.add_pin': return `리뷰 핀 '${action.title}'`
-    case 'review.manage_pin': return `리뷰 핀 ${action.operation}`
-    case 'review.set_verdict': return `체크리스트 판정 ${action.verdict}`
-    case 'review.set_summary': return '리뷰 종합 의견 수정'
-    case 'ahb.manage': return `AHB SRAM 목록 (${action.operation})`
+    case 'sandbox.orient': return i18n.t('매크로 방향 ({{orient}})', { orient: action.orient || action.op })
+    case 'sandbox.toggle_lock': return action.locked === false ? i18n.t('매크로 잠금 해제') : i18n.t('매크로 잠금')
+    case 'sandbox.set_halo': return action.reset ? i18n.t('매크로 Halo 원복') : i18n.t('매크로 Halo 설정')
+    case 'sandbox.set_snap': return i18n.t('Sandbox 스냅/그리드 설정')
+    case 'sandbox.history': return action.direction === 'undo' ? i18n.t('도면 편집 실행 취소') : i18n.t('도면 편집 다시 실행')
+    case 'sandbox.export_tcl': return i18n.t('배치 {{format}}{{cleanSlate}} 내보내기', { format: action.format.toUpperCase(), cleanSlate: action.cleanSlate ? ' (Clean-Slate)' : '' })
+    case 'sandbox.reset': return i18n.t('Sandbox 배치 초기화')
+    case 'auto_place.run': return i18n.t('자동 배치 실행 ({{mode}}{{vlmModelId}}{{enableGwtw}})', { mode: action.mode || 'clean_slate_re_floorplan', vlmModelId: action.vlmModelId ? ` · ${action.vlmModelId}` : '', enableGwtw: action.enableGwtw ? ' · GWTW' : '' })
+    case 'auto_place.select_candidate': return i18n.t('자동 배치 후보안 전환 ({{candidateId}})', { candidateId: action.candidateId || `#${action.index}` })
+    case 'auto_place.toggle_drc_overlay': return action.enabled === false ? i18n.t('브라우저 간이 DRC 오버레이 숨김') : i18n.t('브라우저 간이 DRC 오버레이 표시')
+    case 'auto_place.save_decision': return i18n.t('배치 확정 \'{{title}}\' 저장 (확인 필요)', { title: action.title })
+    case 'auto_place.register_golden': return action.registered === false ? i18n.t('현재 버전을 Golden FP 풀에서 해제 (확인 필요)') : i18n.t('현재 버전을 Golden FP로 등록 (확인 필요)')
+    case 'auto_place.build_playbook_loo': return i18n.t('Golden 팀 Playbook 귀납·LOO 검증 실행{{projectFilter}} (확인 필요)', { projectFilter: action.projectFilter ? ` (${action.projectFilter})` : '' })
+    case 'review.select_step': return action.summary ? i18n.t('체크리스트 요약') : i18n.t('체크리스트 이동')
+    case 'checklist.open_view': return i18n.t('체크리스트 뷰 열기')
+    case 'checklist.add_view': return i18n.t('체크리스트 뷰 추가{{caption}}', { caption: action.caption ? ` '${action.caption}'` : '' })
+    case 'checklist.rename_view': return i18n.t('체크리스트 뷰 이름 \'{{caption}}\'', { caption: action.caption })
+    case 'checklist.remove_view': return i18n.t('체크리스트 뷰 삭제')
+    case 'checklist.reset_view': return i18n.t('체크리스트 뷰 기본값 초기화')
+    case 'checklist.add_custom_view': return i18n.t('요약 추가 뷰 등록{{caption}}', { caption: action.caption ? ` '${action.caption}'` : '' })
+    case 'checklist.open_custom_view': return i18n.t('요약 추가 뷰 열기')
+    case 'checklist.rename_custom_view': return i18n.t('요약 추가 뷰 이름 \'{{caption}}\'', { caption: action.caption })
+    case 'checklist.remove_custom_view': return i18n.t('요약 추가 뷰 삭제')
+    case 'checklist.save_template': return i18n.t('체크리스트 템플릿 저장 ({{operation}}, 확인 필요)', { operation: action.operation })
+    case 'review.add_pin': return i18n.t('리뷰 핀 \'{{title}}\'', { title: action.title })
+    case 'review.manage_pin': return i18n.t('리뷰 핀 {{operation}}', { operation: action.operation })
+    case 'review.set_verdict': return i18n.t('체크리스트 판정 {{verdict}}', { verdict: action.verdict })
+    case 'review.set_summary': return i18n.t('리뷰 종합 의견 수정')
+    case 'ahb.manage': return i18n.t('AHB SRAM 목록 ({{ahbSramListCount}})', { ahbSramListCount: action.operation })
     case 'datapath.manage': return `Datapath (${action.operation})`
     case 'datapath.import_mermaid': {
       const op = action.operation || 'apply'
-      if (op === 'clear') return 'Mermaid Data-path 해제'
-      if (op === 'remap_node') return `Mermaid 노드 '${action.nodeId}' 재매핑`
-      if (op === 'confirm_guess') return action.nodeId ? `Mermaid 추정 노드 '${action.nodeId}' 확정` : 'Mermaid 추정 노드 모두 확정'
-      if (op === 'extract') return 'Netlist에서 메모리 dataflow 추출'
-      if (op === 'set_link') return `Data-path 연결 ${action.fromNode} ↔ ${action.toNode} ${action.bits ? `${action.bits}b` : '제거'}`
-      if (op === 'set_view') return `Data-path 화살표 보기: ${FLOW_VIEW_LABEL[action.flowView || 'all']}`
+      if (op === 'clear') return i18n.t('Mermaid Data-path 해제')
+      if (op === 'remap_node') return i18n.t('Mermaid 노드 \'{{nodeId}}\' 재매핑', { nodeId: action.nodeId })
+      if (op === 'confirm_guess') return action.nodeId ? i18n.t('Mermaid 추정 노드 \'{{nodeId}}\' 확정', { nodeId: action.nodeId }) : i18n.t('Mermaid 추정 노드 모두 확정')
+      if (op === 'extract') return i18n.t('Netlist에서 메모리 dataflow 추출')
+      if (op === 'set_link') return i18n.t('Data-path 연결 {{label}} ↔ {{label2}} {{bits}}', { label: action.fromNode, label2: action.toNode, bits: action.bits ? `${action.bits}b` : i18n.t('제거') })
+      if (op === 'set_view') return i18n.t('Data-path 화살표 보기: {{flowViewLabel}}', { flowViewLabel: FLOW_VIEW_LABEL[action.flowView || 'all'] })
       if (op === 'set_step') {
         const parts: string[] = []
         if (action.flowStepMode) parts.push(FLOW_STEP_MODE_LABEL[action.flowStepMode])
         if (action.flowStepUnit) parts.push(FLOW_STEP_UNIT_LABEL[action.flowStepUnit])
         if (action.flowStep !== undefined) {
           parts.push(
-            action.flowStep === 'next' ? '다음 Step'
-              : action.flowStep === 'prev' ? '이전 Step'
-                : action.flowStep === 'first' ? '첫 Step'
-                  : action.flowStep === 'last' ? '마지막 Step'
+            action.flowStep === 'next' ? i18n.t('다음 Step')
+              : action.flowStep === 'prev' ? i18n.t('이전 Step')
+                : action.flowStep === 'first' ? i18n.t('첫 Step')
+                  : action.flowStep === 'last' ? i18n.t('마지막 Step')
                     : `Step ${action.flowStep}`,
           )
         }
-        return `Data-path 단계 전환: ${parts.join(' · ') || '단계'}`
+        return i18n.t('Data-path 단계 전환: {{parts}}', { parts: parts.join(' · ') || i18n.t('단계') })
       }
-      return 'Mermaid Data-path 도면 적용'
+      return i18n.t('Mermaid Data-path 도면 적용')
     }
-    case 'review.save': return '리뷰 DB 저장 (확인 필요)'
-    case 'proposal.save': return `배치 제안 '${action.title}' 저장 (확인 필요)`
-    case 'confluence.open': return 'Confluence 내보내기 열기'
+    case 'review.save': return i18n.t('리뷰 DB 저장 (확인 필요)')
+    case 'proposal.save': return i18n.t('배치 제안 \'{{title}}\' 저장 (확인 필요)', { title: action.title })
+    case 'confluence.open': return i18n.t('Confluence 내보내기 열기')
   }
 }

@@ -10,6 +10,7 @@
 import { inflateSliceBatchOffThread } from './cellPackWorkerPool'
 import { inflateZlibSync } from './fastInflate'
 import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
+import i18n from '@/lib/i18n'
 
 export const DAFP_FRAME_HEADER_SIZE = 16
 export const DAFP_ARTIFACT_TYPE_INDEX = 1
@@ -279,7 +280,7 @@ export function inflateGzip(compressed: Uint8Array): Promise<Uint8Array> {
   return decompressBytes(
     compressed,
     'gzip',
-    '이 브라우저는 DecompressionStream(gzip)을 지원하지 않습니다.',
+    i18n.t('이 브라우저는 DecompressionStream(gzip)을 지원하지 않습니다.'),
   )
 }
 

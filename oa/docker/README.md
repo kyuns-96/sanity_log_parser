@@ -56,7 +56,7 @@ cp docker/.env.example docker/.env
 
 `docker/.env`의 `OA_BASE_IMAGE`와 `OA_NODE_IMAGE`로 베이스 이미지를 선택한다. 기본 예시는 공개 Python 3.10 및 Node 20.18 이미지다. Node와 Python을 모두 갖춘 베이스라면 두 키에 같은 이미지 참조를 사용할 수 있다. 빌드 단계는 설치 도구와 `node_modules`를 실행 결과에서 분리한다. `OA_NPM_REGISTRY`와 `OA_PIP_INDEX`의 기본값은 공개 HTTPS 저장소이며, 비공개 접속 설정은 아래 BuildKit secret으로 주입한다.
 
-프런트엔드는 Node 20.18을 지원하는 **Vite 6.4.4 / `@vitejs/plugin-react` 4.7.0** 조합과 Node 20 계열 타입 정의를 사용한다. React·Tailwind와 화면 소스는 기존 구성을 사용한다. `package-lock.json`을 함께 관리하고 Docker의 `npm ci --engine-strict`로 호환되지 않는 의존성 설치를 거부한다. [Vite 6 요구사항](https://v6.vite.dev/guide/), [React 플러그인 계약](https://github.com/vitejs/vite-plugin-react/blob/plugin-react%404.7.0/packages/plugin-react/package.json).
+프런트엔드는 Node 20.18을 지원하는 **Vite 6.4.4 / `@vitejs/plugin-react` 4.7.0** 조합과 Node 20 계열 타입 정의를 사용한다. React·Tailwind와 화면 소스는 기존 구성을 사용한다. 화면 언어에는 Node 버전 제한이 없는 `i18next` 25.10.10 / `react-i18next` 16.6.6을 고정한다(이후 주 버전은 Node 22 이상이 필요하다). 사내 npm 저장소에 두 패키지와 하위 의존성이 있어야 한다. `package-lock.json`을 함께 관리하고 Docker의 `npm ci --engine-strict`로 호환되지 않는 의존성 설치를 거부한다. [Vite 6 요구사항](https://v6.vite.dev/guide/), [React 플러그인 계약](https://github.com/vitejs/vite-plugin-react/blob/plugin-react%404.7.0/packages/plugin-react/package.json).
 
 실행 베이스에는 Python 3.10 이상, `venv`/`pip`, Nginx가 필요하다. Nginx가 없으면 Dockerfile은 Debian/Ubuntu 계열의 `apt-get`으로 설치한다. 기본적으로 베이스의 패키지 저장소와 인증서 신뢰 설정을 유지한다. `OA_APT_MIRROR`는 기본값이 비어 있으며, 명시하면 Debian 베이스에서 감지한 배포판 코드명으로 저장소를 선택한다. 다른 배포판의 별도 미러는 베이스에서 설정한다. 인증 어댑터 의존성은 `/opt/venv`에 설치하고 `oa/integration/`에 연결한다. 베이스의 전역 Python에만 설치된 SDK는 이 격리된 venv에서 자동으로 보이지 않는다.
 

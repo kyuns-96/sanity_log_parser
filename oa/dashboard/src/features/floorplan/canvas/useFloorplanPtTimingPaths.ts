@@ -15,6 +15,7 @@ import {
 } from '../staFloorplanAnalysis'
 import { useFloorplanStaDb, type FloorplanStaScope } from './useFloorplanStaDb'
 import { MAX_ZOOM } from './types'
+import { useTranslation } from 'react-i18next'
 
 export interface FloorplanStaController {
   matched: boolean
@@ -107,6 +108,7 @@ export function useFloorplanPtTimingPaths({
   setView,
   setFrontLegend,
 }: UseFloorplanPtTimingPathsParams) {
+  const { t } = useTranslation()
   const [ptPaths, setPtPaths] = useState<PtTimingPath[]>([])
   const [hiddenPtPathIds, setHiddenPtPathIds] = useState<Set<string>>(() => new Set())
   const [selectedPtPathId, setSelectedPtPathId] = useState('')
@@ -211,7 +213,7 @@ export function useFloorplanPtTimingPaths({
       counts[cls.cause] += 1
     }
     return { rootCauseMap: map, causeCounts: counts }
-  }, [allResolvedPtPaths, dieSpanUm])
+  }, [allResolvedPtPaths, dieSpanUm, t])
 
   const staHeatmap = useMemo(
     () => (

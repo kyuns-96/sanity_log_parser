@@ -10,6 +10,7 @@ import { flowchartHighlight, groupColor, isLost, nodeInk, labelY, nodeShapePath,
 import type { FlowchartEdgePath, FlowchartLayout } from '../flowchartLayout'
 import { inkOn } from '../mermaidStyle'
 import { flowViewsOf, type DataFlowEdge, type DataFlowStepPlan, type FlowStepMode, type FlowView } from '../mermaidDataPath'
+import { useTranslation } from 'react-i18next'
 
 const HEAD_H = 34
 const MAX_BODY_H = 268
@@ -58,6 +59,7 @@ export function FlowchartDock({
   focusKey, selectedKey, hoveredEdgeId, stageW, open, isPaneActive,
   onOpenChange, onHoverNode, onHoverEdge, onSelectNode, onStepChange, onStepModeChange, onFlowViewChange,
 }: FlowchartDockProps) {
+  const { t } = useTranslation()
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const { scale, dockH } = flowchartFit(layout, stageW, open)
   const stepCount = stepPlan.steps.length
@@ -137,29 +139,29 @@ export function FlowchartDock({
   const data = lit ? [...layout.edges].sort((a, b) => Number(lit.edgeIds.has(a.edge.id)) - Number(lit.edgeIds.has(b.edge.id))) : layout.edges
 
   return (
-    <section className="fp-fc-dock" style={{ height: dockH }} aria-label="데이터 흐름도">
+    <section className="fp-fc-dock" style={{ height: dockH }} aria-label={t('데이터 흐름도')}>
       <header className="fp-fc-head">
         <GitFork size={13} aria-hidden="true" />
-        <b>데이터 흐름</b>
-        <span className="fp-fc-note">{step ? step.title : omitted > 0 ? `가장 긴 흐름만 표시 · 숨긴 연결 ${omitted}개는 묶음을 누르면 보입니다` : '묶음을 누르면 안쪽 흐름이 펼쳐집니다'}</span>
+        <b>{t('데이터 흐름')}</b>
+        <span className="fp-fc-note">{step ? step.title : omitted > 0 ? t('가장 긴 흐름만 표시 · 숨긴 연결 {{count}}개는 묶음을 누르면 보입니다', { count: omitted }) : t('묶음을 누르면 안쪽 흐름이 펼쳐집니다')}</span>
         {layout.edges.length > 0 && onFlowViewChange && (
           <button type="button" className="fp-fc-btn" aria-pressed={showControl} onClick={() => onFlowViewChange(showControl ? null : 'all')}>
-            <svg width="16" height="6" aria-hidden="true"><path d="M0 3H16" className="fp-fc-dash" /></svg>모든 연결
+            <svg width="16" height="6" aria-hidden="true"><path d="M0 3H16" className="fp-fc-dash" /></svg>{t('모든 연결')}
           </button>
         )}
         {canStep && (stepping ? (
-          <span className="fp-fc-steps" role="group" aria-label="흐름 단계">
-            <button type="button" className="fp-fc-btn is-icon" aria-label="이전 단계" title="이전 단계 ([)" onClick={() => go(-1)}><ChevronLeft size={14} /></button>
+          <span className="fp-fc-steps" role="group" aria-label={t('흐름 단계')}>
+            <button type="button" className="fp-fc-btn is-icon" aria-label={t('이전 단계')} title={t('이전 단계 ([)')} onClick={() => go(-1)}><ChevronLeft size={14} /></button>
             <em>{activeStepIndex} / {stepCount}</em>
-            <button type="button" className="fp-fc-btn is-icon" aria-label="다음 단계" title="다음 단계 (])" onClick={() => go(1)}><ChevronRight size={14} /></button>
-            <button type="button" className="fp-fc-btn" onClick={() => onStepModeChange('all')}>전체 보기</button>
+            <button type="button" className="fp-fc-btn is-icon" aria-label={t('다음 단계')} title={t('다음 단계 (])')} onClick={() => go(1)}><ChevronRight size={14} /></button>
+            <button type="button" className="fp-fc-btn" onClick={() => onStepModeChange('all')}>{t('전체 보기')}</button>
           </span>
         ) : (
-          <button type="button" className="fp-fc-btn" title="단축키 [ 와 ]" onClick={() => go(1)}>
-            <ListOrdered size={13} aria-hidden="true" />순서대로 보기
+          <button type="button" className="fp-fc-btn" title={t('단축키 [ 와 ]')} onClick={() => go(1)}>
+            <ListOrdered size={13} aria-hidden="true" />{t('순서대로 보기')}
           </button>
         ))}
-        <button type="button" className="fp-fc-btn is-icon" aria-expanded={open} aria-label={open ? '흐름도 접기' : '흐름도 펼치기'} onClick={() => onOpenChange(!open)}>
+        <button type="button" className="fp-fc-btn is-icon" aria-expanded={open} aria-label={open ? t('흐름도 접기') : t('흐름도 펼치기')} onClick={() => onOpenChange(!open)}>
           {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
       </header>
@@ -206,7 +208,7 @@ export function FlowchartDock({
                     onSelectNode(key === selectedKey ? '' : key)
                   }}
                 >
-                  <title>{[n.label, lost ? '도면에서 찾지 못함' : !color && '도면에 없는 블록(그림 전용)', n.undeclared && '선언 없이 화살표에만 나옴'].filter(Boolean).join(' · ')}</title>
+                  <title>{[n.label, lost ? t('도면에서 찾지 못함') : !color && t('도면에 없는 블록(그림 전용)'), n.undeclared && t('선언 없이 화살표에만 나옴')].filter(Boolean).join(' · ')}</title>
                   <path d={nodeShapePath(n)} className="fp-fc-shape" style={{ fill, stroke, strokeWidth, strokeDasharray: dash }} />
                   {lost && <text x={n.x + n.w - 9} y={n.y + 14} className="fp-fc-lost">?</text>}
                   <text x={n.x + n.w / 2} y={labelY(n) + 4} className="fp-fc-label" style={{ fill: nodeInk(n) }}>{n.label}</text>

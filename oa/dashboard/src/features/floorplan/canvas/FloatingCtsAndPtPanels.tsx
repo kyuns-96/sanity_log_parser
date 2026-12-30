@@ -41,6 +41,7 @@ import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import type { BistVisualGroup, CellLabelMode, CellLegendItem } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import { formatArea, formatUm } from './helpers'
+import { useTranslation } from 'react-i18next'
 
 export interface LegacyModuleShapeEntry {
   layer: ModuleLayer
@@ -192,6 +193,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
   focusLegend,
   handleLegendInteracting,
 }: FloatingCtsAndPtPanelsProps) {
+  const { t } = useTranslation()
   return (
     <>
         {hasCtsLegend && ctsPackStore && ctsView && (() => {
@@ -209,7 +211,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             : ctsView.colorBy === 'subtree'
               ? `Branch · Subtree (${groupColoring?.groups.length ?? 0})`
               : ctsView.colorBy === 'icg'
-                ? `ICG 도메인 (${groupColoring?.groups.length ?? 0})`
+                ? t('ICG 도메인 ({{groupCount}})', { groupCount: groupColoring?.groups.length ?? 0 })
                 : ctsView.colorBy === 'latency'
                   ? 'Latency (ps)'
                   : ctsView.colorBy === 'skew'
@@ -217,8 +219,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     : ctsView.colorBy === 'slew'
                       ? 'Slew (ps)'
                       : ctsView.colorBy === 'bound'
-                        ? 'Bound 소속·이탈'
-                        : 'Clock 도메인'
+                        ? t('Bound 소속·이탈')
+                        : t('Clock 도메인')
           const depthChips = ctsView.selectedDepth !== null && !dScale.chipDepths.includes(ctsView.selectedDepth)
             ? [...dScale.chipDepths, ctsView.selectedDepth].sort((a, b) => a - b)
             : dScale.chipDepths
@@ -226,7 +228,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
           <FloatingLegendPanel
             storageKey="design_atlas.fp.cts_legend.v1"
             className="fp-cts-hud"
-            ariaLabel="CTS 컬러 범례"
+            ariaLabel={t('CTS 컬러 범례')}
             title={<strong>CTS · {legendTitle}</strong>}
             stageSize={stageSize}
             stageRef={stageRef}
@@ -241,14 +243,14 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             onFocus={() => focusLegend('cts')}
             collapsed={!ctsLegendOpen}
             onToggleCollapse={toggleCtsLegend}
-            hideLabel="CTS 범례 숨기기 (한 줄로 접기)"
-            hideTitle="숨기기 (한 줄로 접기)"
-            expandLabel="CTS 범례 다시 보기"
-            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+            hideLabel={t('CTS 범례 숨기기 (한 줄로 접기)')}
+            hideTitle={t('숨기기 (한 줄로 접기)')}
+            expandLabel={t('CTS 범례 다시 보기')}
+            expandTitle={t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)')}
             onInteractingChange={handleLegendInteracting}
           >
             <div className="fp-cts-hud-hint">
-              {groupColoring ? '□ Branch 클릭 → 서브트리 강조' : '□ Sink 셀 클릭 → 상세'}
+              {groupColoring ? t('□ Branch 클릭 → 서브트리 강조') : t('□ Sink 셀 클릭 → 상세')}
             </div>
             {ctsView.colorBy === 'depth' ? (
               <>
@@ -267,7 +269,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                 </div>
                 {(dScale.absMin < dScale.scaleMin || dScale.absMax > dScale.scaleMax) && (
                   <div className="fp-cts-hud-hint">
-                    P2~P98 스케일 L{dScale.scaleMin}~L{dScale.scaleMax} (전체 L{dScale.absMin}~L{dScale.absMax})
+                    {t('P2~P98 스케일 L{{scaleMin}}~L{{scaleMax}} (전체 L{{absMin}}~L{{absMax}})', { scaleMin: dScale.scaleMin, scaleMax: dScale.scaleMax, absMin: dScale.absMin, absMax: dScale.absMax })}
                   </div>
                 )}
               </>
@@ -278,7 +280,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     key={g.nodeId}
                     type="button"
                     className={`fp-cts-sw-btn${ctsView.selectedNodeId === g.nodeId ? ' is-active' : ''}`}
-                    title={`${g.label} · ${g.sinkCount.toLocaleString()} sinks (클릭하여 서브트리 강조)`}
+                    title={t('{{label}} · {{sinkCount}} sinks (클릭하여 서브트리 강조)', { label: g.label, sinkCount: g.sinkCount.toLocaleString() })}
                     onClick={() => onCtsViewChange?.({
                       ...ctsView,
                       selectedNodeId: ctsView.selectedNodeId === g.nodeId ? null : g.nodeId,
@@ -290,25 +292,25 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                   </button>
                 ))}
                 {groupColoring.groups.length > 12 && (
-                  <span className="fp-cts-hud-more">+ 외 {groupColoring.groups.length - 12}개</span>
+                  <span className="fp-cts-hud-more">{t('+ 외 {{count}}개', { count: groupColoring.groups.length - 12 })}</span>
                 )}
                 {ctsView.colorBy === 'icg' && groupColoring.ungroupedSinkCount > 0 && (
-                  <span title="상위 ICG가 없는 Ungated Sink">
+                  <span title={t('상위 ICG가 없는 Ungated Sink')}>
                     <i style={{ background: branchColorHex(-1, isDarkTheme) }} aria-hidden="true" />
                     Ungated ({fmtCompact(groupColoring.ungroupedSinkCount)})
                   </span>
                 )}
                 {groupColoring.groups.length === 0 && (
                   <span className="fp-cts-hud-more">
-                    {ctsView.colorBy === 'icg' ? '감지된 ICG 셀 없음' : '분기 노드 없음'}
+                    {ctsView.colorBy === 'icg' ? t('감지된 ICG 셀 없음') : t('분기 노드 없음')}
                   </span>
                 )}
               </div>
             ) : ctsView.colorBy === 'bound' ? (
               <div className="fp-cts-swatches">
-                <span><i style={{ background: isDarkTheme ? '#60a5fa' : '#2563eb' }} aria-hidden="true" />Bound 정상</span>
-                <span><i style={{ background: isDarkTheme ? '#f87171' : '#dc2626' }} aria-hidden="true" />Bound 이탈 ({ctsPackStore.index.totals.out_of_bound_sinks})</span>
-                <span><i style={{ background: '#94a3b8' }} aria-hidden="true" />미지정</span>
+                <span><i style={{ background: isDarkTheme ? '#60a5fa' : '#2563eb' }} aria-hidden="true" />{t('Bound 정상')}</span>
+                <span><i style={{ background: isDarkTheme ? '#f87171' : '#dc2626' }} aria-hidden="true" />{t('Bound 이탈 ({{outOfBoundSinks}})', { outOfBoundSinks: ctsPackStore.index.totals.out_of_bound_sinks })}</span>
+                <span><i style={{ background: '#94a3b8' }} aria-hidden="true" />{t('미지정')}</span>
               </div>
             ) : ctsView.colorBy === 'clock' ? (
               (() => {
@@ -323,7 +325,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     {visible.map(ck => (
                       <span key={ck.id}><i style={{ background: clockColorHex(ck.id, isDarkTheme) }} aria-hidden="true" />{ck.name}</span>
                     ))}
-                    {hiddenCount > 0 && <span className="fp-cts-hud-more">+ 외 {hiddenCount}개</span>}
+                    {hiddenCount > 0 && <span className="fp-cts-hud-more">{t('+ 외 {{count}}개', { count: hiddenCount })}</span>}
                   </div>
                 )
               })()
@@ -332,10 +334,10 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                 className="fp-cts-grad-wrap"
                 title={
                   ctsView.colorBy === 'skew'
-                    ? `P98 스케일 ±${Math.round(timing.maxAbsSkew)}ps (전체 최대 ±${Math.round(timing.absMaxSkew)}ps)`
+                    ? t('P98 스케일 ±{{maxAbsSkew}}ps (전체 최대 ±{{absMaxSkew}}ps)', { maxAbsSkew: Math.round(timing.maxAbsSkew), absMaxSkew: Math.round(timing.absMaxSkew) })
                     : ctsView.colorBy === 'latency'
-                      ? `P2~P98 스케일 ${Math.round(timing.minLat)}~${Math.round(timing.maxLat)}ps (전체 ${Math.round(timing.absMinLat)}~${Math.round(timing.absMaxLat)}ps)`
-                      : `P2~P98 스케일 ${Math.round(timing.minSlew)}~${Math.round(timing.maxSlew)}ps`
+                      ? t('P2~P98 스케일 {{minLat}}~{{maxLat}}ps (전체 {{absMinLat}}~{{absMaxLat}}ps)', { minLat: Math.round(timing.minLat), maxLat: Math.round(timing.maxLat), absMinLat: Math.round(timing.absMinLat), absMaxLat: Math.round(timing.absMaxLat) })
+                      : t('P2~P98 스케일 {{minSlew}}~{{maxSlew}}ps', { minSlew: Math.round(timing.minSlew), maxSlew: Math.round(timing.maxSlew) })
                 }
               >
                 <div className={`fp-cts-grad-bar${ctsView.colorBy === 'skew' ? ' is-skew' : ''}`} />
@@ -377,7 +379,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
           <FloatingLegendPanel
             storageKey="design_atlas.fp.pt_timing.v1"
             className="fp-pt-panel"
-            ariaLabel="PrimeTime Timing 경로 목록"
+            ariaLabel={t('PrimeTime Timing 경로 목록')}
             title={
               <span className="fp-pt-panel-title">
                 <Route size={13} aria-hidden="true" />
@@ -398,18 +400,18 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             onFocus={() => focusLegend('pt')}
             collapsed={!ptPanelOpen}
             onToggleCollapse={togglePtPanel}
-            hideLabel="PT Timing 패널 숨기기 (한 줄로 접기)"
-            hideTitle="숨기기 (한 줄로 접기 · 도면 경로는 유지됩니다)"
-            expandLabel="PT Timing 패널 다시 보기"
-            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+            hideLabel={t('PT Timing 패널 숨기기 (한 줄로 접기)')}
+            hideTitle={t('숨기기 (한 줄로 접기 · 도면 경로는 유지됩니다)')}
+            expandLabel={t('PT Timing 패널 다시 보기')}
+            expandTitle={t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)')}
             onInteractingChange={handleLegendInteracting}
           >
             {staCtrl?.matched && (
               <div className="fp-sta-db-box">
                 <div className="fp-sta-db-head">
-                  <span className="fp-sta-db-badge" title={`DB STA 자동 연결 (${staCtrl.matchKind})`}>
+                  <span className="fp-sta-db-badge" title={t('DB STA 자동 연결 ({{matchKind}})', { matchKind: staCtrl.matchKind })}>
                     <Database size={11} aria-hidden="true" />
-                    DB STA · {staCtrl.scenarioCount}시나리오
+                    {t('DB STA · {{scenarioCount}}시나리오', { scenarioCount: staCtrl.scenarioCount })}
                   </span>
                   <span className="fp-sta-db-kpi">
                     {staCtrl.setupWnsPs !== null && <>S <b>{staCtrl.setupWnsPs.toFixed(0)}ps</b>({staCtrl.setupNvp})</>}
@@ -419,7 +421,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     <button
                       type="button"
                       className="fp-pt-mini-btn"
-                      title="Timing · STA 상세 페이지로 이동"
+                      title={t('Timing · STA 상세 페이지로 이동')}
                       onClick={staCtrl.onOpenTimingPage}
                     >
                       <ExternalLink size={11} aria-hidden="true" />
@@ -435,7 +437,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     onClick={() => void staCtrl.loadFromDb({ openPanel: true })}
                   >
                     <Database size={12} aria-hidden="true" />
-                    {staCtrl.loading ? 'DATIM2 로드 중…' : 'DB STA 위반 경로 불러오기 (ALL_WORST)'}
+                    {staCtrl.loading ? t('DATIM2 로드 중…') : t('DB STA 위반 경로 불러오기 (ALL_WORST)')}
                   </button>
                 ) : (
                   <div className="fp-sta-filters">
@@ -443,7 +445,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       {staCtrl.availableVersions.length > 1 && (
                         <select
                           className="fp-sta-select"
-                          aria-label="STA 버전 선택"
+                          aria-label={t('STA 버전 선택')}
                           value={staCtrl.selectedSummaryId}
                           onChange={e => void staCtrl.selectVersion(e.target.value)}
                         >
@@ -454,12 +456,12 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       )}
                       <select
                         className="fp-sta-select"
-                        aria-label="STA 시나리오"
+                        aria-label={t('STA 시나리오')}
                         value={staCtrl.scenario}
                         onChange={e => staCtrl.setScenario(e.target.value)}
                       >
-                        {staCtrl.hasEnvelope && <option value="__ALL_WORST__">★ ALL_WORST (전체 최악)</option>}
-                        <option value="ALL">전체 시나리오 ({staCtrl.scenarios.length})</option>
+                        {staCtrl.hasEnvelope && <option value="__ALL_WORST__">{t('★ ALL_WORST (전체 최악)')}</option>}
+                        <option value="ALL">{t('전체 시나리오 ({{scenarioCount}})', { scenarioCount: staCtrl.scenarios.length })}</option>
                         {staCtrl.scenarios.map(sc => (
                           <option key={sc} value={sc}>{sc}</option>
                         ))}
@@ -470,15 +472,15 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       {staCtrl.modes.length > 1 && (
                         <select
                           className="fp-sta-select is-sm"
-                          aria-label="Mode 필터"
+                          aria-label={t('Mode 필터')}
                           value={staCtrl.modeFilter}
                           onChange={e => staCtrl.setModeFilter(e.target.value)}
                         >
-                          <option value="ALL">전 Mode</option>
+                          <option value="ALL">{t('전 Mode')}</option>
                           {staCtrl.modes.map(m => <option key={m} value={m}>{m}</option>)}
                         </select>
                       )}
-                      <div className="fp-label-seg" role="group" aria-label="Setup/Hold 필터">
+                      <div className="fp-label-seg" role="group" aria-label={t('Setup/Hold 필터')}>
                         {(['all', 'setup', 'hold'] as const).map(ck => (
                           <button
                             key={ck}
@@ -492,7 +494,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       </div>
                       <select
                         className="fp-sta-select is-sm"
-                        aria-label="원인 필터"
+                        aria-label={t('원인 필터')}
                         value={staCtrl.causeFilter}
                         onChange={e => staCtrl.setCauseFilter(e.target.value as StaRootCause)}
                       >
@@ -507,34 +509,34 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     <div className="fp-sta-row fp-sta-overlays-row">
                       <select
                         className="fp-sta-select is-sm"
-                        aria-label="STA 히트맵"
+                        aria-label={t('STA 히트맵')}
                         value={staCtrl.heatmapMetric}
                         onChange={e => staCtrl.setHeatmapMetric(e.target.value as StaHeatmapMetric)}
                       >
-                        <option value="off">히트맵 끔</option>
-                        <option value="wns">히트맵: WNS</option>
-                        <option value="tns">히트맵: TNS</option>
-                        <option value="nvp">히트맵: NVP</option>
+                        <option value="off">{t('히트맵 끔')}</option>
+                        <option value="wns">{t('히트맵: WNS')}</option>
+                        <option value="tns">{t('히트맵: TNS')}</option>
+                        <option value="nvp">{t('히트맵: NVP')}</option>
                       </select>
                       <button
                         type="button"
                         className={`fp-pt-ctrl-btn${staCtrl.showBundles ? ' is-primary' : ''}`}
-                        title="매크로/영역 간 Critical Path 번들 화살표 표시"
+                        title={t('매크로/영역 간 Critical Path 번들 화살표 표시')}
                         onClick={() => staCtrl.setShowBundles(!staCtrl.showBundles)}
                       >
-                        <Layers size={11} aria-hidden="true" />번들
+                        <Layers size={11} aria-hidden="true" />{t('번들')}
                       </button>
                       <button
                         type="button"
                         className={`fp-pt-ctrl-btn${staCtrl.showClockPaths ? ' is-primary' : ''}`}
-                        title="Launch Clock(파랑) · Capture Clock(청록) · Common Point(금색) 오버레이"
+                        title={t('Launch Clock(파랑) · Capture Clock(청록) · Common Point(금색) 오버레이')}
                         onClick={() => staCtrl.setShowClockPaths(!staCtrl.showClockPaths)}
                       >
                         <GitFork size={11} aria-hidden="true" />Clock L/C
                       </button>
                       <select
                         className="fp-sta-select is-xs"
-                        aria-label="표시 경로 상한"
+                        aria-label={t('표시 경로 상한')}
                         value={staCtrl.topN}
                         onChange={e => staCtrl.setTopN(Number(e.target.value))}
                       >
@@ -551,17 +553,17 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               <button
                 type="button"
                 className="fp-pt-ctrl-btn is-primary"
-                title="PrimeTime Timing Report를 붙여넣어 경로를 추가하거나 교체합니다"
+                title={t('PrimeTime Timing Report를 붙여넣어 경로를 추가하거나 교체합니다')}
                 onClick={() => setPtImportOpen(true)}
               >
-                <ClipboardPaste size={12} aria-hidden="true" />리포트 붙여넣기
+                <ClipboardPaste size={12} aria-hidden="true" />{t('리포트 붙여넣기')}
               </button>
-              <div className="fp-label-seg" role="group" aria-label="경로 표시 방식">
+              <div className="fp-label-seg" role="group" aria-label={t('경로 표시 방식')}>
                 <button
                   type="button"
                   className={!ptShowWaypoints ? 'is-on' : undefined}
                   aria-pressed={!ptShowWaypoints}
-                  title="Startpoint → Endpoint 직선 경로만 깔끔하게 표시"
+                  title={t('Startpoint → Endpoint 직선 경로만 깔끔하게 표시')}
                   onClick={() => setPtShowWaypoints(false)}
                 >
                   Start–End
@@ -570,18 +572,18 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                   type="button"
                   className={ptShowWaypoints ? 'is-on' : undefined}
                   aria-pressed={ptShowWaypoints}
-                  title="리포트의 중간 경유 계층/매크로/좌표를 거쳐 연결"
+                  title={t('리포트의 중간 경유 계층/매크로/좌표를 거쳐 연결')}
                   onClick={() => setPtShowWaypoints(true)}
                 >
-                  경유 포함
+                  {t('경유 포함')}
                 </button>
               </div>
               <button
                 type="button"
                 className="fp-pt-icon-btn"
                 disabled={visiblePtPaths.length === 0}
-                aria-label="표시 중인 모든 경로에 화면 맞춤"
-                title="표시 중인 모든 경로에 화면 맞춤"
+                aria-label={t('표시 중인 모든 경로에 화면 맞춤')}
+                title={t('표시 중인 모든 경로에 화면 맞춤')}
                 onClick={() => fitPtPaths(visiblePtPaths)}
               >
                 <Scan size={13} aria-hidden="true" />
@@ -589,8 +591,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               <button
                 type="button"
                 className="fp-pt-icon-btn is-danger"
-                aria-label="모든 Timing 경로 지우기"
-                title="모든 Timing 경로 지우기"
+                aria-label={t('모든 Timing 경로 지우기')}
+                title={t('모든 Timing 경로 지우기')}
                 onClick={clearAllPtPaths}
               >
                 <Trash2 size={13} aria-hidden="true" />
@@ -598,15 +600,15 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             </div>
 
             <div className="fp-pt-panel-summary">
-              <span>도면 매칭 <b>{ptResolvedCount}/{resolvedPtPaths.length}</b></span>
-              {ptViolatedCount > 0 && <span className="is-viol">위반 <b>{ptViolatedCount}</b></span>}
+              <span>{t('도면 매칭')} <b>{ptResolvedCount}/{resolvedPtPaths.length}</b></span>
+              {ptViolatedCount > 0 && <span className="is-viol">{t('위반')} <b>{ptViolatedCount}</b></span>}
               <button
                 type="button"
                 disabled={!selectedPtPathId}
                 className="fp-pt-clear-sel"
                 onClick={() => setSelectedPtPathId('')}
               >
-                전체 보기
+                {t('전체 보기')}
               </button>
             </div>
 
@@ -638,8 +640,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                         type="button"
                         className="fp-pt-vis-btn"
                         disabled={!rp.resolved}
-                        aria-label={isHidden ? `경로 #${rp.path.index + 1} 표시` : `경로 #${rp.path.index + 1} 숨기기`}
-                        title={!rp.resolved ? '좌표 미매칭 경로' : isHidden ? '도면에 표시' : '도면에서 숨기기'}
+                        aria-label={isHidden ? t('경로 #{{index}} 표시', { index: rp.path.index + 1 }) : t('경로 #{{index}} 숨기기', { index: rp.path.index + 1 })}
+                        title={!rp.resolved ? t('좌표 미매칭 경로') : isHidden ? t('도면에 표시') : t('도면에서 숨기기')}
                         onClick={() => togglePtPathVisibility(rp.path.id)}
                       >
                         {isHidden || !rp.resolved ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
@@ -668,8 +670,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                           <button
                             type="button"
                             className="fp-pt-mini-btn"
-                            title="이 경로에 맞게 확대/이동"
-                            aria-label={`경로 #${rp.path.index + 1}로 이동`}
+                            title={t('이 경로에 맞게 확대/이동')}
+                            aria-label={t('경로 #{{index}}로 이동', { index: rp.path.index + 1 })}
                             onClick={() => {
                               if (isHidden) togglePtPathVisibility(rp.path.id)
                               setSelectedPtPathId(rp.path.id)
@@ -682,8 +684,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                         <button
                           type="button"
                           className="fp-pt-mini-btn"
-                          title="경로 삭제"
-                          aria-label={`경로 #${rp.path.index + 1} 삭제`}
+                          title={t('경로 삭제')}
+                          aria-label={t('경로 #{{index}} 삭제', { index: rp.path.index + 1 })}
                           onClick={() => removePtPath(rp.path.id)}
                         >
                           <X size={12} aria-hidden="true" />
@@ -702,14 +704,14 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       <div className="fp-pt-ep-row">
                         <span className="fp-pt-tag is-s">S</span>
                         <code title={rp.start.rawName}>{shortPtName(rp.start.rawName, 34)}</code>
-                        <em className={`fp-pt-res-chip is-${rp.start.kind}`} title={rp.start.matchedLabel || '매칭 실패'}>
+                        <em className={`fp-pt-res-chip is-${rp.start.kind}`} title={rp.start.matchedLabel || t('매칭 실패')}>
                           {PT_RESOLUTION_LABEL[rp.start.kind]}
                         </em>
                       </div>
                       <div className="fp-pt-ep-row">
                         <span className="fp-pt-tag is-e">E</span>
                         <code title={rp.end.rawName}>{shortPtName(rp.end.rawName, 34)}</code>
-                        <em className={`fp-pt-res-chip is-${rp.end.kind}`} title={rp.end.matchedLabel || '매칭 실패'}>
+                        <em className={`fp-pt-res-chip is-${rp.end.kind}`} title={rp.end.matchedLabel || t('매칭 실패')}>
                           {PT_RESOLUTION_LABEL[rp.end.kind]}
                         </em>
                       </div>
@@ -718,12 +720,12 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     <div className="fp-pt-card-foot">
                       {distUm !== null ? (
                         <span>
-                          거리 <b>{formatUm(distUm)} µm</b>
+                          {t('거리')} <b>{formatUm(distUm)} µm</b>
                           {rp.detourRatio !== null && rp.detourRatio >= 1.4 && ` (${rp.detourRatio}×)`}
-                          {rp.sameLocation && ' (동일 계층)'}
+                          {rp.sameLocation && ` ${t('(동일 계층)')}`}
                         </span>
                       ) : (
-                        <span className="is-warn">현재 블록에서 좌표를 찾지 못함</span>
+                        <span className="is-warn">{t('현재 블록에서 좌표를 찾지 못함')}</span>
                       )}
                       {(() => {
                         const rc = staCtrl?.rootCauseMap.get(rp.path.id)
@@ -740,7 +742,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                         <button
                           type="button"
                           className={`fp-pt-foot-btn${allHiersColored ? ' is-on' : ''}`}
-                          title={`Start/End 매칭 계층(${uniqueHiers.join(', ')})을 도면에 색칠합니다`}
+                          title={t('Start/End 매칭 계층({{uniqueHiers}})을 도면에 색칠합니다', { uniqueHiers: uniqueHiers.join(', ') })}
                           onClick={() => {
                             for (const h of uniqueHiers) {
                               const already = moduleLayers.some(l => l.path === h)
@@ -750,7 +752,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                             }
                           }}
                         >
-                          계층 색칠
+                          {t('계층 색칠')}
                         </button>
                       )}
                       {rp.stages.length > 0 && (
@@ -760,7 +762,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                           onClick={() => setExpandedPtStagesId(prev => (prev === rp.path.id ? '' : rp.path.id))}
                         >
                           {isExpanded ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
-                          {rp.stages.length}단계
+                          {t('{{stageCount}}단계', { stageCount: rp.stages.length })}
                         </button>
                       )}
                     </div>
@@ -777,7 +779,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                               type="button"
                               className={`fp-pt-stage-row${hasCoord ? ' is-clickable' : ''}${sec ? ` is-sec-${sec}` : ''}${rs.stage.isCommonPoint ? ' is-common' : ''}`}
                               disabled={!hasCoord}
-                              title={`${rs.stage.point}${rs.stage.cellType ? ` (${rs.stage.cellType})` : ''}${hasCoord ? ` · (${formatUm(rs.resolved.x!)}, ${formatUm(rs.resolved.y!)}) µm — 클릭하여 이동` : ''}`}
+                              title={`${rs.stage.point}${rs.stage.cellType ? ` (${rs.stage.cellType})` : ''}${hasCoord ? ` ${t('· ({{resolved}}, {{resolved2}}) µm — 클릭하여 이동', { resolved: formatUm(rs.resolved.x!), resolved2: formatUm(rs.resolved.y!) })}` : ''}`}
                               onClick={() => {
                                 if (rs.resolved.x !== null && rs.resolved.y !== null) {
                                   focusPtCoord(rs.resolved.x, rs.resolved.y)
@@ -812,7 +814,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             <FloatingLegendPanel
               storageKey="design_atlas.fp.mod_legend.v1"
               className="fp-mod-legend"
-              ariaLabel="표시 중인 Instance 위치"
+              ariaLabel={t('표시 중인 Instance 위치')}
               title={<span>Instance</span>}
               count={cellLegendItems.length}
               stageSize={stageSize}
@@ -828,21 +830,21 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               onFocus={() => focusLegend('mod')}
               collapsed={!modLegendOpen}
               onToggleCollapse={toggleModLegend}
-              hideLabel="Instance 범례 숨기기 (한 줄로 접기)"
-              hideTitle="숨기기 (한 줄로 접기)"
-              expandLabel="Instance 범례 다시 보기"
-              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+              hideLabel={t('Instance 범례 숨기기 (한 줄로 접기)')}
+              hideTitle={t('숨기기 (한 줄로 접기)')}
+              expandLabel={t('Instance 범례 다시 보기')}
+              expandTitle={t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)')}
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
               <div className="fp-legend-label-row">
-                <span>라벨</span>
-                <div className="fp-label-seg" role="group" aria-label="도면 라벨 표시 모드">
+                <span>{t('라벨')}</span>
+                <div className="fp-label-seg" role="group" aria-label={t('도면 라벨 표시 모드')}>
                   {([
-                    ['auto', '자동', '겹치지 않는 라벨을 실제 셀 중심에 표시 (드래그로 위치 미세 조정)'],
-                    ['number', '번호', '그룹을 컴팩트 원형 번호(①②③)로만 표시해 근접 화살표 시야 확보'],
-                    ['focus', '선택', '선택하거나 마우스를 올린 항목 라벨만 표시'],
-                    ['off', '끔', '도면 라벨 숨김'],
+                    ['auto', t('자동'), t('겹치지 않는 라벨을 실제 셀 중심에 표시 (드래그로 위치 미세 조정)')],
+                    ['number', t('번호'), t('그룹을 컴팩트 원형 번호(①②③)로만 표시해 근접 화살표 시야 확보')],
+                    ['focus', t('선택'), t('선택하거나 마우스를 올린 항목 라벨만 표시')],
+                    ['off', t('끔'), t('도면 라벨 숨김')],
                   ] as const).map(([mode, text, tip]) => (
                     <button
                       key={mode}
@@ -859,12 +861,12 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               </div>
               {hasCustomFlowOffsets && (
                 <div className="fp-legend-reset-bar">
-                  <span>라벨·화살표 수동 조정됨</span>
-                  <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
+                  <span>{t('라벨·화살표 수동 조정됨')}</span>
+                  <button type="button" onClick={resetAllFlowOffsets}>{t('위치 초기화')}</button>
                 </div>
               )}
               {cellLabelMode === 'auto' && cellLabelLayout.hiddenCount > 0 && (
-                <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
+                <div className="fp-legend-cull-note">{t('겹치는 라벨 {{count}}개 생략 · 줌인 또는 항목 hover 시 표시', { count: cellLabelLayout.hiddenCount })}</div>
               )}
               <div className="fp-mod-legend-list">
                 {(groupFlowOverlay.isDag && groupFlowOverlay.orderByKey.size > 0
@@ -876,11 +878,11 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                   const grpOrder = (groupFlowOverlay.segments.length > 0 || groupFlowOverlay.orderByKey.size >= 2) ? groupFlowOverlay.orderByKey.get(key) : undefined
                   const titleName = groupName || layer.path
                   const metaText = groupName
-                    ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`
+                    ? t('{{count}}개{{cellCount}}{{macroCount}}', { count: memberPaths.length, cellCount: cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : '', macroCount: macroCount > 0 ? ` · M${macroCount}` : '' })
                     : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
                   const tip = groupName
-                    ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
-                    : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)}${isSelectionPreview ? ' · 선택 미리보기 (팔레트에서 색칠 가능)' : ''} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
+                    ? t('{{grpOrder}}{{groupName}} ({{memberPaths}}) — 클릭: 단독 강조/해제', { grpOrder: grpOrder ? `${grpOrder}. ` : '', groupName, memberPaths: memberPaths.join(', ') })
+                    : t('{{path}} — {{cellCount}} cells · 셀 면적 {{areaUm2}}{{isSelectionPreview}} (hover: 위치 강조 · 클릭: 단독 고정/해제)', { path: layer.path, cellCount: cellCount.toLocaleString(), areaUm2: formatArea(areaUm2), isSelectionPreview: isSelectionPreview ? ` ${t('· 선택 미리보기 (팔레트에서 색칠 가능)')}` : '' })
                   return (
                     <div
                       key={key}
@@ -905,15 +907,15 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                           <i style={{ background: layer.color }} aria-hidden="true" />
                         )}
                         <span>{titleName}</span>
-                        {isSelectionPreview && <em className="fp-mod-legend-sel-tag">선택</em>}
+                        {isSelectionPreview && <em className="fp-mod-legend-sel-tag">{t('선택')}</em>}
                         <small>{metaText}</small>
                       </button>
                       {onSelectModules && !isSelectionPreview && (
                         <button
                           type="button"
                           className={`fp-mod-legend-x${memberPaths.length > 0 && memberPaths.every(p => selectedModules.includes(p)) ? ' is-selected' : ''}`}
-                          aria-label={`${titleName} 선택하여 색 변경`}
-                          title="선택하여 색상 변경 · 지우기"
+                          aria-label={t('{{titleName}} 선택하여 색 변경', { titleName })}
+                          title={t('선택하여 색상 변경 · 지우기')}
                           onClick={() => onSelectModules(memberPaths.length > 0 ? memberPaths : [layer.path])}
                         >
                           <Paintbrush size={11} />
@@ -922,8 +924,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       <button
                         type="button"
                         className="fp-mod-legend-x"
-                        aria-label={isSelectionPreview ? `${titleName} 선택 해제` : `${titleName} 숨기기`}
-                        title={isSelectionPreview ? '선택 해제' : '숨기기'}
+                        aria-label={isSelectionPreview ? t('{{titleName}} 선택 해제', { titleName }) : t('{{name}} 숨기기', { name: titleName })}
+                        title={isSelectionPreview ? t('선택 해제') : t('숨기기')}
                         onClick={() => {
                           if (isSelectionPreview) {
                             onSelectModules?.(selectedModules.filter(p => p !== layer.path))
@@ -947,8 +949,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             <FloatingLegendPanel
               storageKey="design_atlas.fp.mod_legend.v1"
               className="fp-mod-legend"
-              ariaLabel="표시 중인 Instance 위치"
-              title={<span>Instance 위치</span>}
+              ariaLabel={t('표시 중인 Instance 위치')}
+              title={<span>{t('Instance 위치')}</span>}
               count={moduleShapes.length}
               stageSize={stageSize}
               stageRef={stageRef}
@@ -963,10 +965,10 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               onFocus={() => focusLegend('mod')}
               collapsed={!modLegendOpen}
               onToggleCollapse={toggleModLegend}
-              hideLabel="Instance 범례 숨기기 (한 줄로 접기)"
-              hideTitle="숨기기 (한 줄로 접기)"
-              expandLabel="Instance 범례 다시 보기"
-              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+              hideLabel={t('Instance 범례 숨기기 (한 줄로 접기)')}
+              hideTitle={t('숨기기 (한 줄로 접기)')}
+              expandLabel={t('Instance 범례 다시 보기')}
+              expandTitle={t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)')}
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
@@ -975,23 +977,23 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                   const isPreview = !moduleLayers.some(l => l.path === layer.path)
                   const peakPct = Math.round(prepared.peakOcc * 100)
                   const ptNote = prepared.pointsUm
-                    ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
-                    : ' · 구버전 32×32 추정'
-                  const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
+                    ? (prepared.isExactPoints ? ` ${t('· 실제 셀 100% ({{pointsUmCount}}점)', { pointsUmCount: prepared.pointsUm.length / 2 })}` : ` ${t('· 균등 샘플 {{pointsUmCount}}점', { pointsUmCount: prepared.pointsUm.length / 2 })}`)
+                    : ` ${t('· 구버전 32×32 추정')}`
+                  const tip = t('{{path}} — {{cellCount}} cells · 셀 면적 {{areaUm2}}{{outerAreaUm2}} · 최대 타일 점유 {{peakPct}}%{{ptNote}}', { path: layer.path, cellCount: mr.cell_count.toLocaleString(), areaUm2: formatArea(mr.area_um2), outerAreaUm2: contour.outerAreaUm2 > 0 ? ` ${t('· 윤곽 {{outerAreaUm2}}', { outerAreaUm2: formatArea(contour.outerAreaUm2) })}` : '', peakPct, ptNote })
                   return (
                     <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}${isPreview ? ' is-preview' : ''}`}>
                       <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
                         <i style={{ background: layer.color }} aria-hidden="true" />
                         <span>{layer.path}</span>
-                        {isPreview && <em className="fp-mod-legend-sel-tag">선택</em>}
+                        {isPreview && <em className="fp-mod-legend-sel-tag">{t('선택')}</em>}
                         <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
                       </button>
                       {onSelectModules && !isPreview && (
                         <button
                           type="button"
                           className={`fp-mod-legend-x${selectedModules.includes(layer.path) ? ' is-selected' : ''}`}
-                          aria-label={`${layer.path} 선택하여 색 변경`}
-                          title="선택하여 색상 변경 · 지우기"
+                          aria-label={t('{{titleName}} 선택하여 색 변경', { titleName: layer.path })}
+                          title={t('선택하여 색상 변경 · 지우기')}
                           onClick={() => onSelectModules([layer.path])}
                         >
                           <Paintbrush size={11} />
@@ -1000,8 +1002,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                       <button
                         type="button"
                         className="fp-mod-legend-x"
-                        aria-label={isPreview ? `${layer.path} 선택 해제` : `${layer.path} 숨기기`}
-                        title={isPreview ? '선택 해제' : '숨기기'}
+                        aria-label={isPreview ? t('{{titleName}} 선택 해제', { titleName: layer.path }) : t('{{name}} 숨기기', { name: layer.path })}
+                        title={isPreview ? t('선택 해제') : t('숨기기')}
                         onClick={() => {
                           if (isPreview) {
                             onSelectModules?.(selectedModules.filter(p => p !== layer.path))
@@ -1024,7 +1026,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             <FloatingLegendPanel
               storageKey="design_atlas.fp.mod_legend.v1"
               className="fp-mod-legend"
-              ariaLabel="표시 중인 BIST 그룹"
+              ariaLabel={t('표시 중인 BIST 그룹')}
               title={<span>BIST</span>}
               count={bistVisualGroups.length}
               stageSize={stageSize}
@@ -1040,20 +1042,20 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               onFocus={() => focusLegend('mod')}
               collapsed={!modLegendOpen}
               onToggleCollapse={toggleModLegend}
-              hideLabel="BIST 범례 숨기기 (한 줄로 접기)"
-              hideTitle="숨기기 (한 줄로 접기)"
-              expandLabel="BIST 범례 다시 보기"
-              expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
+              hideLabel={t('BIST 범례 숨기기 (한 줄로 접기)')}
+              hideTitle={t('숨기기 (한 줄로 접기)')}
+              expandLabel={t('BIST 범례 다시 보기')}
+              expandTitle={t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)')}
               onInteractingChange={handleLegendInteracting}
               onAnchoredRightSpanChange={setModLegendRightSpan}
             >
               <div className="fp-legend-label-row">
-                <span>라벨</span>
-                <div className="fp-label-seg" role="group" aria-label="BIST 라벨 표시 모드">
+                <span>{t('라벨')}</span>
+                <div className="fp-label-seg" role="group" aria-label={t('BIST 라벨 표시 모드')}>
                   {([
-                    ['auto', '자동', '모든 BIST 그룹 라벨을 중심에 표시 (드래그로 위치 미세 조정)'],
-                    ['focus', '선택', '선택하거나 마우스를 올린 BIST 그룹 라벨만 표시'],
-                    ['off', '끔', '도면 라벨 숨김'],
+                    ['auto', t('자동'), t('모든 BIST 그룹 라벨을 중심에 표시 (드래그로 위치 미세 조정)')],
+                    ['focus', t('선택'), t('선택하거나 마우스를 올린 BIST 그룹 라벨만 표시')],
+                    ['off', t('끔'), t('도면 라벨 숨김')],
                   ] as const).map(([mode, text, tip]) => (
                     <button
                       key={mode}
@@ -1070,8 +1072,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
               </div>
               {hasCustomFlowOffsets && (
                 <div className="fp-legend-reset-bar">
-                  <span>라벨 위치 수동 조정됨</span>
-                  <button type="button" onClick={resetAllFlowOffsets}>위치 초기화</button>
+                  <span>{t('라벨 위치 수동 조정됨')}</span>
+                  <button type="button" onClick={resetAllFlowOffsets}>{t('위치 초기화')}</button>
                 </div>
               )}
               <div className="fp-mod-legend-list">
@@ -1081,7 +1083,7 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                   const ctrlNote = bg.ctrlCellCount > 0
                     ? ` · ${bg.ctrlCellCount.toLocaleString()}c`
                     : (bg.ctrlMacroCount > 0 ? ` · +Ctrl` : '')
-                  const tip = `${bg.bist.bist_group} · ${bg.bist.member_count}개 SRAM${bg.bist.controller ? ` · Ctrl: ${bg.bist.controller}${bg.ctrlCellCount > 0 ? ` (${bg.ctrlCellCount.toLocaleString()} cells)` : ''}` : ''} · 최대 이격 ${bg.bist.max_manhattan_span_um} µm (hover: 강조 · 클릭: 단독 고정/해제)`
+                  const tip = t('{{bistGroup}} · {{count}}개 SRAM{{controller}} · 최대 이격 {{maxManhattanSpanUm}} µm (hover: 강조 · 클릭: 단독 고정/해제)', { bistGroup: bg.bist.bist_group, count: bg.bist.member_count, controller: bg.bist.controller ? ` · Ctrl: ${bg.bist.controller}${bg.ctrlCellCount > 0 ? ` (${bg.ctrlCellCount.toLocaleString()} cells)` : ''}` : '', maxManhattanSpanUm: bg.bist.max_manhattan_span_um })
                   return (
                     <div
                       key={bg.key}

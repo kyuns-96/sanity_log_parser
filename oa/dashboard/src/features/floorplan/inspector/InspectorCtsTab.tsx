@@ -15,6 +15,7 @@ import {
 } from '../ctsPack'
 import { HierPathText } from './InspectorPrimitives'
 import type { FloorplanInspectorProps } from './inspectorTypes'
+import { Trans, useTranslation } from 'react-i18next'
 
 export function InspectorCtsTab({
   inspectorProps,
@@ -37,6 +38,7 @@ export function InspectorCtsTab({
   onCtsExpandedClocksChange: (updater: Record<number, boolean> | ((prev: Record<number, boolean>) => Record<number, boolean>)) => void
   selectMacroFromInspector: (instName: string, toggle?: boolean) => void
 }) {
+  const { t } = useTranslation()
   const {
     ctsPackStore = null,
     ctsPackLoading = false,
@@ -198,11 +200,11 @@ export function InspectorCtsTab({
           {ctsPackLoading ? (
             <div className="fp-inline-loading" role="status">
               <LoaderCircle size={15} className="spin" aria-hidden="true" />
-              <span>CTS Clock Tree 데이터를 DB에서 불러오는 중…</span>
+              <span>{t('CTS Clock Tree 데이터를 DB에서 불러오는 중…')}</span>
             </div>
           ) : (
             <small className="fp-muted-note">
-              이 버전에 적재된 CTS Clock Tree 팩(<code>DAFPCTS1</code>)이 없습니다. VWP에서 <code>--cts-dump</code>(ICC2/Fusion Compiler · Innovus) 또는 <code>+ USE CLOCK</code> 포함 DEF로 수집하면 Depth별 색칠 · Sink-Pin · Clock Routing · Floorplan Bound 이탈 분석이 자동으로 활성화됩니다.
+              <Trans t={t} i18nKey="이 버전에 적재된 CTS Clock Tree 팩(<code>DAFPCTS1</code>)이 없습니다. VWP에서 <code2>--cts-dump</code2>(ICC2/Fusion Compiler · Innovus) 또는 <code3>+ USE CLOCK</code3> 포함 DEF로 수집하면 Depth별 색칠 · Sink-Pin · Clock Routing · Floorplan Bound 이탈 분석이 자동으로 활성화됩니다." components={{ code: <code />, code2: <code />, code3: <code /> }} />
             </small>
           )}
         </section>
@@ -213,7 +215,7 @@ export function InspectorCtsTab({
   return (
     <div className="fp-cts-tab-shell">
       <div className="fp-cts-subbar">
-        <div className="fp-cts-subtabs" role="tablist" aria-label="CTS 분석 보기">
+        <div className="fp-cts-subtabs" role="tablist" aria-label={t('CTS 분석 보기')}>
           <button
             type="button"
             role="tab"
@@ -221,7 +223,7 @@ export function InspectorCtsTab({
             onClick={() => onCtsSubTabChange('overview')}
           >
             <SlidersHorizontal size={12} aria-hidden="true" />
-            <span>개요·설정</span>
+            <span>{t('개요·설정')}</span>
           </button>
           <button
             type="button"
@@ -248,11 +250,11 @@ export function InspectorCtsTab({
             type="button"
             className={`fp-cts-wide-toggle${inspectorWide ? ' is-wide' : ''}`}
             aria-pressed={inspectorWide}
-            title={inspectorWide ? '패널 기본 폭으로 복원 (경계선 드래그로 자유 조절 가능)' : '패널 넓은 폭으로 확장 (경계선 드래그로 자유 조절 가능)'}
+            title={inspectorWide ? t('패널 기본 폭으로 복원 (경계선 드래그로 자유 조절 가능)') : t('패널 넓은 폭으로 확장 (경계선 드래그로 자유 조절 가능)')}
             onClick={onToggleInspectorWide}
           >
             {inspectorWide ? <Minimize2 size={12} aria-hidden="true" /> : <Maximize2 size={12} aria-hidden="true" />}
-            <span>{inspectorWide ? '기본' : '넓게'}</span>
+            <span>{inspectorWide ? t('기본') : t('넓게')}</span>
           </button>
         )}
       </div>
@@ -276,22 +278,22 @@ export function InspectorCtsTab({
                   aria-pressed={ctsView.enabled}
                   onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
                 >
-                  <StableLabel reserve="오버레이 켜짐">{ctsView.enabled ? '오버레이 켜짐' : '오버레이 꺼짐'}</StableLabel>
+                  <StableLabel reserve={t('오버레이 켜짐')}>{ctsView.enabled ? t('오버레이 켜짐') : t('오버레이 꺼짐')}</StableLabel>
                 </button>
               </div>
             </div>
 
             <div className="fp-cts-stat-grid">
               <div><span>Clocks</span><strong>{ctsPackStore.index.totals.clock_count}</strong></div>
-              <div title={ctsPackStore.duplicateSinkCount > 0 ? `고유 Sink Pin 수 (중복 ${ctsPackStore.duplicateSinkCount.toLocaleString()}건 제외)` : '고유 Sink Pin 수'}>
+              <div title={ctsPackStore.duplicateSinkCount > 0 ? t('고유 Sink Pin 수 (중복 {{count}}건 제외)', { count: ctsPackStore.duplicateSinkCount.toLocaleString() }) : t('고유 Sink Pin 수')}>
                 <span>Sinks</span>
                 <strong>{ctsPackStore.uniqueSinkCount.toLocaleString()}</strong>
               </div>
               <div><span>Clock Cells</span><strong>{ctsPackStore.index.totals.node_count.toLocaleString()}</strong></div>
-              <div><span>배선 선분</span><strong>{ctsPackStore.index.totals.route_seg_count.toLocaleString()}</strong></div>
+              <div><span>{t('배선 선분')}</span><strong>{ctsPackStore.index.totals.route_seg_count.toLocaleString()}</strong></div>
               <div><span>Max Depth</span><strong>L{ctsPackStore.index.totals.max_depth}</strong></div>
               <div>
-                <span>Bound 이탈</span>
+                <span>{t('Bound 이탈')}</span>
                 <strong className={ctsPackStore.uniqueOobSinkCount > 0 ? 'is-danger' : ''}>
                   {ctsPackStore.uniqueOobSinkCount}
                 </strong>
@@ -302,8 +304,7 @@ export function InspectorCtsTab({
           <section className="fp-card">
             <div className="fp-card-head">
               <h4>
-                Clock 계층 ({ctsPackStore.index.clocks.length}
-                {ctsHasHierarchy ? ` · M${ctsPackStore.rootClockIds.length}` : ''})
+                {t('Clock 계층 ({{clockCount}}{{rootClockIdCount}})', { clockCount: ctsPackStore.index.clocks.length, rootClockIdCount: ctsHasHierarchy ? ` · M${ctsPackStore.rootClockIds.length}` : '' })}
               </h4>
               {ctsHasHierarchy && (
                 <div className="fp-cts-tree-head-ctrl">
@@ -327,7 +328,7 @@ export function InspectorCtsTab({
                   >
                     {ctsPackStore.index.clocks.some(
                       c => (ctsPackStore.primaryChildClockIdsById.get(c.id)?.length ?? 0) > 0 && !ctsExpandedClocks[c.id],
-                    ) ? '모두 펼침' : '모두 접기'}
+                    ) ? t('모두 펼침') : t('모두 접기')}
                   </button>
                 </div>
               )}
@@ -340,7 +341,7 @@ export function InspectorCtsTab({
                   checked={ctsView.includeDerivedClocks !== false}
                   onChange={e => onCtsViewChange({ ...ctsView, enabled: true, includeDerivedClocks: e.target.checked })}
                 />
-                <span>하위 Generated 클럭 함께 표시 (M → G → G)</span>
+                <span>{t('하위 Generated 클럭 함께 표시 (M → G → G)')}</span>
               </label>
             )}
 
@@ -349,22 +350,22 @@ export function InspectorCtsTab({
                 <Search size={11} aria-hidden="true" />
                 <input
                   type="text"
-                  placeholder="클럭 이름 검색…"
+                  placeholder={t('클럭 이름 검색…')}
                   value={ctsClockQuery}
                   onChange={e => onCtsClockQueryChange(e.target.value)}
                 />
               </label>
             )}
 
-            <div className="fp-cts-tree-list" role="tree" aria-label="Clock 계층 목록">
+            <div className="fp-cts-tree-list" role="tree" aria-label={t('Clock 계층 목록')}>
               <button
                 type="button"
                 className={`fp-cts-tree-row is-all${ctsView.clockId === null ? ' is-active' : ''}`}
                 onClick={() => onCtsViewChange({ ...ctsView, enabled: true, clockId: null, selectedNodeId: null, selectedSinkIdx: null, latencyRangePs: null, skewRangePs: null })}
-                title={ctsPackStore.duplicateSinkCount > 0 ? `전체 고유 Sink Pin (중복 ${ctsPackStore.duplicateSinkCount.toLocaleString()}건 제외)` : '전체 고유 Sink Pin'}
+                title={ctsPackStore.duplicateSinkCount > 0 ? t('전체 고유 Sink Pin (중복 {{count}}건 제외)', { count: ctsPackStore.duplicateSinkCount.toLocaleString() }) : t('전체 고유 Sink Pin')}
               >
                 <span className="fp-cts-tree-row-left">
-                  <strong>전체 Clock ({ctsPackStore.index.clocks.length})</strong>
+                  <strong>{t('전체 Clock ({{clockCount}})', { clockCount: ctsPackStore.index.clocks.length })}</strong>
                 </span>
                 <span className="fp-cts-tree-metrics">
                   {ctsPackStore.uniqueSinkCount.toLocaleString()} sinks
@@ -385,7 +386,7 @@ export function InspectorCtsTab({
                 const oobVal = hasDagKids && fam ? fam.familyOob : (fam ? fam.directOob : ck.out_of_bound_sinks)
                 const parentIds = ctsPackStore.parentClockIdsById.get(ck.id) || []
                 const multiParentLabel = parentIds.length > 1
-                  ? ` · MUX 공유 부모(${parentIds.map(pid => ctsPackStore.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                  ? ` ${t('· MUX 공유 부모({{parentIds}})', { parentIds: parentIds.map(pid => ctsPackStore.clockNameById.get(pid) || `clk_${pid}`).join(', ') })}`
                   : ''
                 return (
                   <div
@@ -404,15 +405,15 @@ export function InspectorCtsTab({
                       skewRangePs: null,
                     })}
                     title={hasDagKids && fam
-                      ? `${ck.name}${multiParentLabel} · 직접 ${directNum.toLocaleString()} / 하위 ${fam.descendantCount}개 포함 고유 ${fam.familySinks.toLocaleString()} sinks · L${fam.minDepth}~L${fam.maxDepth}`
-                      : `${ck.name}${multiParentLabel} · 고유 ${directNum.toLocaleString()} sinks · L${ck.min_depth}~L${ck.max_depth}`}
+                      ? t('{{name}}{{multiParentLabel}} · 직접 {{directNum}} / 하위 {{count}}개 포함 고유 {{familySinks}} sinks · L{{minDepth}}~L{{maxDepth}}', { name: ck.name, multiParentLabel, directNum: directNum.toLocaleString(), count: fam.descendantCount, familySinks: fam.familySinks.toLocaleString(), minDepth: fam.minDepth, maxDepth: fam.maxDepth })
+                      : t('{{name}}{{multiParentLabel}} · 고유 {{directNum}} sinks · L{{minDepth}}~L{{maxDepth}}', { name: ck.name, multiParentLabel, directNum: directNum.toLocaleString(), minDepth: ck.min_depth, maxDepth: ck.max_depth })}
                   >
                     <span className="fp-cts-tree-row-left">
                       {row.hasKids ? (
                         <button
                           type="button"
                           className="fp-cts-exp-btn"
-                          aria-label={isExp ? '하위 접기' : '하위 펼치기'}
+                          aria-label={isExp ? t('하위 접기') : t('하위 펼치기')}
                           onClick={e => {
                             e.stopPropagation()
                             onCtsExpandedClocksChange(prev => ({ ...prev, [ck.id]: !prev[ck.id] }))
@@ -433,7 +434,7 @@ export function InspectorCtsTab({
                       {ctsPackStore.getSharedPeerClockIds(ck.id).length > 0 && (
                         <span
                           className="fp-cts-rule-tag"
-                          title={`물리 배선 공유/합류 (clock_set · 계층 부모 아님): ${ctsPackStore.getSharedPeerClockIds(ck.id).map(pid => ctsPackStore.clockNameById.get(pid) || `clk_${pid}`).join(', ')}`}
+                          title={t('물리 배선 공유/합류 (clock_set · 계층 부모 아님): {{sharedPeerIds}}', { sharedPeerIds: ctsPackStore.getSharedPeerClockIds(ck.id).map(pid => ctsPackStore.clockNameById.get(pid) || `clk_${pid}`).join(', ') })}
                         >
                           JOIN×{ctsPackStore.getSharedPeerClockIds(ck.id).length}
                         </span>
@@ -457,7 +458,7 @@ export function InspectorCtsTab({
                 <Route size={13} aria-hidden="true" /> Target Clock Longest Path
               </h4>
               {ctsLongestPaths.length > 0 && (
-                <span className="fp-pill is-ok">{ctsLongestPaths.length}개 선택</span>
+                <span className="fp-pill is-ok">{t('{{count}}개 선택', { count: ctsLongestPaths.length })}</span>
               )}
             </div>
             <CtsTargetClockPickerBody
@@ -479,18 +480,18 @@ export function InspectorCtsTab({
           </section>
 
           <section className="fp-card">
-            <h4>Sink 셀 윤곽선 · 표시 설정</h4>
-            <div className="fp-cts-ctrl-label">Sink 셀 컬러 기준</div>
-            <div className="fp-cts-mode-grid is-4" role="group" aria-label="CTS 컬러링 기준">
+            <h4>{t('Sink 셀 윤곽선 · 표시 설정')}</h4>
+            <div className="fp-cts-ctrl-label">{t('Sink 셀 컬러 기준')}</div>
+            <div className="fp-cts-mode-grid is-4" role="group" aria-label={t('CTS 컬러링 기준')}>
               {([
                 ['skew', 'Skew(ps)'],
                 ['latency', 'Latency(ps)'],
-                ['subtree', 'Branch별'],
-                ['icg', 'ICG별'],
-                ['depth', 'Depth별'],
+                ['subtree', t('Branch별')],
+                ['icg', t('ICG별')],
+                ['depth', t('Depth별')],
                 ['slew', 'Slew(ps)'],
-                ['clock', 'Clock별'],
-                ['bound', 'Bound 이탈'],
+                ['clock', t('Clock별')],
+                ['bound', t('Bound 이탈')],
               ] as const).map(([mode, lbl]) => (
                 <button
                   key={mode}
@@ -505,8 +506,8 @@ export function InspectorCtsTab({
 
             {ctsView.colorBy === 'subtree' && (
               <>
-                <div className="fp-cts-ctrl-label">Subtree 분기 수</div>
-                <div className="fp-cts-depth-chips" role="group" aria-label="Subtree 분기 분할 수">
+                <div className="fp-cts-ctrl-label">{t('Subtree 분기 수')}</div>
+                <div className="fp-cts-depth-chips" role="group" aria-label={t('Subtree 분기 분할 수')}>
                   {([8, 12, 20] as const).map(cnt => {
                     const curBuckets = ctsView.subtreeBuckets ?? 12
                     return (
@@ -516,7 +517,7 @@ export function InspectorCtsTab({
                         className={curBuckets === cnt ? 'is-active' : undefined}
                         onClick={() => onCtsViewChange({ ...ctsView, enabled: true, colorBy: 'subtree', subtreeBuckets: cnt })}
                       >
-                        {cnt}분기
+                        {t('{{count}}분기', { count: cnt })}
                       </button>
                     )
                   })}
@@ -526,13 +527,13 @@ export function InspectorCtsTab({
 
             <div className="fp-cts-toggle-grid">
               {([
-                ['showSinks', 'Sink 셀 윤곽선'],
+                ['showSinks', t('Sink 셀 윤곽선')],
                 ['showMacroSinks', 'SRAM · Hard Macro CLK'],
                 ['showBounds', 'Floorplan Bounds'],
                 ['showClockCells', 'Clock Cells (BUF/ICG)'],
-                ['showTrunkRoutes', 'Trunk/Branch 배선'],
-                ['showLeafRoutes', 'Leaf 배선 (FULL)'],
-                ['highlightNdrShield', 'NDR · Shield 강조'],
+                ['showTrunkRoutes', t('Trunk/Branch 배선')],
+                ['showLeafRoutes', t('Leaf 배선 (FULL)')],
+                ['highlightNdrShield', t('NDR · Shield 강조')],
               ] as const).map(([key, lbl]) => (
                 <label key={key} className="fp-tpl-check">
                   <input
@@ -547,12 +548,12 @@ export function InspectorCtsTab({
 
             {(ctsView.showTrunkRoutes || ctsView.showLeafRoutes) && (
               <>
-                <div className="fp-cts-ctrl-label">Clock Routing 배선 색칠 기준</div>
-                <div className="fp-cts-mode-grid is-4" role="group" aria-label="배선 색칠 기준">
+                <div className="fp-cts-ctrl-label">{t('Clock Routing 배선 색칠 기준')}</div>
+                <div className="fp-cts-mode-grid is-4" role="group" aria-label={t('배선 색칠 기준')}>
                   {([
-                    ['depth', 'Depth별'],
-                    ['metal', 'Metal별'],
-                    ['clock', 'Clock별'],
+                    ['depth', t('Depth별')],
+                    ['metal', t('Metal별')],
+                    ['clock', t('Clock별')],
                     ['trunk_leaf', 'Trunk/Leaf'],
                   ] as const).map(([mode, lbl]) => (
                     <button
@@ -578,12 +579,12 @@ export function InspectorCtsTab({
                 ? `L${dScale.scaleMin}~L${dScale.scaleMax}`
                 : `L${dScale.scaleMin}`
               const outlierNote = (dScale.absMin < dScale.scaleMin || dScale.absMax > dScale.scaleMax)
-                ? ` (전체 L${dScale.absMin}~L${dScale.absMax})`
+                ? ` ${t('(전체 L{{absMin}}~L{{absMax}})', { absMin: dScale.absMin, absMax: dScale.absMax })}`
                 : ''
               return (
                 <>
-                  <div className="fp-cts-ctrl-label" title={`실제 Sink 분포 기준 자동 스케일: ${rangeNote}${outlierNote}`}>
-                    Depth (Level) 필터 · {rangeNote}
+                  <div className="fp-cts-ctrl-label" title={t('실제 Sink 분포 기준 자동 스케일: {{rangeNote}}{{outlierNote}}', { rangeNote, outlierNote })}>
+                    {t('Depth (Level) 필터 · {{rangeNote}}', { rangeNote })}
                   </div>
                   <div className="fp-cts-depth-chips">
                     <button
@@ -591,7 +592,7 @@ export function InspectorCtsTab({
                       className={ctsView.selectedDepth === null ? 'is-active' : undefined}
                       onClick={() => onCtsViewChange({ ...ctsView, enabled: true, selectedDepth: null })}
                     >
-                      전체
+                      {t('전체')}
                     </button>
                     {chips.map(d => (
                       <button
@@ -613,9 +614,9 @@ export function InspectorCtsTab({
           {topCriticalSinks.length > 0 && (
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4>주요 Sink Pins (이탈 · 최대 지연)</h4>
+                <h4>{t('주요 Sink Pins (이탈 · 최대 지연)')}</h4>
                 <button type="button" className="fp-link-btn" onClick={() => onCtsSubTabChange('sinks')}>
-                  전체 {activeCtsSinkBadgeCount.toLocaleString()}개 보기 →
+                  {t('전체 {{count}}개 보기 →', { count: activeCtsSinkBadgeCount.toLocaleString() })}
                 </button>
               </div>
               <div className="fp-cts-macro-list">
@@ -627,7 +628,7 @@ export function InspectorCtsTab({
                       key={sk.sinkIdx}
                       type="button"
                       className={`fp-cts-macro-row${isSel ? ' is-active' : ''}`}
-                      title={`${sk.label} · ${metricText}${sk.outOfBound ? ' · Bound 이탈' : ''}`}
+                      title={`${sk.label} · ${metricText}${sk.outOfBound ? ` ${t('· Bound 이탈')}` : ''}`}
                       onClick={() => {
                         onCtsViewChange({ ...ctsView, enabled: true, showSinks: true, selectedSinkIdx: sk.sinkIdx })
                         onFocusCtsPoint?.(sk.xUm, sk.yUm)
@@ -636,7 +637,7 @@ export function InspectorCtsTab({
                     >
                       <span className="fp-cts-macro-left">
                         <HierPathText path={sk.label} className="is-compact" tailSegments={2} />
-                        {sk.outOfBound && <span className="fp-cts-oob-tag">이탈</span>}
+                        {sk.outOfBound && <span className="fp-cts-oob-tag">{t('이탈')}</span>}
                       </span>
                       <span className="fp-cts-macro-metrics">{metricText}</span>
                     </button>
@@ -650,11 +651,11 @@ export function InspectorCtsTab({
             <div className="fp-card-head">
               <h4>Floorplan Bounds ({ctsPackStore.index.bounds.length})</h4>
               <button type="button" disabled={ctsView.selectedBoundId === null} className="fp-link-btn" onClick={() => onCtsViewChange({ ...ctsView, selectedBoundId: null })}>
-                전체 Bound
+                {t('전체 Bound')}
               </button>
             </div>
             {ctsPackStore.index.bounds.length === 0 ? (
-              <small className="fp-muted-note">등록된 Floorplan Bound(REGIONS/GROUPS · movebound)가 없습니다.</small>
+              <small className="fp-muted-note">{t('등록된 Floorplan Bound(REGIONS/GROUPS · movebound)가 없습니다.')}</small>
             ) : (
               <div className="fp-cts-bound-list">
                 {ctsPackStore.index.bounds.map(b => {
@@ -676,9 +677,9 @@ export function InspectorCtsTab({
                       <div className="fp-cts-clk-row-top">
                         <span><strong className="fp-cts-bound-name">{b.name}</strong> <Badge variant="outline">{b.bound_type.toUpperCase()}</Badge></span>
                         {b.violation_sink_count > 0 ? (
-                          <span className="fp-pill is-danger">이탈 {b.violation_sink_count}</span>
+                          <span className="fp-pill is-danger">{t('이탈 {{outlierCount}}', { outlierCount: b.violation_sink_count })}</span>
                         ) : (
-                          <span className="fp-pill is-ok">정상</span>
+                          <span className="fp-pill is-ok">{t('정상')}</span>
                         )}
                       </div>
                       <small>

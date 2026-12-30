@@ -1,3 +1,5 @@
+import i18n from '@/lib/i18n'
+
 export interface VersionLabelInput {
   net_ver?: string | null
   revision?: string | null
@@ -53,5 +55,5 @@ export function pickPreferredVersion<T extends { id: string }>(
 }
 
 export function formatEcoOptionLabel(ecos: string[], isPor = false): string {
-  return `${ecos.length ? ecos.join(', ') : 'ECO 미기록'}${isPor ? ' (PoR)' : ''}`
+  return `${ecos.length ? ecos.join(', ') : i18n.t('ECO 미기록')}${isPor ? ' (PoR)' : ''}`
 }

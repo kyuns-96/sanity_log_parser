@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
 
 export interface VersionCardPopoverData {
   rect: DOMRect
@@ -20,6 +21,7 @@ export interface VersionCardPopoverData {
 }
 
 export function VersionCardPopover({ data }: { data: VersionCardPopoverData | null }) {
+  const { t } = useTranslation()
   const popRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number; ready: boolean }>({
     top: 0,
@@ -71,24 +73,24 @@ export function VersionCardPopover({ data }: { data: VersionCardPopoverData | nu
             <span className="mvp-slot-tag">
               <i className="mvp-slot-dot" aria-hidden="true" />
               {data.slotTag}
-              {data.isBaseline ? ' ★ 기준' : ''}
+              {data.isBaseline ? ` ${t('★ 기준')}` : ''}
             </span>
           )}
           {data.layout && <span className="mvp-pill">{data.layout}</span>}
           {data.isPor && <span className="mvp-pill is-por">PoR</span>}
-          {data.customName && <span className="mvp-pill is-custom">표시 이름 지정됨</span>}
+          {data.customName && <span className="mvp-pill is-custom">{t('표시 이름 지정됨')}</span>}
         </div>
       )}
 
       {data.customName && (
         <div className="mvp-block mvp-custom-block">
-          <span className="mvp-k">표시 이름</span>
+          <span className="mvp-k">{t('표시 이름')}</span>
           <strong className="mvp-custom-val">{data.customName}</strong>
         </div>
       )}
 
       <div className="mvp-block">
-        <span className="mvp-k">{data.customName ? '원본 전체 이름' : '전체 이름'}</span>
+        <span className="mvp-k">{data.customName ? t('원본 전체 이름') : t('전체 이름')}</span>
         <div className="mvp-full-name">{data.fullVersionLabel}</div>
       </div>
 
@@ -116,19 +118,19 @@ export function VersionCardPopover({ data }: { data: VersionCardPopoverData | nu
             <dt>Corner</dt>
             <dd className={data.cornerWarning ? 'is-warn' : undefined}>
               {data.cornerLabel}
-              {data.uploadCount && data.uploadCount > 1 ? ` · 실행 ${data.uploadCount}건` : ''}
+              {data.uploadCount && data.uploadCount > 1 ? ` ${t('· 실행 {{count}}건', { count: data.uploadCount })}` : ''}
             </dd>
           </div>
         )}
         {showUploadSeparate && (
           <div>
-            <dt>실행</dt>
+            <dt>{t('실행')}</dt>
             <dd>{data.uploadLabel}</dd>
           </div>
         )}
       </dl>
 
-      <p className="mvp-hint">카드 이름을 클릭하면 이 화면의 표시 이름을 변경할 수 있습니다.</p>
+      <p className="mvp-hint">{t('카드 이름을 클릭하면 이 화면의 표시 이름을 변경할 수 있습니다.')}</p>
     </div>,
     document.body,
   )

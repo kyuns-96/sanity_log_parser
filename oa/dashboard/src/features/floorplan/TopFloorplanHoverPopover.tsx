@@ -10,6 +10,7 @@ import {
   type SubblockUtilMetrics,
   type TopSubblockEntry,
 } from './topFloorplan'
+import { useTranslation } from 'react-i18next'
 
 export interface TopHoverBusStats {
   count: number
@@ -48,6 +49,7 @@ export function TopFloorplanHoverPopover({
   popoverRef,
   data,
 }: TopFloorplanHoverPopoverProps) {
+  const { t } = useTranslation()
   if (!data) return null
 
   if (data.kind === 'internal_macro') {
@@ -66,13 +68,13 @@ export function TopFloorplanHoverPopover({
       >
         <div className="fp-pop-head">
           <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABEL[m.kind] || m.kind}</span>
-          <span className="fp-pop-flag is-internal">내부 매크로</span>
-          {pm.overflow && <span className="fp-pop-flag is-danger">배치 불가</span>}
-          {!pm.overflow && pm.relocated && <span className="fp-pop-flag is-changed">자동 재배치</span>}
+          <span className="fp-pop-flag is-internal">{t('내부 매크로')}</span>
+          {pm.overflow && <span className="fp-pop-flag is-danger">{t('배치 불가')}</span>}
+          {!pm.overflow && pm.relocated && <span className="fp-pop-flag is-changed">{t('자동 재배치')}</span>}
         </div>
         <div className="fp-pop-name">{m.inst_name}</div>
         <dl className="fp-pop-grid">
-          <dt>소속 블록</dt>
+          <dt>{t('소속 블록')}</dt>
           <dd>{parentSb.inst_name}</dd>
           {m.master && (
             <>
@@ -80,22 +82,22 @@ export function TopFloorplanHoverPopover({
               <dd>{m.master}</dd>
             </>
           )}
-          <dt>로컬 원점</dt>
+          <dt>{t('로컬 원점')}</dt>
           <dd>{formatUm(pm.lx)}, {formatUm(pm.ly)} µm</dd>
-          <dt>크기</dt>
+          <dt>{t('크기')}</dt>
           <dd>
             {formatUm(pm.width)} × {formatUm(pm.height)} µm
             <span className="fp-pop-dim"> ({formatArea(areaUm2)})</span>
           </dd>
           {isPoly && (
             <>
-              <dt>형태</dt>
-              <dd>다각형 ({pm.localPolygon.length}꼭짓점)</dd>
+              <dt>{t('형태')}</dt>
+              <dd>{t('다각형 ({{localPolygonCount}}꼭짓점)', { localPolygonCount: pm.localPolygon.length })}</dd>
             </>
           )}
-          <dt>방향</dt>
+          <dt>{t('방향')}</dt>
           <dd>{m.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[m.orient]}</span></dd>
-          <dt>상태</dt>
+          <dt>{t('상태')}</dt>
           <dd>{m.status}</dd>
         </dl>
       </div>
@@ -111,7 +113,7 @@ export function TopFloorplanHoverPopover({
   const kindLabel = sb.kind === 'macro'
     ? 'Hard IP · Macro'
     : sb.mode === 'real_db'
-      ? '실제 DB'
+      ? t('실제 DB')
       : 'Black-box'
 
   return (
@@ -130,14 +132,14 @@ export function TopFloorplanHoverPopover({
         )}
         {sb.locked && (
           <span className="fp-pop-flag is-locked">
-            <Lock size={11} aria-hidden="true" />잠금
+            <Lock size={11} aria-hidden="true" />{t('잠금')}
           </span>
         )}
-        {isOverlap && <span className="fp-pop-flag is-danger">겹침</span>}
-        {isOob && <span className="fp-pop-flag is-danger">Die 이탈</span>}
+        {isOverlap && <span className="fp-pop-flag is-danger">{t('겹침')}</span>}
+        {isOob && <span className="fp-pop-flag is-danger">{t('Die 이탈')}</span>}
         {hasMacroOverflow && macroLayout && (
           <span className="fp-pop-flag is-danger">
-            매크로 초과 {macroLayout.overflowCount}/{macroLayout.totalCount}
+            {t('매크로 초과 {{overflowCount}}/{{totalCount}}', { overflowCount: macroLayout.overflowCount, totalCount: macroLayout.totalCount })}
           </span>
         )}
       </div>
@@ -154,20 +156,20 @@ export function TopFloorplanHoverPopover({
             </dd>
           </>
         )}
-        <dt>원점</dt>
+        <dt>{t('원점')}</dt>
         <dd>{formatUm(sb.llx)}, {formatUm(sb.lly)} µm</dd>
-        <dt>크기</dt>
+        <dt>{t('크기')}</dt>
         <dd>
           {formatUm(ow)} × {formatUm(oh)} µm
           <span className="fp-pop-dim"> ({formatArea(actualArea)})</span>
         </dd>
         {isPoly && sb.polygon && (
           <>
-            <dt>형태</dt>
-            <dd>다각형 ({sb.polygon.length}꼭짓점)</dd>
+            <dt>{t('형태')}</dt>
+            <dd>{t('다각형 ({{localPolygonCount}}꼭짓점)', { localPolygonCount: sb.polygon.length })}</dd>
           </>
         )}
-        <dt>방향</dt>
+        <dt>{t('방향')}</dt>
         <dd>{sb.orient} <span className="fp-pop-dim">/ {DEF_TO_ICC2[sb.orient]}</span></dd>
         {sb.kind === 'subblock' && util && util.severity !== 'empty' && (
           <>
@@ -175,7 +177,7 @@ export function TopFloorplanHoverPopover({
             <dd style={{ color: utilSeverityColor(util.severity) }}>
               {util.stdUtilPct !== null && util.stdUtilPct < 999
                 ? `Std ${util.stdUtilPct.toFixed(1)}%`
-                : 'Macro 초과'}
+                : t('Macro 초과')}
               {util.totalUtilPct !== null && (
                 <span className="fp-pop-dim"> · Tot {util.totalUtilPct.toFixed(1)}%</span>
               )}
@@ -184,13 +186,13 @@ export function TopFloorplanHoverPopover({
         )}
         {sb.mode === 'real_db' && macroLayout && macroLayout.totalCount > 0 && (
           <>
-            <dt>내부 매크로</dt>
+            <dt>{t('내부 매크로')}</dt>
             <dd>
-              {macroLayout.totalCount}개
+              {t('{{count}}개', { count: macroLayout.totalCount })}
               {macroLayout.overflowCount > 0
-                ? <span className="fp-pop-dim"> · 초과 {macroLayout.overflowCount}</span>
+                ? <span className="fp-pop-dim"> {t('· 초과 {{overflowCount}}', { overflowCount: macroLayout.overflowCount })}</span>
                 : macroLayout.relocatedCount > 0
-                  ? <span className="fp-pop-dim"> · 재배치 {macroLayout.relocatedCount}</span>
+                  ? <span className="fp-pop-dim"> {t('· 재배치 {{relocatedCount}}', { relocatedCount: macroLayout.relocatedCount })}</span>
                   : null}
             </dd>
           </>
@@ -203,18 +205,18 @@ export function TopFloorplanHoverPopover({
         )}
         {busStats && busStats.count > 0 && (
           <>
-            <dt>연결 버스</dt>
+            <dt>{t('연결 버스')}</dt>
             <dd>
-              {busStats.count}개 · {busStats.totalBits.toLocaleString()}b
+              {t('{{count}}개 · {{totalBits}}b', { count: busStats.count, totalBits: busStats.totalBits.toLocaleString() })}
               {busStats.detourCount > 0 && (
-                <span className="fp-pop-dim"> · 우회 {busStats.detourCount}</span>
+                <span className="fp-pop-dim"> {t('· 우회 {{detourBusCount}}', { detourBusCount: busStats.detourCount })}</span>
               )}
             </dd>
           </>
         )}
         {sb.note?.trim() && (
           <>
-            <dt>메모</dt>
+            <dt>{t('메모')}</dt>
             <dd>{sb.note.trim()}</dd>
           </>
         )}

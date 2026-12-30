@@ -7,6 +7,7 @@ import type { CellPackStore } from '../cellPack'
 import type { CellNamePackStore } from '../cellNamePack'
 import type { FloorplanPpaContext, FloorplanVersionDetail } from '../floorplanApi'
 import type { AuthRequestFn } from './useFloorplanPackLoaders'
+import i18n from '@/lib/i18n'
 
 export interface UsePpaFloorplanBridgeParams {
   authRequest: AuthRequestFn
@@ -165,7 +166,7 @@ export function usePpaFloorplanBridge({
     if (resolvedPath) {
       handleSelectModule(resolvedPath)
       if (rolledUp) {
-        setNotice(`경로 "${rawPath}"는 cell_pack 깊이보다 깊어 상위 모듈 "${resolvedPath}" 기준으로 표시했습니다.`)
+        setNotice(i18n.t('경로 "{{rawPath}}"는 cell_pack 깊이보다 깊어 상위 모듈 "{{resolvedPath}}" 기준으로 표시했습니다.', { rawPath, resolvedPath }))
       }
     } else {
       setSelectedModule(rawPath)
@@ -178,7 +179,7 @@ export function usePpaFloorplanBridge({
   const handleHighlightPpaFindings = useCallback((verdicts: string[] = ['unexpected', 'needs_review']) => {
     const findings = (ppaContext?.triage?.findings || []).filter(f => verdicts.includes(f.verdict))
     if (!findings.length) {
-      setNotice('하이라이트할 PPA 이상치 항목이 없습니다.')
+      setNotice(i18n.t('하이라이트할 PPA 이상치 항목이 없습니다.'))
       return
     }
     const layersByPath = new Map<string, ModuleLayer>()
@@ -194,18 +195,18 @@ export function usePpaFloorplanBridge({
     }
     const nextLayers = [...layersByPath.values()]
     if (!nextLayers.length) {
-      setNotice('이상치 경로를 현재 도면 계층에서 찾지 못했습니다.')
+      setNotice(i18n.t('이상치 경로를 현재 도면 계층에서 찾지 못했습니다.'))
       return
     }
     setModuleLayers(nextLayers)
     setSelectedModule('')
-    setNotice(`PPA 이상치 ${nextLayers.length}개 모듈을 도면에 하이라이트했습니다.`)
+    setNotice(i18n.t('PPA 이상치 {{count}}개 모듈을 도면에 하이라이트했습니다.', { count: nextLayers.length }))
   }, [ppaContext?.triage?.findings, resolveSpatialHierPath, setModuleLayers, setNotice, setSelectedModule])
 
   const handleOpenPpaSplitCompare = useCallback(() => {
     const baseFpId = ppaContext?.baseline_fp_version_id
     if (!baseFpId || !selectedFpId) {
-      setNotice('기준 버전에 대응하는 Floorplan 도면이 없습니다.')
+      setNotice(i18n.t('기준 버전에 대응하는 Floorplan 도면이 없습니다.'))
       return
     }
     setCompareFpId(baseFpId)

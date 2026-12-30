@@ -25,6 +25,7 @@ import {
   type TopSubblockBundle,
   type TopSubblockEntry,
 } from '../topFloorplan'
+import { useTranslation } from 'react-i18next'
 
 export interface TopShapeGeom {
   isPolygon: boolean
@@ -304,6 +305,7 @@ export function TopSubblocksSvg({
   onClearBlockHover,
   onStartMoveSubblock,
 }: TopSubblocksSvgProps) {
+  const { t } = useTranslation()
   const vbW = stageW / effScale
   const vbH = stageH / effScale
 
@@ -698,7 +700,7 @@ export function TopSubblocksSvg({
                         fontWeight={700}
                         fill={isDark ? '#cbd5e1' : '#475569'}
                       >
-                        MACRO · 고정{sb.locked ? ' 🔒' : ''}
+                        {t('MACRO · 고정{{locked}}', { locked: sb.locked ? ' 🔒' : '' })}
                       </text>
                     )}
                     {showCenterCard && (
@@ -763,6 +765,7 @@ export function TopSubblockLabelsSvg({
   viewRect,
   isDark,
 }: TopSubblockLabelsSvgProps) {
+  const { t } = useTranslation()
   if (!layers.labels) return null
 
   return (
@@ -808,14 +811,14 @@ export function TopSubblockLabelsSvg({
         const hasMacroOverflow = Boolean(macroLayout && macroLayout.overflowCount > 0)
         const baseUtilText = util
           ? util.severity === 'empty'
-            ? '면적 미입력'
+            ? t('면적 미입력')
             : util.stdUtilPct !== null && util.stdUtilPct < 999
               ? `Std ${util.stdUtilPct.toFixed(1)}%${util.totalUtilPct !== null ? ` · Tot ${util.totalUtilPct.toFixed(0)}%` : ''}`
-              : 'Macro 초과!'
+              : t('Macro 초과!')
           : ''
         const utilText =
           hasMacroOverflow && macroLayout
-            ? `매크로 초과 ${macroLayout.overflowCount}/${macroLayout.totalCount}`
+            ? t('매크로 초과 {{overflowCount}}/{{totalCount}}', { overflowCount: macroLayout.overflowCount, totalCount: macroLayout.totalCount })
             : baseUtilText
         const badgeFill = hasMacroOverflow ? '#dc2626' : utilColor
         const desiredBadgeWPx = Math.max(92, utilText.length * 6.8 + 18)

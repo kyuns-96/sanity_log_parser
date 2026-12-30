@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import i18n from '@/lib/i18n'
 
 export interface UtilTermDoc {
   title: string
@@ -9,44 +10,44 @@ export interface UtilTermDoc {
 
 export const UTIL_TERM_DOCS = {
   effective: {
-    title: 'Effective STD Util (실효 활용률)',
-    formula: 'STD 면적 ÷ Placeable 면적',
-    desc: 'Macro·Halo·Hard Blockage를 제외한 실제 배치 가능 공간 대비 STD 셀 비율입니다. Floorplan 혼잡도 판단의 기준 지표입니다.',
+    get title() { return i18n.t('Effective STD Util (실효 활용률)') },
+    get formula() { return i18n.t('STD 면적 ÷ Placeable 면적') },
+    get desc() { return i18n.t('Macro·Halo·Hard Blockage를 제외한 실제 배치 가능 공간 대비 STD 셀 비율입니다. Floorplan 혼잡도 판단의 기준 지표입니다.') },
   },
   gross: {
-    title: 'Gross Util (전체 면적 기준)',
-    formula: 'STD 면적 ÷ 선택 전체 면적',
-    desc: 'Macro와 Blockage까지 포함한 전체 영역 대비 STD 셀 비율입니다. 영역에 Macro가 많이 걸치면 Effective보다 낮게 표시됩니다.',
+    get title() { return i18n.t('Gross Util (전체 면적 기준)') },
+    get formula() { return i18n.t('STD 면적 ÷ 선택 전체 면적') },
+    get desc() { return i18n.t('Macro와 Blockage까지 포함한 전체 영역 대비 STD 셀 비율입니다. 영역에 Macro가 많이 걸치면 Effective보다 낮게 표시됩니다.') },
   },
   placeable: {
-    title: 'Placeable Area (배치 가능 면적)',
-    formula: '전체 면적 − (Macro + Halo + Hard Blk)',
-    desc: '실제로 STD 셀을 놓을 수 있는 유효 땅 면적입니다. Soft Blockage는 셀 배치가 가능해 제외하지 않습니다.',
+    get title() { return i18n.t('Placeable Area (배치 가능 면적)') },
+    get formula() { return i18n.t('전체 면적 − (Macro + Halo + Hard Blk)') },
+    get desc() { return i18n.t('실제로 STD 셀을 놓을 수 있는 유효 땅 면적입니다. Soft Blockage는 셀 배치가 가능해 제외하지 않습니다.') },
   },
   grossArea: {
-    title: 'Gross Area (전체 영역 면적)',
-    formula: '다이 내부 선택 영역 전체 면적',
-    desc: 'Macro·Halo·Blockage를 빼지 않은 선택 영역의 총 면적입니다.',
+    get title() { return i18n.t('Gross Area (전체 영역 면적)') },
+    get formula() { return i18n.t('다이 내부 선택 영역 전체 면적') },
+    get desc() { return i18n.t('Macro·Halo·Blockage를 빼지 않은 선택 영역의 총 면적입니다.') },
   },
   localPeak: {
-    title: 'Local Peak Util (국소 최대 밀집도)',
-    formula: '영역 내 국소 윈도우 최대 STD Util',
-    desc: '선택 영역 안에서 STD 셀이 가장 빽빽하게 몰린 국소 구간의 최대 활용률입니다.',
+    get title() { return i18n.t('Local Peak Util (국소 최대 밀집도)') },
+    get formula() { return i18n.t('영역 내 국소 윈도우 최대 STD Util') },
+    get desc() { return i18n.t('선택 영역 안에서 STD 셀이 가장 빽빽하게 몰린 국소 구간의 최대 활용률입니다.') },
   },
   selfUtil: {
-    title: '자체 STD Util (Self)',
-    formula: '해당 Instance STD 면적 ÷ Placeable 면적',
-    desc: '구역 내 배치 가능 면적 중 선택한 Instance 소속 STD 셀만 차지하는 비율입니다.',
+    get title() { return i18n.t('자체 STD Util (Self)') },
+    get formula() { return i18n.t('해당 Instance STD 면적 ÷ Placeable 면적') },
+    get desc() { return i18n.t('구역 내 배치 가능 면적 중 선택한 Instance 소속 STD 셀만 차지하는 비율입니다.') },
   },
   otherUtil: {
-    title: '타 인스턴스 STD Util (Other)',
-    formula: '다른 Instance STD 면적 ÷ Placeable 면적',
-    desc: '같은 구역 안에 섞여 배치된 다른 Instance 소속 STD 셀의 비율입니다.',
+    get title() { return i18n.t('타 인스턴스 STD Util (Other)') },
+    get formula() { return i18n.t('다른 Instance STD 면적 ÷ Placeable 면적') },
+    get desc() { return i18n.t('같은 구역 안에 섞여 배치된 다른 Instance 소속 STD 셀의 비율입니다.') },
   },
   purity: {
-    title: '자체 비중 (Purity)',
-    formula: '자체 STD 면적 ÷ 구역 내 총 STD 면적',
-    desc: '구역 내 전체 STD 셀 중 선택한 Instance가 차지하는 비율입니다. 높을수록 다른 모듈과 덜 섞인 단독 배치입니다.',
+    get title() { return i18n.t('자체 비중 (Purity)') },
+    get formula() { return i18n.t('자체 STD 면적 ÷ 구역 내 총 STD 면적') },
+    get desc() { return i18n.t('구역 내 전체 STD 셀 중 선택한 Instance가 차지하는 비율입니다. 높을수록 다른 모듈과 덜 섞인 단독 배치입니다.') },
   },
 } as const satisfies Record<string, UtilTermDoc>
 

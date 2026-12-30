@@ -22,6 +22,7 @@ import {
   normalizeHierPath,
   resolveControllerCellNodes,
 } from './helpers'
+import i18n from '@/lib/i18n'
 
 export function computeBistVisualGroups(params: {
   isCtsEnabled: boolean
@@ -257,7 +258,7 @@ export function computeCellLegendItems(params: {
         acc = {
           key,
           layer,
-          groupName: layer.groupId ? (layer.groupName || '그룹') : null,
+          groupName: layer.groupId ? (layer.groupName || i18n.t('그룹')) : null,
           memberPaths: [],
           cellCount: 0,
           areaUm2: 0,

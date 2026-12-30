@@ -6,6 +6,7 @@ import type {
   MacroBox,
 } from '../floorplanApi'
 import { buildLiveMacroTransformMap, resolveFlylinePointUm } from '../flylinePack'
+import { useTranslation } from 'react-i18next'
 
 export interface LiveMacroDragOffset {
   dxUm: number
@@ -171,6 +172,7 @@ export const FlylineOverlay = memo(function FlylineOverlay({
   isDarkTheme,
   overlayRef,
 }: FlylineOverlayProps) {
+  const { t } = useTranslation()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const liveDragOffsetsRef = useRef<ReadonlyMap<string, LiveMacroDragOffset> | null>(null)
   // Reusable screen-space scratch buffers so 60-144Hz drag frames allocate zero JS arrays/tuples

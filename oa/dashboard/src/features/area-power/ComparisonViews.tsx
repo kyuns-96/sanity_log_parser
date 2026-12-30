@@ -26,10 +26,13 @@ import { ResultSearchBar } from './comparison/ResultSearchBar'
 import { RunSelector } from './comparison/RunSelector'
 import { useComparisonDetail } from './comparison/useComparisonDetail'
 import { MultiVersionCompareView } from './multi/MultiVersionCompareView'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 interface ComparisonProps { auth: Auth; access: AreaAccess; records: TrackingRecord[]; uploads: Upload[]; comparisons: TrackingRecord[]; refresh: () => Promise<void>; refreshVersion: number; loading: boolean }
 
 export function Comparisons(props: ComparisonProps) {
+  const { t } = useTranslation()
   const atlas = useAtlas()!
   const [projectId, setProjectId] = useState(() => atlas.scope.projectId || atlas.defaultProjectId || '')
   const userClearedRef = useRef(false)
@@ -52,17 +55,18 @@ export function Comparisons(props: ComparisonProps) {
     }
   }
   const [gateCount, setGateCount] = useState(false)
-  const unitSwitch = <button type="button" className="gate-count-switch" role="switch" aria-label="Gate Count 표시" aria-checked={gateCount} onClick={() => setGateCount(value => !value)}><span>Area</span><i aria-hidden="true" /><span>Gate Count</span></button>
+  const unitSwitch = <button type="button" className="gate-count-switch" role="switch" aria-label={t('Gate Count 표시')} aria-checked={gateCount} onClick={() => setGateCount(value => !value)}><span>Area</span><i aria-hidden="true" /><span>Gate Count</span></button>
   const projects = atlas.catalog?.projects || []
   const project = projects.find(row => row.id === projectId)
-  const picker = <label className="setup-project" title="홈에서 선택한 프로젝트를 이어받으며, 이 화면에서도 바꿀 수 있습니다."><span>프로젝트</span><select value={projectId} onChange={event => handleProjectChange(event.target.value)}><option value="">프로젝트 선택</option>{projects.map(row => <option key={row.id} value={row.id}>{formatProjectOptionLabel(row, atlas.projectPreferences)}</option>)}</select></label>
+  const picker = <label className="setup-project" title={t('홈에서 선택한 프로젝트를 이어받으며, 이 화면에서도 바꿀 수 있습니다.')}><span>{t('프로젝트')}</span><select value={projectId} onChange={event => handleProjectChange(event.target.value)}><option value="">{t('프로젝트 선택')}</option>{projects.map(row => <option key={row.id} value={row.id}>{formatProjectOptionLabel(row, atlas.projectPreferences)}</option>)}</select></label>
   return project ? <ProjectComparison key={project.id} {...props} project={project} picker={picker} gateCount={gateCount} unitSwitch={unitSwitch} /> : <>
-    <section className="panel comparison-setup-bar"><div className="baseline-summary">{picker}<small>홈에서 선택한 프로젝트를 이어받거나 여기서 직접 선택하세요.</small></div></section>
-    <Empty title="프로젝트를 선택하세요">프로젝트를 선택하면 비교 기준, 현재 버전 현황, 블록별 결과와 직접 비교를 바로 확인할 수 있습니다.</Empty>
+    <section className="panel comparison-setup-bar"><div className="baseline-summary">{picker}<small>{t('홈에서 선택한 프로젝트를 이어받거나 여기서 직접 선택하세요.')}</small></div></section>
+    <Empty title={t('프로젝트를 선택하세요')}>{t('프로젝트를 선택하면 비교 기준, 현재 버전 현황, 블록별 결과와 직접 비교를 바로 확인할 수 있습니다.')}</Empty>
   </>
 }
 
 function ProjectComparison(props: ComparisonProps & { project: AtlasProject; picker: ReactNode; gateCount: boolean; unitSwitch: ReactNode }) {
+  const { t } = useTranslation()
   const atlas = useAtlas()!
   const project = props.project
   const action = useAction()
@@ -188,7 +192,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
     const definitions = atlas.catalog?.processes || []
     return { baseline: gateBasis(displayedBefore, beforeSideProcess, definitions),
       current: gateBasis(displayedCurrent, currentSideProcess, definitions) }
-  }, [props.gateCount, displayedBefore, displayedCurrent, beforeSideProcess, currentSideProcess, atlas.catalog?.processes])
+  }, [props.gateCount, displayedBefore, displayedCurrent, beforeSideProcess, currentSideProcess, atlas.catalog?.processes, t])
   const sideLabel = (owner: AtlasProject | undefined, upload: Upload | undefined, fallback: string) =>
     [owner?.name, owner?.blocks.find(row => row.area_id === upload?.block_id)?.name].filter(Boolean).join(' · ') || fallback
   const sideLabels = { current: sideLabel(currentOwner, displayedCurrent, project.name), baseline: sideLabel(beforeOwner, displayedBefore, savedProject?.name || '') }
@@ -218,7 +222,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         lastDesignation.current = designation
         setBefore(emptySelection); resetCorrespondence()
       }
-    }).catch(cause => { if (!controller.signal.aborted) { setBaseline(null); setBaselineError(cause instanceof Error ? cause.message : '기준을 조회하지 못했습니다.') } })
+    }).catch(cause => { if (!controller.signal.aborted) { setBaseline(null); setBaselineError(cause instanceof Error ? cause.message : i18n.t('기준을 조회하지 못했습니다.')) } })
     return () => controller.abort()
   }, [props.auth, currentAreaId, props.refreshVersion])
 
@@ -231,7 +235,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         if (!controller.signal.aborted) { setTrackingData(value); setTrackingError('') }
       })
       .catch(cause => {
-        if (!controller.signal.aborted) { setTrackingError(cause instanceof Error ? cause.message : 'NET_VER 추적 현황을 조회하지 못했습니다.') }
+        if (!controller.signal.aborted) { setTrackingError(cause instanceof Error ? cause.message : i18n.t('NET_VER 추적 현황을 조회하지 못했습니다.')) }
       })
       .finally(() => { if (!controller.signal.aborted) setTrackingLoading(false) })
     return () => controller.abort()
@@ -369,7 +373,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
     await atlas.reload(); if (alive.current) await props.refresh()
   }
   async function compare() {
-    if (!canCompare || !selectedCurrent) throw new Error('현재·기준의 정확한 실행을 다시 선택하세요.')
+    if (!canCompare || !selectedCurrent) throw new Error(t('현재·기준의 정확한 실행을 다시 선택하세요.'))
     const value = await request(props.auth, '/comparisons', comparisonCreatedSchema, { current_upload_id: selectedCurrent.id, baseline_upload_id: selectedBefore?.id || null, comparison_kind: mode === 'version' ? 'previous_version' : 'previous_project', scope: { kind: 'all' }, mapping_id: mappingId || null }, beginMutation())
     if (!alive.current) return
     openComparison(value.comparison.id)
@@ -381,10 +385,11 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   const pending = detail && ['queued', 'pending', 'running'].includes(detail.comparison.state)
   const resultPage = detail?.result_page
 
-  const currentProcess = (baseline ? baseline.process : project.process) || '미등록'
+  const registeredProcess = (baseline ? baseline.process : project.process) || ''
+  const currentProcess = registeredProcess || t('미등록')
   const baselineName = baseline?.status === 'available'
-    ? text(baseline.baseline_project?.payload.name) || savedProject?.name || '기준 프로젝트'
-    : baseline?.status === 'unavailable' ? '기준 조회 불가' : '미설정'
+    ? text(baseline.baseline_project?.payload.name) || savedProject?.name || t('기준 프로젝트')
+    : baseline?.status === 'unavailable' ? t('기준 조회 불가') : t('미설정')
   const latestNetVer = useMemo(() => {
     if (trackingData?.rounds[0]?.net_ver) return trackingData.rounds[0].net_ver
     const versions = project.blocks.flatMap(b => b.versions.map(v => v.net_ver).filter(Boolean))
@@ -393,35 +398,35 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
 
   return <>
     {action.feedback}
-    {!project.can_write && <p className="notice">조회 전용 · 기준 설정, 비교 실행과 구조 대응 변경에는 프로젝트 멤버 권한이 필요합니다.</p>}
-    <section className="panel comparison-setup-bar project-baseline project-context-bar" aria-label="프로젝트 요약 및 비교 기준">
+    {!project.can_write && <p className="notice">{t('조회 전용 · 기준 설정, 비교 실행과 구조 대응 변경에는 프로젝트 멤버 권한이 필요합니다.')}</p>}
+    <section className="panel comparison-setup-bar project-baseline project-context-bar" aria-label={t('프로젝트 요약 및 비교 기준')}>
       <div className="baseline-summary">
         {props.picker}
         <span className="context-pill">{currentProcess}</span>
         <span className="setup-arrow" aria-hidden="true">↔</span>
         <span className="setup-baseline">
-          <small>비교 기준</small>
+          <small>{t('비교 기준')}</small>
           <strong className={baseline?.status !== 'available' ? 'is-unset' : ''}>{baselineName}</strong>
           {baseline?.status === 'available' && baseline.baseline_process && <span className="context-pill subtle">{baseline.baseline_process}</span>}
         </span>
         {latestNetVer && (
           <span className="setup-version">
-            <small>최신 버전</small>
+            <small>{t('최신 버전')}</small>
             <strong>{latestNetVer}</strong>
           </span>
         )}
       </div>
       {baselineError && <div className="notice error" role="alert">{baselineError}</div>}
-      {!currentAreaId && <div className="notice"><p>프로젝트가 아직 수치 분석 서비스에 연결되지 않았습니다.</p><Button disabled={action.busy || !project.can_write} onClick={() => action.run(() => prepare(project))}>현재 프로젝트 연결</Button></div>}
+      {!currentAreaId && <div className="notice"><p>{t('프로젝트가 아직 수치 분석 서비스에 연결되지 않았습니다.')}</p><Button disabled={action.busy || !project.can_write} onClick={() => action.run(() => prepare(project))}>{t('현재 프로젝트 연결')}</Button></div>}
     </section>
-    {currentAreaId && <nav className="tracking-view-tabs" role="tablist" aria-label="Area · Power 비교 보기">
+    {currentAreaId && <nav className="tracking-view-tabs" role="tablist" aria-label={t('Area · Power 비교 보기')}>
       <div className="tracking-tabs-primary">
         {([
-          ['status', '프로젝트 현황', null],
-          ['compare', '직접 비교', null],
-          ['multi', '여러 버전 비교', null],
-          ['reports', '발송 리포트', null],
-          ['history', '비교 이력', history.length],
+          ['status', t('프로젝트 현황'), null],
+          ['compare', t('직접 비교'), null],
+          ['multi', t('여러 버전 비교'), null],
+          ['reports', t('발송 리포트'), null],
+          ['history', t('비교 이력'), history.length],
         ] as const).map(([key, label, badgeCount]) => (
           <button key={key} type="button" role="tab" aria-selected={section === key} onClick={() => setSection(key)}>
             <span>{label}</span>
@@ -458,7 +463,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         auth={props.auth}
         project={project}
         areaProjectId={currentAreaId}
-        projectProcess={currentProcess === '미등록' ? '' : currentProcess}
+        projectProcess={registeredProcess}
         records={props.records}
         uploads={props.uploads}
         refreshVersion={props.refreshVersion}
@@ -499,8 +504,8 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
     {(!currentAreaId || section === 'compare') && <>
     <section className="panel comparison-workspace">
       <div className="compare-mode-bar">
-        <div className="view-switch" role="group" aria-label="비교 대상">{([['project', '기준 프로젝트와 비교'], ['version', '같은 프로젝트의 다른 버전과 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={!!comparisonId} onClick={() => chooseMode(value)}>{label}</button>)}</div>
-        <small>{mode === 'version' ? '같은 블록의 다른 버전과 비교합니다. 계보상 이전 버전이 아니면 AI 분석에는 현재 NET_VER 메모만 적용합니다.' : `기준 프로젝트(${baselineName})의 실행과 비교합니다.`}</small>
+        <div className="view-switch" role="group" aria-label={t('비교 대상')}>{([['project', t('기준 프로젝트와 비교')], ['version', t('같은 프로젝트의 다른 버전과 비교')]] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={!!comparisonId} onClick={() => chooseMode(value)}>{label}</button>)}</div>
+        <small>{mode === 'version' ? t('같은 블록의 다른 버전과 비교합니다. 계보상 이전 버전이 아니면 AI 분석에는 현재 NET_VER 메모만 적용합니다.') : t('기준 프로젝트({{baselineName}})의 실행과 비교합니다.', { baselineName })}</small>
         {currentAreaId && (
           <Button
             variant="ghost"
@@ -511,34 +516,34 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
               setSection('multi')
             }}
           >
-            같은 블록 여러 버전 한 번에 비교 →
+            {t('같은 블록 여러 버전 한 번에 비교 →')}
           </Button>
         )}
         <Button variant="ghost" size="xs" aria-expanded={setupShown} disabled={!comparisonId && !selectedCurrent} onClick={() => setSetupOpen(value => !value)}>
-          {setupShown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}<StableLabel reserve="실행 선택 펼치기">{setupShown ? '실행 선택 접기' : '실행 선택 펼치기'}</StableLabel>
+          {setupShown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}<StableLabel reserve={t('실행 선택 펼치기')}>{setupShown ? t('실행 선택 접기') : t('실행 선택 펼치기')}</StableLabel>
         </Button>
       </div>
       {setupShown ? <div className="compare-sides">
-        <RunSelector label="현재" project={project} selection={current} onChange={chooseCurrent} uploads={currentUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
-        {mode === 'version' ? <RunSelector label="기준" project={project} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} lockedBlock onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
-          : savedProject && baseline?.status === 'available' ? <RunSelector label="기준" project={savedProject} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(savedProject, selection, previous))} /> : <Empty title={baseline?.status === 'unavailable' ? '기준 프로젝트 조회 불가' : '비교 기준을 저장하세요'}>현재 실행의 관측값은 기준이 없어도 볼 수 있습니다. 기준·대응이 없는 Δ/%는 unavailable입니다.</Empty>}
-      </div> : !comparisonId && <p className="setup-summary">현재 {selectedCurrent ? uploadName(selectedCurrent) : '실행 미선택'} <span aria-hidden="true">↔</span> 기준 {selectedBefore ? uploadName(selectedBefore) : '실행 없음'}</p>}
-      <div className="comparison-actions" ref={resultTop}><h2 title="부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다."><StableLabel align="start" reserve="Instance Gate Count · Power">Instance {props.gateCount ? 'Gate Count' : 'Area'} · Power</StableLabel></h2>{props.unitSwitch}<div className="action-notes">
-        {(currentHierarchy.loading || beforeHierarchy.loading) && <ActionNote><LoaderCircle size={14} className="spin" />경로 조회 중…</ActionNote>}
-        {detailLoading && !referenceComparison && <ActionNote><LoaderCircle size={14} className="spin" />비교 수치 조회 중…</ActionNote>}
+        <RunSelector label={t('현재')} project={project} selection={current} onChange={chooseCurrent} uploads={currentUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
+        {mode === 'version' ? <RunSelector label={t('기준')} project={project} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} lockedBlock onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
+          : savedProject && baseline?.status === 'available' ? <RunSelector label={t('기준')} project={savedProject} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(savedProject, selection, previous))} /> : <Empty title={baseline?.status === 'unavailable' ? t('기준 프로젝트 조회 불가') : t('비교 기준을 저장하세요')}>{t('현재 실행의 관측값은 기준이 없어도 볼 수 있습니다. 기준·대응이 없는 Δ/%는 unavailable입니다.')}</Empty>}
+      </div> : !comparisonId && <p className="setup-summary">{t('현재 {{selectedCurrent}}', { selectedCurrent: selectedCurrent ? uploadName(selectedCurrent) : t('실행 미선택') })} <span aria-hidden="true">↔</span> {t('기준 {{selectedBefore}}', { selectedBefore: selectedBefore ? uploadName(selectedBefore) : t('실행 없음') })}</p>}
+      <div className="comparison-actions" ref={resultTop}><h2 title={t('부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다.')}><StableLabel align="start" reserve="Instance Gate Count · Power">Instance {props.gateCount ? 'Gate Count' : 'Area'} · Power</StableLabel></h2>{props.unitSwitch}<div className="action-notes">
+        {(currentHierarchy.loading || beforeHierarchy.loading) && <ActionNote><LoaderCircle size={14} className="spin" />{t('경로 조회 중…')}</ActionNote>}
+        {detailLoading && !referenceComparison && <ActionNote><LoaderCircle size={14} className="spin" />{t('비교 수치 조회 중…')}</ActionNote>}
         {selectedCurrent && selectedBefore && (isAreaOnlyUpload(selectedCurrent) || isAreaOnlyUpload(selectedBefore))
-          ? <ActionNote title="Area 전용 실행이 포함되어 있어 Area·Vth·Drive 지표만 비교하며 Power는 제외됩니다.">Area 전용 실행 포함 · Power 제외</ActionNote>
-          : selectedCurrent && selectedBefore && cornerKey(selectedCurrent) !== cornerKey(selectedBefore) && <ActionNote tone="warn" title="Power의 비교 가능성과 조건 차이 사유를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.">양쪽 corner가 다릅니다</ActionNote>}
-        {!comparisonId && mappingDraft.length > 0 && <ActionNote tone="warn" title="작성 중인 대응을 저장한 뒤 비교를 실행하세요.">저장하지 않은 대응 {mappingDraft.length.toLocaleString()}개</ActionNote>}
-        {!comparisonId && selectedCurrent && !selectedBefore && baseline?.status === 'available' && <ActionNote title="기준 실행을 선택하지 않으면 현재 관측만 보존하고 비교 값은 unavailable로 남깁니다.">기준 실행 미선택 · 현재 값만 저장</ActionNote>}
-      </div>{comparisonId ? <><Badge value={referenceComparison && detail?.comparison.state === 'completed' ? '조회 준비 완료' : detail?.comparison.state || 'loading'} /><Button variant="outline" onClick={() => { closeComparison(); setSetupOpen(true); setTriageItems([]) }}>현재 선택으로 돌아가기</Button><Button variant="outline" disabled={detailLoading} onClick={() => setDetailRefresh(value => value + 1)}><RefreshCw size={15} />결과 갱신</Button></> : <Button disabled={action.busy || !canCompare} onClick={() => action.run(compare)}><GitCompareArrows size={16} />비교 실행</Button>}</div>
-      {comparisonId && <p className="frozen-inputs">고정 입력 · 현재 {displayedCurrent ? uploadName(displayedCurrent) : displayedCurrentId ? '선택 당시 실행' : '조회 중'} ↔ 기준 {displayedBefore ? uploadName(displayedBefore) : displayedBaselineId ? '선택 당시 실행' : '실행 없음'} · 경로 대응 {savedInput.mapping_id ? '고정 revision' : '미선택'}</p>}
-      {referenceComparison && detail?.comparison.state === 'completed' && <p className="notice">비교 조회 준비 완료 · 수치는 조회할 때 계산합니다. 전체 지표의 분석이나 AI 판정이 완료된 상태가 아닙니다.</p>}
-      {pending && <p className="notice"><LoaderCircle size={15} className="spin" />수치 작업 {detail.comparison.state} · 완료까지 자동 갱신합니다.</p>}
-      {pending && object(detail.comparison.payload.coverage).expected_metrics != null && <p role="status">지표 처리 {format(object(detail.comparison.payload.coverage).processed_metrics)} / {format(object(detail.comparison.payload.coverage).expected_metrics)}</p>}
-      {detail?.comparison.state === 'failed' && <p className="notice error">수치 작업이 실패했습니다. 작업 상태와 입력을 확인하세요. 없는 결과를 0으로 대체하지 않습니다.</p>}
+          ? <ActionNote title={t('Area 전용 실행이 포함되어 있어 Area·Vth·Drive 지표만 비교하며 Power는 제외됩니다.')}>{t('Area 전용 실행 포함 · Power 제외')}</ActionNote>
+          : selectedCurrent && selectedBefore && cornerKey(selectedCurrent) !== cornerKey(selectedBefore) && <ActionNote tone="warn" title={t('Power의 비교 가능성과 조건 차이 사유를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.')}>{t('양쪽 corner가 다릅니다')}</ActionNote>}
+        {!comparisonId && mappingDraft.length > 0 && <ActionNote tone="warn" title={t('작성 중인 대응을 저장한 뒤 비교를 실행하세요.')}>{t('저장하지 않은 대응 {{count}}개', { count: mappingDraft.length.toLocaleString() })}</ActionNote>}
+        {!comparisonId && selectedCurrent && !selectedBefore && baseline?.status === 'available' && <ActionNote title={t('기준 실행을 선택하지 않으면 현재 관측만 보존하고 비교 값은 unavailable로 남깁니다.')}>{t('기준 실행 미선택 · 현재 값만 저장')}</ActionNote>}
+      </div>{comparisonId ? <><Badge value={referenceComparison && detail?.comparison.state === 'completed' ? t('조회 준비 완료') : detail?.comparison.state || 'loading'} /><Button variant="outline" onClick={() => { closeComparison(); setSetupOpen(true); setTriageItems([]) }}>{t('현재 선택으로 돌아가기')}</Button><Button variant="outline" disabled={detailLoading} onClick={() => setDetailRefresh(value => value + 1)}><RefreshCw size={15} />{t('결과 갱신')}</Button></> : <Button disabled={action.busy || !canCompare} onClick={() => action.run(compare)}><GitCompareArrows size={16} />{t('비교 실행')}</Button>}</div>
+      {comparisonId && <p className="frozen-inputs">{t('고정 입력 · 현재 {{displayedCurrent}} ↔ 기준 {{displayedBefore}} · 경로 대응 {{mappingId}}', { displayedCurrent: displayedCurrent ? uploadName(displayedCurrent) : displayedCurrentId ? t('선택 당시 실행') : t('조회 중'), displayedBefore: displayedBefore ? uploadName(displayedBefore) : displayedBaselineId ? t('선택 당시 실행') : t('실행 없음'), mappingId: savedInput.mapping_id ? t('고정 revision') : t('미선택') })}</p>}
+      {referenceComparison && detail?.comparison.state === 'completed' && <p className="notice">{t('비교 조회 준비 완료 · 수치는 조회할 때 계산합니다. 전체 지표의 분석이나 AI 판정이 완료된 상태가 아닙니다.')}</p>}
+      {pending && <p className="notice"><LoaderCircle size={15} className="spin" />{t('수치 작업 {{state}} · 완료까지 자동 갱신합니다.', { state: detail.comparison.state })}</p>}
+      {pending && object(detail.comparison.payload.coverage).expected_metrics != null && <p role="status">{t('지표 처리 {{processedMetrics}} / {{expectedMetrics}}', { processedMetrics: format(object(detail.comparison.payload.coverage).processed_metrics), expectedMetrics: format(object(detail.comparison.payload.coverage).expected_metrics) })}</p>}
+      {detail?.comparison.state === 'failed' && <p className="notice error">{t('수치 작업이 실패했습니다. 작업 상태와 입력을 확인하세요. 없는 결과를 0으로 대체하지 않습니다.')}</p>}
       {detailError && <div className="notice error" role="alert">{detailError}</div>}
-      {[['현재', currentHierarchy.error], ['기준', beforeHierarchy.error]].filter(([, error]) => error).map(([side, error]) => <div className="notice error" role="alert" key={side}>{side} 경로 조회 실패 · {error}<Button variant="outline" onClick={() => setDetailRefresh(value => value + 1)}>경로 다시 조회</Button></div>)}
+      {[[t('현재'), currentHierarchy.error], [t('기준'), beforeHierarchy.error]].filter(([, error]) => error).map(([side, error]) => <div className="notice error" role="alert" key={side}>{t('{{side}} 경로 조회 실패 · {{error}}', { side, error })}<Button variant="outline" onClick={() => setDetailRefresh(value => value + 1)}>{t('경로 다시 조회')}</Button></div>)}
       {comparisonId && detail?.comparison.state === 'completed' && !!displayedBaselineId && referenceComparison && <TriagePanel auth={props.auth} comparisonId={comparisonId} canWrite={project.can_write} labels={triageLabels} onItems={setTriageItems} onLocate={locateItem} onOpenFloorplan={hier => {
         const params = new URLSearchParams({ page: 'floorplan', project: project.id })
         const blkId = currentBlock?.id || project.blocks.find(b => b.area_id === displayedCurrent?.block_id)?.id
@@ -549,9 +554,9 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         if (hier) params.set('hier', hier)
         void navigateDashboard(appUrl(`/?${params.toString()}`))
       }} />}
-      {referenceComparison && <ResultSearchBar label="비교 경로 검색" placeholder="기준 또는 현재 instance 경로 검색" value={resultSearch} onChange={setResultSearch} applied={resultQuery.search}
+      {referenceComparison && <ResultSearchBar label={t('비교 경로 검색')} placeholder={t('기준 또는 현재 instance 경로 검색')} value={resultSearch} onChange={setResultSearch} applied={resultQuery.search}
         onSearch={search => setResultQuery({ offset: 0, search })} loading={detailLoading}
-        page={resultPage ? { offset: resultPage.offset, limit: resultPage.limit, total: resultPage.total_groups, unit: '그룹' } : null}
+        page={resultPage ? { offset: resultPage.offset, limit: resultPage.limit, total: resultPage.total_groups, unit: t('그룹') } : null}
         onPage={offset => setResultQuery({ offset, search: resultQuery.search })} />}
       {!comparisonId && selectedCurrent && selectedBefore && (
         <CorrespondencePanel
@@ -586,18 +591,18 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         if (comparisonId) params.set('comparison', comparisonId)
         if (hier) params.set('hier', hier)
         void navigateDashboard(appUrl(`/?${params.toString()}`))
-      }} /> : !currentHierarchy.loading && !beforeHierarchy.loading && !currentHierarchy.error && !beforeHierarchy.error && !pending && !detailLoading && !referenceComparison && <Empty title={comparisonId || selectedCurrent ? '선택한 실행에 표시할 hierarchy가 없습니다' : '현재 실행을 선택하세요'}>Block → NET_VER → REVISION → corner → 실행 파일을 선택하세요.</Empty>}
+      }} /> : !currentHierarchy.loading && !beforeHierarchy.loading && !currentHierarchy.error && !beforeHierarchy.error && !pending && !detailLoading && !referenceComparison && <Empty title={comparisonId || selectedCurrent ? t('선택한 실행에 표시할 hierarchy가 없습니다') : t('현재 실행을 선택하세요')}>{t('Block → NET_VER → REVISION → corner → 실행 파일을 선택하세요.')}</Empty>}
     </section>
     {currentAreaId && <NotesPanel auth={props.auth} canWrite={project.can_write} projectId={currentAreaId}
       block={currentBlock?.area_id ? { areaId: currentBlock.area_id, name: currentBlock.name } : undefined}
       netVers={[...new Set(currentBlock?.versions.map(row => row.net_ver) || [])]} currentNet={current.net}
       baselineProject={mode === 'project' && baseline?.status === 'available' && baseline.baseline_project_id ? { areaId: baseline.baseline_project_id, name: savedProject?.name || text(baseline.baseline_project?.payload.name) } : null}
       records={props.records} onSaved={props.refresh} />}
-    <details className="panel upload-history"><summary>업로드 이력 · PC CLI 메타데이터</summary><Uploads auth={props.auth} access={props.access} uploads={props.uploads} records={props.records} filters={filters} canWrite={project.can_write} onRefresh={props.refresh} /></details>
+    <details className="panel upload-history"><summary>{t('업로드 이력 · PC CLI 메타데이터')}</summary><Uploads auth={props.auth} access={props.access} uploads={props.uploads} records={props.records} filters={filters} canWrite={project.can_write} onRefresh={props.refresh} /></details>
     {currentAreaId && (
       <section className="panel history-shortcut-bar">
-        <span>이 프로젝트에 저장된 비교 이력 <strong>{history.length}건</strong>을 블록·버전·코너별로 검색해 다시 열 수 있습니다.</span>
-        <Button variant="outline" size="sm" onClick={() => setSection('history')}>비교 이력 열기 →</Button>
+        <span><Trans t={t} i18nKey="이 프로젝트에 저장된 비교 이력 <strong>{{historyCount}}건</strong>을 블록·버전·코너별로 검색해 다시 열 수 있습니다." values={{ historyCount: history.length }} components={{ strong: <strong /> }} /></span>
+        <Button variant="outline" size="sm" onClick={() => setSection('history')}>{t('비교 이력 열기 →')}</Button>
       </section>
     )}
     </>}

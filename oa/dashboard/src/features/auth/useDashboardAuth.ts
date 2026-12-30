@@ -5,6 +5,8 @@ import { formatDashboardErrorMessage } from '@/lib/apiErrors'
 import { fetchJson, parseApiResponse, type FetchPriorityHint, type ResponseFormat } from '@/lib/fetchJson'
 import { clearSliceCache, setSliceCacheUser } from '@/features/floorplan/sliceCacheIdb'
 import { clearAllWorkbenchCaches } from '@/features/workspace/workbenchCache'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const AUTH_MODE_HINT_KEY = 'atlas-auth-mode-hint'
 const BOOT_AUTH_TIMEOUT_MS = 15_000
@@ -44,11 +46,12 @@ export function validAuthConfig(value: AuthConfig): boolean {
     && (value.mode !== 'local_token' || value.login_url === null && value.logout_url === null)
 }
 
-const message = (error: unknown) => error instanceof DashboardRequestError ? error.message : '서버에 연결할 수 없습니다. 연결 상태를 확인하고 다시 시도해 주세요.'
+const message = (error: unknown) => error instanceof DashboardRequestError ? error.message : i18n.t('서버에 연결할 수 없습니다. 연결 상태를 확인하고 다시 시도해 주세요.')
 
 /** Browser credentials stay in cookies or tab memory; the server selects one mode. */
 export type DashboardAuthSnapshot = { config: AuthConfig; session: Session }
 function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot) {
+  const { t } = useTranslation()
   const [config, setConfig] = useState<AuthConfig | null>(() => initial && validAuthConfig(initial.config) && initial.session.auth_method === initial.config.mode ? initial.config : null)
   const [session, setSession] = useState<Session | null>(() => config ? initial?.session ?? null : null)
   const [token, setToken] = useState('')
@@ -268,7 +271,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
       return true
     }
     if (config?.mode !== 'sso' || !config.logout_url || config.logout_method !== 'POST') {
-      setError('SSO 로그아웃 경로가 연결되지 않았습니다. 운영 담당자에게 문의해 주세요.')
+      setError(t('SSO 로그아웃 경로가 연결되지 않았습니다. 운영 담당자에게 문의해 주세요.'))
       return false
     }
     void clearSliceCache()
@@ -285,7 +288,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
       setSession(null); setToken(''); setAccountProblem(false)
       return true
     } catch (error) {
-      if (!controller.signal.aborted) setError(`서버 로그아웃에 실패했습니다. 현재 세션이 남아 있을 수 있습니다. 다시 시도해 주세요. ${message(error)}`)
+      if (!controller.signal.aborted) setError(t('서버 로그아웃에 실패했습니다. 현재 세션이 남아 있을 수 있습니다. 다시 시도해 주세요. {{error}}', { error: message(error) }))
       return false
     } finally {
       pending.current.delete(controller); setSigningOut(false)

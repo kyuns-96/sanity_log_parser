@@ -4,19 +4,20 @@
  */
 import type { GroupOutcome, ReviewState, WorkspaceItemGroup, WorkspaceReport } from './workspaceApi'
 import { EXPECTED_SANITY_ITEMS, getSanityItemMeta, sanityItemOrder, type SanityItemMeta } from './sanityItemRegistry'
+import i18n from '@/lib/i18n'
 
 export type StatusTone = 'neutral' | 'info' | 'warning' | 'danger' | 'success'
 type StatusMeta = { label: string; tone: StatusTone; hint: string }
 
 export const REVIEW_STATE_META: Record<ReviewState, StatusMeta & { settled: boolean }> = {
-  COMPLETE: { label: '검토 완료', tone: 'success', settled: true, hint: '모든 그룹의 PASS/FAIL 판정을 마쳤습니다.' },
-  NO_LOGS: { label: '로그 없음', tone: 'neutral', settled: true, hint: '검토할 로그가 없는 보고서입니다.' },
-  JUDGING: { label: '판정 중', tone: 'info', settled: false, hint: '그룹 분류를 확정했고 그룹별 판정이 남아 있습니다.' },
-  GROUPING: { label: '그룹 확정 필요', tone: 'info', settled: false, hint: '분류 초안이 있습니다. 그룹 구성을 확정해야 판정을 시작합니다.' },
-  STALE: { label: '재검토 필요', tone: 'warning', settled: false, hint: '분류가 바뀌어 이전 판정을 다시 확인해야 합니다.' },
-  NOT_STARTED: { label: '분류 전', tone: 'neutral', settled: false, hint: '아직 로그 분류를 시작하지 않았습니다.' },
-  BLOCKED: { label: '분석 불가', tone: 'warning', settled: false, hint: '보고서 해석이 완전하지 않아 검토를 시작할 수 없습니다.' },
-  NOT_RECEIVED: { label: '보고서 미수신', tone: 'danger', settled: false, hint: '제출에 보고서 파일이 없습니다.' },
+  COMPLETE: { get label() { return i18n.t('검토 완료') }, tone: 'success', settled: true, get hint() { return i18n.t('모든 그룹의 PASS/FAIL 판정을 마쳤습니다.') } },
+  NO_LOGS: { get label() { return i18n.t('로그 없음') }, tone: 'neutral', settled: true, get hint() { return i18n.t('검토할 로그가 없는 보고서입니다.') } },
+  JUDGING: { get label() { return i18n.t('판정 중') }, tone: 'info', settled: false, get hint() { return i18n.t('그룹 분류를 확정했고 그룹별 판정이 남아 있습니다.') } },
+  GROUPING: { get label() { return i18n.t('그룹 확정 필요') }, tone: 'info', settled: false, get hint() { return i18n.t('분류 초안이 있습니다. 그룹 구성을 확정해야 판정을 시작합니다.') } },
+  STALE: { get label() { return i18n.t('재검토 필요') }, tone: 'warning', settled: false, get hint() { return i18n.t('분류가 바뀌어 이전 판정을 다시 확인해야 합니다.') } },
+  NOT_STARTED: { get label() { return i18n.t('분류 전') }, tone: 'neutral', settled: false, get hint() { return i18n.t('아직 로그 분류를 시작하지 않았습니다.') } },
+  BLOCKED: { get label() { return i18n.t('분석 불가') }, tone: 'warning', settled: false, get hint() { return i18n.t('보고서 해석이 완전하지 않아 검토를 시작할 수 없습니다.') } },
+  NOT_RECEIVED: { get label() { return i18n.t('보고서 미수신') }, tone: 'danger', settled: false, get hint() { return i18n.t('제출에 보고서 파일이 없습니다.') } },
 }
 
 /** Progress-bar segment order: settled, in review, not started, problems. */
@@ -25,11 +26,11 @@ export const REVIEW_STATE_ORDER: readonly ReviewState[] = ['COMPLETE', 'NO_LOGS'
 export type ItemStatus = 'MISSING' | 'STALE' | 'COMPLETE' | 'NOT_STARTED' | 'IN_PROGRESS'
 
 export const ITEM_STATUS_META: Record<ItemStatus, StatusMeta> = {
-  MISSING: { label: '미제출', tone: 'danger', hint: '이 버전에서 받아야 하는 항목인데 보고서가 없습니다.' },
-  STALE: { label: '재검토 필요', tone: 'warning', hint: '분류가 바뀌어 이전 판정을 다시 확인해야 하는 보고서가 있습니다.' },
-  COMPLETE: { label: '검토 완료', tone: 'success', hint: '모든 보고서의 검토를 마쳤습니다.' },
-  NOT_STARTED: { label: '시작 전', tone: 'neutral', hint: '아직 검토를 시작한 보고서가 없습니다.' },
-  IN_PROGRESS: { label: '검토 중', tone: 'info', hint: '일부 보고서를 검토하고 있습니다.' },
+  MISSING: { get label() { return i18n.t('미제출') }, tone: 'danger', get hint() { return i18n.t('이 버전에서 받아야 하는 항목인데 보고서가 없습니다.') } },
+  STALE: { get label() { return i18n.t('재검토 필요') }, tone: 'warning', get hint() { return i18n.t('분류가 바뀌어 이전 판정을 다시 확인해야 하는 보고서가 있습니다.') } },
+  COMPLETE: { get label() { return i18n.t('검토 완료') }, tone: 'success', get hint() { return i18n.t('모든 보고서의 검토를 마쳤습니다.') } },
+  NOT_STARTED: { get label() { return i18n.t('시작 전') }, tone: 'neutral', get hint() { return i18n.t('아직 검토를 시작한 보고서가 없습니다.') } },
+  IN_PROGRESS: { get label() { return i18n.t('검토 중') }, tone: 'info', get hint() { return i18n.t('일부 보고서를 검토하고 있습니다.') } },
 }
 
 /** Report states that block review; shown as a warning next to the item status. */
@@ -94,9 +95,9 @@ export function reportStateDetail(report: Pick<WorkspaceReport, 'review_state' |
   const summary = report.group_review_summary
   if (!summary) return ''
   switch (report.review_state) {
-    case 'GROUPING': return `그룹 ${summary.total}개 초안`
-    case 'JUDGING': return `판정 ${summary.reviewed} / ${summary.total} 그룹`
-    case 'STALE': return `재검토 ${summary.stale}개 그룹 · 판정 ${summary.reviewed} / ${summary.total}`
+    case 'GROUPING': return i18n.t('그룹 {{count}}개 초안', { count: summary.total })
+    case 'JUDGING': return i18n.t('판정 {{reviewed}} / {{total}} 그룹', { reviewed: summary.reviewed, total: summary.total })
+    case 'STALE': return i18n.t('재검토 {{count}}개 그룹 · 판정 {{reviewed}} / {{total}}', { count: summary.stale, reviewed: summary.reviewed, total: summary.total })
     case 'COMPLETE': return outcomeText(summary.outcome)
     default: return ''
   }
@@ -105,11 +106,11 @@ export function reportStateDetail(report: Pick<WorkspaceReport, 'review_state' |
 /** Non-zero human group conclusions, FAIL first. */
 export function outcomeParts(outcome?: GroupOutcome | null): { key: keyof GroupOutcome; label: string; count: number }[] {
   if (!outcome) return []
-  return ([['FAIL', 'FAIL'], ['PASS', 'PASS'], ['DEFER', '보류']] as const)
+  return ([['FAIL', 'FAIL'], ['PASS', 'PASS'], ['DEFER', i18n.t('보류')]] as const)
     .map(([key, label]) => ({ key, label, count: outcome[key] || 0 }))
     .filter(part => part.count > 0)
 }
 
 export function outcomeText(outcome?: GroupOutcome | null): string {
-  return outcomeParts(outcome).map(part => `${part.label} ${part.count.toLocaleString('ko-KR')}`).join(' · ')
+  return outcomeParts(outcome).map(part => `${part.label} ${part.count.toLocaleString(i18n.language)}`).join(' · ')
 }

@@ -46,6 +46,8 @@ import {
   type TopSubblockEntry,
 } from './topFloorplan'
 import { useTopSelectionSet, useTopSubblockBundles } from './useTopSubblockBundles'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 interface TopFloorplanWorkspaceProps {
   areaProjectId: string
@@ -76,6 +78,7 @@ export function TopFloorplanWorkspace({
   onNotify,
   onError,
 }: TopFloorplanWorkspaceProps) {
+  const { t } = useTranslation()
   const [topCatalog, setTopCatalog] = useState<TopCatalogData | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(true)
   const [loadedCatalogKey, setLoadedCatalogKey] = useState('')
@@ -201,7 +204,7 @@ export function TopFloorplanWorkspace({
       } catch (err) {
         if (!signal?.aborted) {
           setTopCatalog(null)
-          onError?.(extractErrorMessage(err, 'TOP 카탈로그 조회 실패'))
+          onError?.(extractErrorMessage(err, i18n.t('TOP 카탈로그 조회 실패')))
         }
         return null
       } finally {
@@ -383,9 +386,9 @@ export function TopFloorplanWorkspace({
           }
         })
         commitPlanChange({ ...latestPlan, subblocks: nextSubblocks })
-        onNotify?.(`${instName}을(를) 실제 DB [${blockName} · ${bundle.fp_ver}]로 교체했습니다 (내부 매크로 ${bundle.macros.length}개 · 포트 ${bundle.pins.length}개).`)
+        onNotify?.(i18n.t('{{instName}}을(를) 실제 DB [{{blockName}} · {{fpVer}}]로 교체했습니다 (내부 매크로 {{macroCount}}개 · 포트 {{pinCount}}개).', { instName, blockName, fpVer: bundle.fp_ver, macroCount: bundle.macros.length, pinCount: bundle.pins.length }))
       } catch (err) {
-        onError?.(extractErrorMessage(err, '실제 Sub-block DB 로드 실패'))
+        onError?.(extractErrorMessage(err, i18n.t('실제 Sub-block DB 로드 실패')))
       }
     },
     [fetchSubblockBundle, commitPlanChange, onNotify, onError],
@@ -419,7 +422,7 @@ export function TopFloorplanWorkspace({
     setSavingPlan(true)
     try {
       if (!areaProjectId) {
-        onError?.('프로젝트 연결 정보가 없어 TOP 계획을 저장할 수 없습니다.')
+        onError?.(i18n.t('프로젝트 연결 정보가 없어 TOP 계획을 저장할 수 없습니다.'))
         return false
       }
       const pid = areaProjectId
@@ -450,10 +453,10 @@ export function TopFloorplanWorkspace({
       setPlan(saved)
       setIsDirty(false)
       await loadTopCatalog()
-      onNotify?.(`TOP Floorplan 계획 "${saved.title}"을(를) 저장했습니다.`)
+      onNotify?.(i18n.t('TOP Floorplan 계획 "{{title}}"을(를) 저장했습니다.', { title: saved.title }))
       return true
     } catch (err) {
-      onError?.(extractErrorMessage(err, 'TOP 계획 저장 실패'))
+      onError?.(extractErrorMessage(err, i18n.t('TOP 계획 저장 실패')))
       return false
     } finally {
       setSavingPlan(false)
@@ -481,9 +484,9 @@ export function TopFloorplanWorkspace({
         planRef.current = nextPlan
         setPlan(nextPlan)
         setIsDirty(false)
-        onNotify?.('저장된 TOP 계획을 삭제했습니다.')
+        onNotify?.(i18n.t('저장된 TOP 계획을 삭제했습니다.'))
       } catch (err) {
-        onError?.(extractErrorMessage(err, 'TOP 계획 삭제 실패'))
+        onError?.(extractErrorMessage(err, i18n.t('TOP 계획 삭제 실패')))
       }
     },
     [authRequest, loadTopCatalog, baseScene, baseFpVersionId, projectName, prepareAutoBoundPlan, onNotify, onError],
@@ -515,9 +518,9 @@ export function TopFloorplanWorkspace({
   // No cleanup: the page clears this when it closes the planner, and a page hidden by navigation keeps its plan.
   useLayoutEffect(() => {
     setUnsavedWork(TOP_PLAN_WORK, isDirty && plan ? {
-      label: `TOP 계획 ‘${plan.title}’`,
+      label: i18n.t('TOP 계획 ‘{{title}}’', { title: plan.title }),
       scope,
-      save: canWrite ? async () => { if (!(await handleSavePlan())) throw new Error('TOP 계획을 저장하지 못했습니다.') } : undefined,
+      save: canWrite ? async () => { if (!(await handleSavePlan())) throw new Error(i18n.t('TOP 계획을 저장하지 못했습니다.')) } : undefined,
       discard: () => setIsDirty(false),
     } : null)
   })
@@ -532,7 +535,7 @@ export function TopFloorplanWorkspace({
       setSelectedInst(next.subblocks[0]?.inst_name || '')
       setSelectedBusId('')
       setFocusTarget(null)
-      onNotify?.(`새 백지 TOP What-if (${dieW}×${dieH} µm) 계획을 생성했습니다.`)
+      onNotify?.(i18n.t('새 백지 TOP What-if ({{dieW}}×{{dieH}} µm) 계획을 생성했습니다.', { dieW, dieH }))
     },
     [projectName, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify],
   )
@@ -547,7 +550,7 @@ export function TopFloorplanWorkspace({
     setSelectedInst(fresh.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
     setFocusTarget(null)
-    onNotify?.('현재 TOP DEF 기준으로 레이아웃과 버스 연결을 초기화했습니다.')
+    onNotify?.(i18n.t('현재 TOP DEF 기준으로 레이아웃과 버스 연결을 초기화했습니다.'))
   }, [baseScene, baseFpVersionId, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify, setSelectedInst])
 
   const handleOpenVisioExport = useCallback((initialOpts?: Partial<TopVisioExportOptions> | null) => {
@@ -559,7 +562,7 @@ export function TopFloorplanWorkspace({
     const curPlan = planRef.current
     if (!curPlan) return
     if (!areaProjectId) {
-      onError?.('프로젝트 연결 정보가 없어 Visio(.vsdx)로 내보낼 수 없습니다.')
+      onError?.(i18n.t('프로젝트 연결 정보가 없어 Visio(.vsdx)로 내보낼 수 없습니다.'))
       return
     }
     setVisioExporting(true)
@@ -574,9 +577,9 @@ export function TopFloorplanWorkspace({
         options: opts,
       })
       setVisioExportOpen(false)
-      onNotify?.(`Visio 도면 "${filename}"을(를) 다운로드했습니다.`)
+      onNotify?.(i18n.t('Visio 도면 "{{filename}}"을(를) 다운로드했습니다.', { filename }))
     } catch (err) {
-      onError?.(extractErrorMessage(err, 'Visio(.vsdx) 내보내기 실패'))
+      onError?.(extractErrorMessage(err, i18n.t('Visio(.vsdx) 내보내기 실패')))
     } finally {
       setVisioExporting(false)
     }
@@ -607,7 +610,7 @@ export function TopFloorplanWorkspace({
   const handleApplyDrawing = useCallback((keepBlocks: boolean) => {
     const now = drawing.latest()
     const cur = planRef.current
-    if (!now || !cur) return { ok: false, detail: '정리할 도면이 없습니다.' }
+    if (!now || !cur) return { ok: false, detail: i18n.t('정리할 도면이 없습니다.') }
     const res = applyDrawing(now.drawing, now.state, cur, keepBlocks)
     if ('error' in res) {
       onError?.(res.error)
@@ -690,7 +693,7 @@ export function TopFloorplanWorkspace({
     commitPlanChange(nextPlan)
     setSelectedInst(nextSubblocks[0]?.inst_name || '')
     triggerFit()
-    onNotify?.(`TOP 자동 파티셔닝 '${cand.label}' 적용 (${nextSubblocks.length}개 Sub-block, 여백 재활용 ${cand.proxy_metrics.recycled_area_pct.toFixed(1)}%)`)
+    onNotify?.(i18n.t('TOP 자동 파티셔닝 \'{{label}}\' 적용 ({{count}}개 Sub-block, 여백 재활용 {{recycledAreaPct}}%)', { label: cand.label, count: nextSubblocks.length, recycledAreaPct: cand.proxy_metrics.recycled_area_pct.toFixed(1) }))
   }, [commitPlanChange, triggerFit, onNotify])
 
   const handleRunTopAutoPartitionCmd = useCallback(async (opts?: {
@@ -701,7 +704,7 @@ export function TopFloorplanWorkspace({
     applyBest?: boolean
   }) => {
     const cur = planRef.current
-    if (!cur) return { ok: false, detail: '활성 TOP 계획이 없습니다.' }
+    if (!cur) return { ok: false, detail: i18n.t('활성 TOP 계획이 없습니다.') }
     const res = await runTopAutoPartition(authRequest, areaProjectId, {
       base_fp_version_id: cur.base_fp_version_id || baseFpVersionId || null,
       die_width_um: cur.die_width_um,
@@ -730,7 +733,7 @@ export function TopFloorplanWorkspace({
     } else {
       setAutoPartOpen(true)
     }
-    return { ok: true, detail: `TOP 자동 파티셔닝 완료 (${res.candidates.length}개 후보안 생성)`, result: res }
+    return { ok: true, detail: i18n.t('TOP 자동 파티셔닝 완료 ({{count}}개 후보안 생성)', { count: res.candidates.length }), result: res }
   }, [areaProjectId, authRequest, baseFpVersionId, handleApplyTopPartitionCandidate])
 
   topCommandHostRef.current = {
@@ -804,15 +807,15 @@ export function TopFloorplanWorkspace({
     runAutoPartition: handleRunTopAutoPartitionCmd,
     selectPartitionCandidate: opts => {
       const cands = autoPartResultRef.current?.candidates ?? []
-      if (!cands.length) return { ok: false, detail: '선택할 TOP 파티셔닝 후보안이 없습니다.' }
+      if (!cands.length) return { ok: false, detail: t('선택할 TOP 파티셔닝 후보안이 없습니다.') }
       const target = opts.candidateId
         ? cands.find(c => c.candidate_id === opts.candidateId)
         : opts.index !== undefined
           ? cands[clamp(opts.index - 1, 0, cands.length - 1)]
           : cands[0]
-      if (!target) return { ok: false, detail: `후보안 '${opts.candidateId || opts.index}'을 찾지 못했습니다.` }
+      if (!target) return { ok: false, detail: t('후보안 \'{{candidateId}}\'을 찾지 못했습니다.', { candidateId: opts.candidateId || opts.index }) }
       if (opts.apply !== false) handleApplyTopPartitionCandidate(target)
-      return { ok: true, detail: `TOP 후보안 '${target.label}' 적용` }
+      return { ok: true, detail: t('TOP 후보안 \'{{label}}\' 적용', { label: target.label }) }
     },
     getPartitionResult: () => autoPartResultRef.current,
     exportVisio: async opts => {
@@ -837,8 +840,8 @@ export function TopFloorplanWorkspace({
     return (
       <section className="fp-loading-state" role="status" aria-live="polite">
         <LoaderCircle size={28} className="spin" aria-hidden="true" />
-        <h2>TOP Floorplan 워크스페이스를 준비하는 중…</h2>
-        <p>프로젝트 하위 블록의 Floorplan DB · Area/Power 면적 · 저장된 TOP 계획을 불러오고 있습니다.</p>
+        <h2>{t('TOP Floorplan 워크스페이스를 준비하는 중…')}</h2>
+        <p>{t('프로젝트 하위 블록의 Floorplan DB · Area/Power 면적 · 저장된 TOP 계획을 불러오고 있습니다.')}</p>
       </section>
     )
   }
@@ -906,13 +909,13 @@ export function TopFloorplanWorkspace({
           className="fp-inspector-resizer"
           role="separator"
           tabIndex={0}
-          aria-label="오른쪽 패널 너비 조절"
+          aria-label={t('오른쪽 패널 너비 조절')}
           aria-orientation="vertical"
           aria-valuemin={INSPECTOR_MIN_WIDTH}
           aria-valuemax={maxInspectorWidth}
           aria-valuenow={effectiveInspectorWidth}
-          aria-valuetext={`${effectiveInspectorWidth}픽셀`}
-          title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
+          aria-valuetext={t('{{width}}픽셀', { width: effectiveInspectorWidth })}
+          title={t('드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원')}
           onPointerDown={handleInspectorResizePointerDown}
           onPointerMove={handleInspectorResizePointerMove}
           onPointerUp={handleInspectorResizePointerUp}

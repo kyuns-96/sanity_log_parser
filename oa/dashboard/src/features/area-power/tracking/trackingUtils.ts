@@ -2,6 +2,7 @@ import { array, cornerDecimal, object, text, type Upload } from '../api'
 import type { AtlasProject, AtlasVersion } from '@/features/atlas/atlasContext'
 import type { CornerSpec, TrackingBlockRow } from '../trackingApi'
 import { baselineSchema } from '../comparison/hierarchyUtils'
+import i18n from '@/lib/i18n'
 
 export { baselineSchema }
 
@@ -115,7 +116,7 @@ export function formatBlockBaselineVersion(
   const kind = text(cfg.comparison_kind)
   const sideProj = kind === 'previous_version' ? project : baselineProject
   const blkId = kind === 'previous_version' ? blockAreaId : text(cfg.baseline_block_id)
-  return resolveBaselineVersionLabel(cfg, sideProj, blkId) || '미지정'
+  return resolveBaselineVersionLabel(cfg, sideProj, blkId) || i18n.t('미지정')
 }
 
 export function formatSignedPct(raw: unknown): string {
@@ -157,8 +158,8 @@ export function describeBlockBaseline(options: {
     const version = resolveBaselineVersionMeta(cfg, project, blockAreaId)
     return {
       label: `${project.name} · ${currentBlockName}`,
-      scopeTag: '이전 버전',
-      emptyHint: '기준 버전 미지정',
+      scopeTag: i18n.t('이전 버전'),
+      emptyHint: i18n.t('기준 버전 미지정'),
       version,
       configured: Boolean(version),
     }
@@ -169,13 +170,13 @@ export function describeBlockBaseline(options: {
     const version = resolveBaselineVersionMeta(cfg, baselineProject, baseBlockId)
     return {
       label: `${baselineProject?.name || baselineName} · ${baseBlock.name}`,
-      emptyHint: '기준 버전 미지정',
+      emptyHint: i18n.t('기준 버전 미지정'),
       version,
       configured: Boolean(version),
     }
   }
-  if (baselineStatus === 'available') return { label: baselineName, emptyHint: '블록 기준 미지정', version: null, configured: false }
-  return { label: '기준 프로젝트 미설정', emptyHint: '', version: null, configured: false }
+  if (baselineStatus === 'available') return { label: baselineName, emptyHint: i18n.t('블록 기준 미지정'), version: null, configured: false }
+  return { label: i18n.t('기준 프로젝트 미설정'), emptyHint: '', version: null, configured: false }
 }
 
 export function resolveRoundVersionMeta(

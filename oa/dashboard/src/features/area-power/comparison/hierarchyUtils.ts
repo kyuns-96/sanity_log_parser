@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { object, recordSchema, request, text, type Auth, type ComparisonDetail, type TrackingRecord } from '../api'
 import type { BrowserRow, ResultGroup } from '../HierarchyBrowser'
+import i18n from '@/lib/i18n'
 
 export const baselineSchema = z.object({
   project_id: z.string(),
@@ -53,7 +54,7 @@ export function useHierarchy(auth: Auth, id: string, refreshVersion: number) {
       .then(data => { if (!controller.signal.aborted) setState({ id, data, error: '', loading: false }) })
       .catch(cause => {
         if (!controller.signal.aborted) {
-          setState({ id, data: null, error: cause instanceof Error ? cause.message : 'hierarchy를 조회하지 못했습니다.', loading: false })
+          setState({ id, data: null, error: cause instanceof Error ? cause.message : i18n.t('hierarchy를 조회하지 못했습니다.'), loading: false })
         }
       })
     return () => controller.abort()

@@ -18,6 +18,7 @@ import {
   type UserFloorplanBound,
 } from './boundGeometry'
 import { formatBoundCommand } from './boundTclFormatter'
+import i18n from '@/lib/i18n'
 
 /* -------------------------------------------------------------------------- */
 /* Tcl Tokenization & Statement Splitter                                      */
@@ -830,7 +831,7 @@ export function parseBoundCommands(
           diagnostics.push({
             line: stmt.line,
             severity: 'error',
-            message: `${cmdRaw}: ${t.value} 좌표를 해석할 수 없습니다 (${stmt.tokens[i + 1].raw}).`,
+            message: i18n.t('{{cmdRaw}}: {{value}} 좌표를 해석할 수 없습니다 ({{raw}}).', { cmdRaw, value: t.value, raw: stmt.tokens[i + 1].raw }),
           })
           i += 2
           continue
@@ -868,7 +869,7 @@ export function parseBoundCommands(
         diagnostics.push({
           line: stmt.line,
           severity: 'error',
-          message: `${name}: -boundary {{llx lly} {urx ury}} 좌표가 필요합니다.`,
+          message: i18n.t('{{name}}: -boundary {{format}} 좌표가 필요합니다.', { name, format: '{{llx lly} {urx ury}}' }),
         })
         continue
       }
@@ -911,7 +912,7 @@ export function parseBoundCommands(
         i++
       }
       if (!name) {
-        diagnostics.push({ line: stmt.line, severity: 'error', message: `${cmdRaw}: 대상 Bound 이름이 필요합니다.` })
+        diagnostics.push({ line: stmt.line, severity: 'error', message: i18n.t('{{cmdRaw}}: 대상 Bound 이름이 필요합니다.', { cmdRaw }) })
         continue
       }
       const entry = getOrCreate(name, 'fusion_compiler', 'fence', stmt.line)
@@ -1030,7 +1031,7 @@ export function parseBoundCommands(
         diagnostics.push({
           line: stmt.line,
           severity: 'error',
-          message: `${cmdRaw} (${name}): 영역 좌표(llx lly urx ury 또는 polygon)를 찾을 수 없습니다.`,
+          message: i18n.t('{{cmdRaw}} ({{name}}): 영역 좌표(llx lly urx ury 또는 polygon)를 찾을 수 없습니다.', { cmdRaw, name }),
         })
         continue
       }
@@ -1125,7 +1126,7 @@ export function parseBoundCommands(
         i++
       }
       if (!name) {
-        diagnostics.push({ line: stmt.line, severity: 'error', message: `${cmdRaw}: 그룹 이름이 필요합니다.` })
+        diagnostics.push({ line: stmt.line, severity: 'error', message: i18n.t('{{cmdRaw}}: 그룹 이름이 필요합니다.', { cmdRaw }) })
         continue
       }
       const entry = getOrCreate(name, 'innovus', bType, stmt.line)
@@ -1173,7 +1174,7 @@ export function parseBoundCommands(
         i++
       }
       if (!name) {
-        diagnostics.push({ line: stmt.line, severity: 'error', message: `${cmdRaw}: 대상 그룹 이름이 필요합니다.` })
+        diagnostics.push({ line: stmt.line, severity: 'error', message: i18n.t('{{cmdRaw}}: 대상 그룹 이름이 필요합니다.', { cmdRaw }) })
         continue
       }
       const entry = getOrCreate(name, 'innovus', 'fence', stmt.line)
@@ -1196,7 +1197,7 @@ export function parseBoundCommands(
         diagnostics.push({
           line: stmt.line,
           severity: 'error',
-          message: `${cmdRaw}: 형식은 '${cmdRaw} Group <name> llx lly urx ury' 입니다.`,
+          message: i18n.t('{{cmdRaw}}: 형식은 \'{{cmdRaw2}} Group <name> llx lly urx ury\' 입니다.', { cmdRaw, cmdRaw2: cmdRaw }),
         })
         continue
       }
@@ -1214,7 +1215,7 @@ export function parseBoundCommands(
         diagnostics.push({
           line: stmt.line,
           severity: 'error',
-          message: `${cmdRaw} (${name || '?'}): 영역 좌표를 해석할 수 없습니다.`,
+          message: i18n.t('{{cmdRaw}} ({{name}}): 영역 좌표를 해석할 수 없습니다.', { cmdRaw, name: name || '?' }),
         })
         continue
       }
@@ -1270,7 +1271,7 @@ export function parseBoundCommands(
     diagnostics.push({
       line: stmt.line,
       severity: 'warning',
-      message: `미지원 명령을 건너뛰었습니다: '${cmdRaw}' (지원: FC create_bound/add_to_bound, Innovus createFence/createGuide/createRegion/createInstGroup/addInstToInstGroup/setObjFPlanBox/create_fence 등)`,
+      message: i18n.t('미지원 명령을 건너뛰었습니다: \'{{cmdRaw}}\' (지원: FC create_bound/add_to_bound, Innovus createFence/createGuide/createRegion/createInstGroup/addInstToInstGroup/setObjFPlanBox/create_fence 등)', { cmdRaw }),
     })
   }
 
@@ -1281,7 +1282,7 @@ export function parseBoundCommands(
       diagnostics.push({
         line: w.line,
         severity: 'warning',
-        message: `'${w.name}': 좌표(box/polygon)가 지정되지 않아 도면에 표시할 수 없습니다.`,
+        message: i18n.t('\'{{name}}\': 좌표(box/polygon)가 지정되지 않아 도면에 표시할 수 없습니다.', { name: w.name }),
       })
       continue
     }
@@ -1314,7 +1315,7 @@ export function parseBoundCommands(
         diagnostics.push({
           line: w.line,
           severity: 'warning',
-          message: `'${w.name}': 좌표 (${fmtCoord(bx0)}, ${fmtCoord(by0)})~(${fmtCoord(bx1)}, ${fmtCoord(by1)})가 현재 Die 범위 (${fmtCoord(dx0)}, ${fmtCoord(dy0)})~(${fmtCoord(dx1)}, ${fmtCoord(dy1)}) 밖에 있습니다.`,
+          message: i18n.t('\'{{name}}\': 좌표 ({{bx0}}, {{by0}})~({{bx1}}, {{by1}})가 현재 Die 범위 ({{dx0}}, {{dy0}})~({{dx1}}, {{dy1}}) 밖에 있습니다.', { name: w.name, bx0: fmtCoord(bx0), by0: fmtCoord(by0), bx1: fmtCoord(bx1), by1: fmtCoord(by1), dx0: fmtCoord(dx0), dy0: fmtCoord(dy0), dx1: fmtCoord(dx1), dy1: fmtCoord(dy1) }),
         })
       }
     }

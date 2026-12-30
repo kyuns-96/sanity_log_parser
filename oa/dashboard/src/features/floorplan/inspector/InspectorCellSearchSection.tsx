@@ -10,6 +10,8 @@ import type {
 import type { ModuleLayer } from '../moduleContours'
 import { HierPathText } from './InspectorPrimitives'
 import type { FloorplanInspectorProps, OpenCopyMenuFn } from './inspectorTypes'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export function useCellNameSearch({
   cellNamePackStore,
@@ -124,13 +126,13 @@ export function useCellNameSearch({
           if (!ctrl.signal.aborted) {
             setCellSearchResult(res)
             if ((res.failedBlocks ?? 0) > 0 && res.items.length === 0 && !(res.modules?.length)) {
-              setCellSearchError(`${res.failedBlocks}개 셀 이름 블록을 불러오지 못했습니다. 다시 시도해 주세요.`)
+              setCellSearchError(i18n.t('{{count}}개 셀 이름 블록을 불러오지 못했습니다. 다시 시도해 주세요.', { count: res.failedBlocks }))
             }
           }
         })
         .catch(err => {
           if (ctrl.signal.aborted) return
-          setCellSearchError(extractErrorMessage(err, '셀 검색 요청 중 오류가 발생했습니다.'))
+          setCellSearchError(extractErrorMessage(err, i18n.t('셀 검색 요청 중 오류가 발생했습니다.')))
         })
         .finally(() => {
           if (!ctrl.signal.aborted) {
@@ -177,6 +179,7 @@ export function InspectorCellSearchSection({
   openCopyMenu: OpenCopyMenuFn
   search: CellNameSearchController
 }) {
+  const { t } = useTranslation()
   const {
     isTop,
     cellNamePackStore = null,
@@ -204,10 +207,10 @@ export function InspectorCellSearchSection({
   } = search
 
   return (
-    <section className="fp-card" aria-label="개별 Cell 및 깊은 계층 검색">
+    <section className="fp-card" aria-label={t('개별 Cell 및 깊은 계층 검색')}>
       <div className="fp-card-head">
         <h4>
-          <Search size={13} aria-hidden="true" /> 개별 Cell · 깊은 계층 검색
+          <Search size={13} aria-hidden="true" /> {t('개별 Cell · 깊은 계층 검색')}
           <span className="fp-mod-count">{cellNamePackStore.index.totals.cell_count.toLocaleString()}</span>
         </h4>
       </div>
@@ -217,7 +220,7 @@ export function InspectorCellSearchSection({
           ref={cellSearchInputRef}
           type="search"
           className="fp-macro-search"
-          placeholder="셀 이름, 깊은 계층, 공백 AND, * 와일드카드, 핀 경로…"
+          placeholder={t('셀 이름, 깊은 계층, 공백 AND, * 와일드카드, 핀 경로…')}
           value={cellNameQuery}
           onChange={e => setCellNameQuery(e.target.value)}
           onKeyDown={e => {
@@ -228,8 +231,8 @@ export function InspectorCellSearchSection({
           <button
             type="button"
             className="fp-cell-search-clear"
-            aria-label="검색어 지우기"
-            title="검색어 지우기"
+            aria-label={t('검색어 지우기')}
+            title={t('검색어 지우기')}
             onClick={() => setCellNameQuery('')}
           >
             <X size={12} aria-hidden="true" />
@@ -243,10 +246,10 @@ export function InspectorCellSearchSection({
             <button
               type="button"
               className="fp-cell-search-filter-pill"
-              title="현재 종류 필터가 검색 결과에 적용 중입니다. 클릭하면 전체 종류로 해제합니다."
+              title={t('현재 종류 필터가 검색 결과에 적용 중입니다. 클릭하면 전체 종류로 해제합니다.')}
               onClick={() => onCellKindFilterChange?.('all')}
             >
-              종류 필터: {cellKindFilter === 'comb' ? 'Combi만' : cellKindFilter === 'ff' ? 'FF만' : cellKindFilter === 'lat' ? 'LAT만' : cellKindFilter === 'seq' ? 'FF+LAT만' : cellKindFilter === 'clk' ? 'Clock만' : '일반만'}
+              {t('종류 필터: {{cellKindFilter}}', { cellKindFilter: cellKindFilter === 'comb' ? t('Combi만') : cellKindFilter === 'ff' ? t('FF만') : cellKindFilter === 'lat' ? t('LAT만') : cellKindFilter === 'seq' ? t('FF+LAT만') : cellKindFilter === 'clk' ? t('Clock만') : t('일반만') })}
               <X size={10} aria-hidden="true" />
             </button>
           )}
@@ -255,10 +258,10 @@ export function InspectorCellSearchSection({
               type="button"
               className={`fp-cell-search-filter-pill${cellSearchScopeOnly ? '' : ' is-muted'}`}
               aria-pressed={cellSearchScopeOnly}
-              title={cellSearchScopeOnly ? `검색 범위를 '${selectedModule}' 내부로 제한 중 (클릭하면 전체 칩 검색)` : `클릭하면 '${selectedModule}' 내부로만 검색 범위 한정`}
+              title={cellSearchScopeOnly ? t('검색 범위를 \'{{selectedModule}}\' 내부로 제한 중 (클릭하면 전체 칩 검색)', { selectedModule }) : t('클릭하면 \'{{selectedModule}}\' 내부로만 검색 범위 한정', { selectedModule })}
               onClick={() => setCellSearchScopeOnly(prev => !prev)}
             >
-              {cellSearchScopeOnly ? '모듈 한정 ON' : '선택 모듈 내 검색'}: {selectedModule.split('/').pop() || selectedModule}
+              {cellSearchScopeOnly ? t('모듈 한정 ON') : t('선택 모듈 내 검색')}: {selectedModule.split('/').pop() || selectedModule}
             </button>
           )}
         </div>
@@ -269,8 +272,8 @@ export function InspectorCellSearchSection({
           <LoaderCircle size={13} className="spin" aria-hidden="true" />
           <span>
             {cellSearchProgress && cellSearchProgress.eligibleBlocks > 0
-              ? `전체 셀 검색 중… ${cellSearchProgress.scannedBlocks}/${cellSearchProgress.eligibleBlocks} 블록${cellSearchResult?.items.length ? ` · ${cellSearchResult.items.length}건 발견` : ''}`
-              : `전체 ${cellNamePackStore.index.totals.cell_count.toLocaleString()}개 셀 고속 검색 중…`}
+              ? t('전체 셀 검색 중… {{scannedBlocks}}/{{eligibleBlocks}} 블록{{itemCount}}', { scannedBlocks: cellSearchProgress.scannedBlocks, eligibleBlocks: cellSearchProgress.eligibleBlocks, itemCount: cellSearchResult?.items.length ? ` ${t('· {{count}}건 발견', { count: cellSearchResult.items.length })}` : '' })
+              : t('전체 {{count}}개 셀 고속 검색 중…', { count: cellNamePackStore.index.totals.cell_count.toLocaleString() })}
           </span>
         </div>
       )}
@@ -283,7 +286,7 @@ export function InspectorCellSearchSection({
             className="fp-link-btn"
             onClick={triggerRetry}
           >
-            다시 시도
+            {t('다시 시도')}
           </button>
         </div>
       )}
@@ -292,20 +295,20 @@ export function InspectorCellSearchSection({
         <>
           {cellSearchResult.strippedPinSuffix && (
             <small className="fp-muted-note">
-              핀 접미사(<code>/{cellSearchResult.strippedPinSuffix}</code>)를 제외하고 일치하는 Cell을 찾았습니다.
+              <Trans t={t} i18nKey="핀 접미사(<code>/{{strippedPinSuffix}}</code>)를 제외하고 일치하는 Cell을 찾았습니다." values={{ strippedPinSuffix: cellSearchResult.strippedPinSuffix }} components={{ code: <code /> }} />
             </small>
           )}
           {(cellSearchResult.failedBlocks ?? 0) > 0 && !cellSearchBusy && (cellSearchResult.items.length > 0 || (cellSearchResult.modules?.length ?? 0) > 0) && (
             <div className="fp-cell-search-error" role="status">
-              <span>일부 블록({cellSearchResult.failedBlocks}개) 조회에 실패했습니다.</span>
-              <button type="button" className="fp-link-btn" onClick={triggerRetry}>재시도</button>
+              <span>{t('일부 블록({{count}}개) 조회에 실패했습니다.', { count: cellSearchResult.failedBlocks })}</span>
+              <button type="button" className="fp-link-btn" onClick={triggerRetry}>{t('재시도')}</button>
             </div>
           )}
           {!cellSearchBusy && (cellSearchResult.modules?.length ?? 0) > 0 && (
             <>
               <div className="fp-cell-search-subhead">
-                <span>깊은 계층 모듈 ({cellSearchResult.modules!.length}개)</span>
-                <span>클릭 시 영역 확대</span>
+                <span>{t('깊은 계층 모듈 ({{count}}개)', { count: cellSearchResult.modules!.length })}</span>
+                <span>{t('클릭 시 영역 확대')}</span>
               </div>
               <div className="fp-compact-list" style={{ maxHeight: 148 }}>
                 {cellSearchResult.modules!.map(mod => (
@@ -326,7 +329,7 @@ export function InspectorCellSearchSection({
                         badge: 'MOD',
                       })
                     }
-                    title={`${mod.path}\n${mod.cellCount.toLocaleString()} cells · bbox [${mod.bbox.map(v => Math.round(v)).join(', ')}] µm\n우클릭: 경로·이름 복사`}
+                    title={t('{{path}}\n{{cellCount}} cells · bbox [{{bbox}}] µm\n우클릭: 경로·이름 복사', { path: mod.path, cellCount: mod.cellCount.toLocaleString(), bbox: mod.bbox.map(v => Math.round(v)).join(', ') })}
                   >
                     <span className="fp-macro-row-top">
                       <span className="fp-cell-kind-tag is-std">MOD</span>
@@ -348,10 +351,9 @@ export function InspectorCellSearchSection({
               {cellSearchResult.items.length > 0 && (
                 <div className="fp-cell-search-subhead">
                   <span>
-                    개별 Cell
-                    {typeof cellSearchResult.totalMatches === 'number' && cellSearchResult.totalMatches > cellSearchResult.items.length
-                      ? ` · 총 ${cellSearchResult.totalMatches.toLocaleString()}건 중 상위 ${cellSearchResult.items.length}건`
-                      : ` (${cellSearchResult.items.length}건)`}
+                    {t('개별 Cell{{totalMatches}}', { totalMatches: typeof cellSearchResult.totalMatches === 'number' && cellSearchResult.totalMatches > cellSearchResult.items.length
+                      ? ` ${t('· 총 {{totalMatches}}건 중 상위 {{itemCount}}건', { totalMatches: cellSearchResult.totalMatches.toLocaleString(), itemCount: cellSearchResult.items.length })}`
+                      : ` ${t('({{count}}건)', { count: cellSearchResult.items.length })}` })}
                   </span>
                   {typeof cellSearchResult.elapsedMs === 'number' && (
                     <span>{cellSearchResult.elapsedMs}ms</span>
@@ -361,7 +363,7 @@ export function InspectorCellSearchSection({
               <div className="fp-compact-list">
                 {cellSearchResult.items.map(cell => {
                   const active = highlightedCell?.fullPath === cell.fullPath
-                  const kindBadge = cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : '일반'
+                  const kindBadge = cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : t('일반')
                   return (
                     <button
                       key={cell.fullPath}
@@ -376,11 +378,11 @@ export function InspectorCellSearchSection({
                           badge: kindBadge,
                         })
                       }
-                      title={`${cell.fullPath}\n${cell.kind.toUpperCase()} · (${cell.x}, ${cell.y}) µm\n우클릭: 경로·이름 복사`}
+                      title={t('{{fullPath}}\n{{kind}} · ({{cell}}, {{cell2}}) µm\n우클릭: 경로·이름 복사', { fullPath: cell.fullPath, kind: cell.kind.toUpperCase(), cell: cell.x, cell2: cell.y })}
                     >
                       <span className="fp-macro-row-top">
                         <span className={`fp-cell-kind-tag is-${cell.kind}`}>
-                          {cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : '일반'}
+                          {cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : t('일반')}
                         </span>
                         <HierPathText path={cell.fullPath} />
                       </span>
@@ -393,8 +395,7 @@ export function InspectorCellSearchSection({
                 })}
                 {!cellSearchBusy && !cellSearchResult.items.length && !(cellSearchResult.modules?.length) && !cellSearchError && (
                   <small className="text-muted-foreground">
-                    전체 {cellSearchResult.scannedBlocks.toLocaleString()}개 블록 조회 완료 — 일치하는 Cell이 없습니다.
-                    {cellKindFilter !== 'all' ? ' (상단 종류 필터가 적용 중인지 확인하세요.)' : ''}
+                    {t('전체 {{count}}개 블록 조회 완료 — 일치하는 Cell이 없습니다.{{cellKindFilter}}', { count: cellSearchResult.scannedBlocks.toLocaleString(), cellKindFilter: cellKindFilter !== 'all' ? ` ${t('(상단 종류 필터가 적용 중인지 확인하세요.)')}` : '' })}
                   </small>
                 )}
               </div>
@@ -403,14 +404,14 @@ export function InspectorCellSearchSection({
           {!cellSearchBusy && (cellSearchResult.truncated || cellSearchResult.partial) && (
             <small className="fp-muted-note">
               {cellSearchResult.partial
-                ? `시간 제한으로 ${cellSearchResult.scannedBlocks}/${cellSearchResult.eligibleBlocks ?? cellSearchResult.totalBlocks} 블록까지 우선 조회됨 — 경로·키워드를 더 구체화해 주세요.`
-                : `정확·리프 일치 우선 상위 ${cellSearchResult.items.length}건 표시${typeof cellSearchResult.totalMatches === 'number' ? ` (전체 ${cellSearchResult.totalMatches.toLocaleString()}건)` : ''} — 공백으로 키워드를 추가하면 바로 좁힐 수 있습니다.`}
+                ? t('시간 제한으로 {{scannedBlocks}}/{{eligibleBlocks}} 블록까지 우선 조회됨 — 경로·키워드를 더 구체화해 주세요.', { scannedBlocks: cellSearchResult.scannedBlocks, eligibleBlocks: cellSearchResult.eligibleBlocks ?? cellSearchResult.totalBlocks })
+                : t('정확·리프 일치 우선 상위 {{count}}건 표시{{totalMatches}} — 공백으로 키워드를 추가하면 바로 좁힐 수 있습니다.', { count: cellSearchResult.items.length, totalMatches: typeof cellSearchResult.totalMatches === 'number' ? ` ${t('(전체 {{count}}건)', { count: cellSearchResult.totalMatches.toLocaleString() })}` : '' })}
             </small>
           )}
         </>
       ) : !cellSearchBusy && !cellSearchError ? (
         <small className="fp-muted-note">
-          셀 이름·깊은 계층·공백 구분 다중 키워드(예: <code>u_alu data_reg</code>)·<code>*</code> 와일드카드·STA 핀 경로(<code>.../Q</code>)를 전수 고속 검색합니다.
+          <Trans t={t} i18nKey="셀 이름·깊은 계층·공백 구분 다중 키워드(예: <code>u_alu data_reg</code>)·<code2>*</code2> 와일드카드·STA 핀 경로(<code3>.../Q</code3>)를 전수 고속 검색합니다." components={{ code: <code />, code2: <code />, code3: <code /> }} />
         </small>
       ) : null}
 
@@ -422,13 +423,13 @@ export function InspectorCellSearchSection({
               fullPath: highlightedCell.fullPath,
               leafName: highlightedCell.leafName,
               separator: cellNameSep,
-              badge: highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반',
+              badge: highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : t('일반'),
             })
           }
         >
           <div className="fp-selected-cell-head">
             <span className={`fp-cell-kind-tag is-${highlightedCell.kind}`}>
-              {highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반'}
+              {highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : t('일반')}
             </span>
             <code className="fp-coord-val">({highlightedCell.x}, {highlightedCell.y}) µm</code>
             {onFocusCell && (
@@ -436,17 +437,17 @@ export function InspectorCellSearchSection({
                 type="button"
                 className="fp-link-btn"
                 style={{ marginLeft: 4 }}
-                title="선택된 Cell 위치로 다시 확대"
+                title={t('선택된 Cell 위치로 다시 확대')}
                 onClick={() => onFocusCell(highlightedCell)}
               >
-                <Crosshair size={11} aria-hidden="true" /> 위치 이동
+                <Crosshair size={11} aria-hidden="true" /> {t('위치 이동')}
               </button>
             )}
             {onFocusCell && (
               <button
                 type="button"
                 className="fp-selected-cell-close"
-                aria-label="선택된 Cell 닫기"
+                aria-label={t('선택된 Cell 닫기')}
                 onClick={() => onFocusCell(null)}
               >
                 <X size={12} aria-hidden="true" />

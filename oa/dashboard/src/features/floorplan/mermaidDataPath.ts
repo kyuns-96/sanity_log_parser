@@ -16,23 +16,24 @@
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { matchDiagramNodes, splitHierPath, type ResolveMermaidContext } from './mermaidNodeMatcher'
 import { MermaidStyles, type MermaidStyle } from './mermaidStyle'
+import i18n from '@/lib/i18n'
 
 export { resolvePinPattern, type ResolveMermaidContext } from './mermaidNodeMatcher'
 
 export type DataFlowEdgeStyle = 'thick' | 'normal' | 'dashed'
 /** Which arrows are drawn: the main ones, every data arrow, or the dashed control arrows too. */
 export type FlowView = 'key' | 'data' | 'all'
-export const FLOW_VIEW_LABEL: Record<FlowView, string> = { key: '핵심', data: '데이터', all: '전체' }
+export const FLOW_VIEW_LABEL: Record<FlowView, string> = { get key() { return i18n.t('핵심') }, get data() { return i18n.t('데이터') }, get all() { return i18n.t('전체') } }
 export const isFlowView = (v: unknown): v is FlowView => v === 'key' || v === 'data' || v === 'all'
 /** How Mermaid data flow is stepped through on the canvas: current step only, cumulative trail, or full overview. */
 export type FlowStepMode = 'step' | 'trail' | 'all'
-export const FLOW_STEP_MODE_LABEL: Record<FlowStepMode, string> = { step: '단계', trail: '누적', all: '전체' }
+export const FLOW_STEP_MODE_LABEL: Record<FlowStepMode, string> = { get step() { return i18n.t('단계') }, get trail() { return i18n.t('누적') }, get all() { return i18n.t('전체') } }
 /** A diagram opens whole; stepping through it is the user's choice. */
 export const DEFAULT_FLOW_STEP_MODE: FlowStepMode = 'all'
 export const isFlowStepMode = (v: unknown): v is FlowStepMode => v === 'step' || v === 'trail' || v === 'all'
 /** Granularity of each step: topological pipeline stage or single edge hop. */
 export type FlowStepUnit = 'stage' | 'edge'
-export const FLOW_STEP_UNIT_LABEL: Record<FlowStepUnit, string> = { stage: '스테이지', edge: '연결씩' }
+export const FLOW_STEP_UNIT_LABEL: Record<FlowStepUnit, string> = { get stage() { return i18n.t('스테이지') }, get edge() { return i18n.t('연결씩') } }
 export const isFlowStepUnit = (v: unknown): v is FlowStepUnit => v === 'stage' || v === 'edge'
 export type MermaidNodeKind = 'module' | 'sram' | 'pin' | 'mux'
 export type MermaidDirection = 'LR' | 'RL' | 'TD' | 'TB' | 'BT'
@@ -763,28 +764,28 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   }
 
   if (!sawHeader && nodeOrder.length > 0) {
-    warnings.push('헤더(flowchart LR 등)가 생략되어 기본 LR 방향으로 해석했습니다.')
+    warnings.push(i18n.t('헤더(flowchart LR 등)가 생략되어 기본 LR 방향으로 해석했습니다.'))
   }
   if (nodeOrder.length === 0) {
-    warnings.push('해석 가능한 Mermaid 노드나 화살표를 찾지 못했습니다.')
+    warnings.push(i18n.t('해석 가능한 Mermaid 노드나 화살표를 찾지 못했습니다.'))
   } else if (edges.length === 0) {
-    warnings.push('연결 화살표(-->, ==>, -.->)가 없어 노드 색칠만 적용됩니다.')
+    warnings.push(i18n.t('연결 화살표(-->, ==>, -.->)가 없어 노드 색칠만 적용됩니다.'))
   }
   if (rawSource.trim().length > MERMAID_MAX_SOURCE_LEN) {
-    warnings.push(`원문이 ${MERMAID_MAX_SOURCE_LEN.toLocaleString()}자를 넘어 뒷부분은 읽지 않았습니다.`)
+    warnings.push(i18n.t('원문이 {{mermaidMaxSourceLen}}자를 넘어 뒷부분은 읽지 않았습니다.', { mermaidMaxSourceLen: MERMAID_MAX_SOURCE_LEN.toLocaleString() }))
   }
   if (overflowNodes.size || overflowEdges) {
-    warnings.push(`한도(노드 ${MERMAID_MAX_NODES} · 연결 ${MERMAID_MAX_EDGES})를 넘어 노드 ${overflowNodes.size}개 · 연결 ${overflowEdges}개를 뺐습니다.`)
+    warnings.push(i18n.t('한도(노드 {{mermaidMaxNodes}} · 연결 {{mermaidMaxEdges}})를 넘어 노드 {{overflowNodeCount}}개 · 연결 {{overflowEdges}}개를 뺐습니다.', { mermaidMaxNodes: MERMAID_MAX_NODES, mermaidMaxEdges: MERMAID_MAX_EDGES, overflowNodeCount: overflowNodes.size, overflowEdges }))
   }
-  const listed = (ids: readonly string[]) => `${ids.slice(0, 6).join(', ')}${ids.length > 6 ? ` 외 ${ids.length - 6}개` : ''}`
+  const listed = (ids: readonly string[]) => `${ids.slice(0, 6).join(', ')}${ids.length > 6 ? ` ${i18n.t('외 {{count}}개', { count: ids.length - 6 })}` : ''}`
   if (undeclared.length) {
-    warnings.push(`선언 없이 화살표에만 나온 노드 ${undeclared.length}개: ${listed(undeclared)}. 오타가 아닌지 확인하세요.`)
+    warnings.push(i18n.t('선언 없이 화살표에만 나온 노드 {{count}}개: {{undeclared}}. 오타가 아닌지 확인하세요.', { count: undeclared.length, undeclared: listed(undeclared) }))
   }
   if (styledOnly.length) {
-    warnings.push(`class·style에만 나오고 그림에 없는 이름 ${styledOnly.length}개: ${listed(styledOnly)}`)
+    warnings.push(i18n.t('class·style에만 나오고 그림에 없는 이름 {{count}}개: {{styledOnly}}', { count: styledOnly.length, styledOnly: listed(styledOnly) }))
   }
   if (unclearLinks) {
-    warnings.push(`subgraph끼리 이은 화살표 ${unclearLinks}개는 시작·끝 노드가 많아 뺐습니다. 노드끼리 이어 주세요.`)
+    warnings.push(i18n.t('subgraph끼리 이은 화살표 {{count}}개는 시작·끝 노드가 많아 뺐습니다. 노드끼리 이어 주세요.', { count: unclearLinks }))
   }
 
   return {
@@ -1172,7 +1173,7 @@ export function buildDataFlowStepPlan(
   const summarizeNodes = (gids: readonly string[]) => {
     if (gids.length === 0) return ''
     if (gids.length <= 2) return gids.map(labelOf).join(', ')
-    return `${labelOf(gids[0])}, ${labelOf(gids[1])} 외 ${gids.length - 2}`
+    return i18n.t('{{gids}}, {{gids2}} 외 {{gidCount}}', { gids: labelOf(gids[0]), gids2: labelOf(gids[1]), gidCount: gids.length - 2 })
   }
 
   const makeStep = (index: number, kind: 'data' | 'feedback' | 'control', edges: DataFlowEdge[]): DataFlowStep => {
@@ -1204,7 +1205,7 @@ export function buildDataFlowStepPlan(
     const arrow = edges.length === 1
       ? (edges[0].bidirectional ? '↔' : edges[0].style === 'thick' ? '⇒' : edges[0].style === 'dashed' ? '⇢' : '→')
       : kind === 'control' ? '⇢' : '→'
-    const prefix = kind === 'feedback' ? '피드백 · ' : kind === 'control' ? '제어 · ' : ''
+    const prefix = kind === 'feedback' ? `${i18n.t('피드백 ·')} ` : kind === 'control' ? `${i18n.t('제어 ·')} ` : ''
     const title = `${prefix}${summarizeNodes(fromGroupIds)} ${arrow} ${summarizeNodes(toGroupIds)}`
     return {
       index,

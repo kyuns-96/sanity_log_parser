@@ -40,6 +40,9 @@ import {
   type VisioApplyConfig,
   type VisioBlockEditOverride,
 } from './topVisio'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 export interface TopVisioImportDialogProps {
   open: boolean
@@ -59,11 +62,11 @@ function fmtBytes(n: number): string {
 }
 
 function shortExcludeLabel(reason: string): string {
-  if (!reason) return '제외'
-  if (reason.includes('Die')) return 'Die 밖'
-  if (reason.includes(/* i18n-ignore */ '텍스트')) return '텍스트'
-  if (reason.includes(/* i18n-ignore */ '레이어')) return '주석 레이어'
-  if (reason.includes(/* i18n-ignore */ '미세')) return '미세 도형'
+  if (!reason) return i18n.t('제외')
+  if (reason.includes('Die')) return i18n.t('Die 밖')
+  if (reason.includes('텍스트')) return i18n.t('텍스트')
+  if (reason.includes('레이어')) return i18n.t('주석 레이어')
+  if (reason.includes('미세')) return i18n.t('미세 도형')
   return reason.length <= 8 ? reason : `${reason.slice(0, 7)}…`
 }
 
@@ -78,6 +81,7 @@ export function TopVisioImportDialog({
   onApplyPlan,
   onOpenDrawing,
 }: TopVisioImportDialogProps) {
+  const { t } = useTranslation()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const fileBase64Ref = useRef<string>('')
   const abortRef = useRef<AbortController | null>(null)
@@ -199,7 +203,7 @@ export function TopVisioImportDialog({
       hydrateFromResult(res, Boolean(opts.isFirstLoad))
     } catch (err) {
       if (!ctrl.signal.aborted) {
-        setParseError(err instanceof Error ? err.message : 'Visio(.vsdx) 분석에 실패했습니다.')
+        setParseError(err instanceof Error ? err.message : i18n.t('Visio(.vsdx) 분석에 실패했습니다.'))
       }
     } finally {
       if (!ctrl.signal.aborted) setParsing(false)
@@ -210,7 +214,7 @@ export function TopVisioImportDialog({
     if (!file) return
     setParseError('')
     if (file.size > 25 * 1024 * 1024) {
-      setParseError('파일 크기가 25 MB 제한을 초과했습니다.')
+      setParseError(i18n.t('파일 크기가 25 MB 제한을 초과했습니다.'))
       return
     }
     setFileName(file.name)
@@ -229,7 +233,7 @@ export function TopVisioImportDialog({
         isFirstLoad: true,
       })
     } catch (err) {
-      setParseError(err instanceof Error ? err.message : '파일을 읽지 못했습니다.')
+      setParseError(err instanceof Error ? err.message : i18n.t('파일을 읽지 못했습니다.'))
     }
   }, [runParse])
 
@@ -385,10 +389,10 @@ export function TopVisioImportDialog({
         <DialogHeader>
           <DialogTitle className="fp-visio-dialog-title">
             <FileUp size={18} aria-hidden="true" />
-            <span>Visio (.vsdx) 가져오기 · 미리보기</span>
+            <span>{t('Visio (.vsdx) 가져오기 · 미리보기')}</span>
           </DialogTitle>
           <DialogDescription>
-            Design Atlas에서 내보낸 파일은 그대로 복원하고, 그 밖의 도면은 도형을 골라 정리하는 화면으로 엽니다.
+            {t('Design Atlas에서 내보낸 파일은 그대로 복원하고, 그 밖의 도면은 도형을 골라 정리하는 화면으로 엽니다.')}
           </DialogDescription>
         </DialogHeader>
 
@@ -427,14 +431,14 @@ export function TopVisioImportDialog({
             {parsing ? (
               <>
                 <LoaderCircle size={32} className="spin" aria-hidden="true" />
-                <strong>{fileName} 분석 중…</strong>
-                <span>도형을 읽고 있습니다.</span>
+                <strong>{t('{{count}} 분석 중…', { count: fileName })}</strong>
+                <span>{t('도형을 읽고 있습니다.')}</span>
               </>
             ) : (
               <>
                 <Upload size={32} aria-hidden="true" />
-                <strong>Visio (.vsdx) 파일을 여기에 끌어놓거나 클릭해 선택하세요</strong>
-                <span>Microsoft Visio 2013+ (.vsdx, 최대 25 MB)</span>
+                <strong>{t('Visio (.vsdx) 파일을 여기에 끌어놓거나 클릭해 선택하세요')}</strong>
+                <span>{t('Microsoft Visio 2013+ (.vsdx, 최대 25 MB)')}</span>
               </>
             )}
           </div>
@@ -445,23 +449,23 @@ export function TopVisioImportDialog({
               <span className="fp-visio-muted">({fmtBytes(fileSize)})</span>
               {parsed.is_design_atlas_roundtrip ? (
                 <span className="fp-visio-badge is-rt">
-                  <CheckCircle2 size={12} aria-hidden="true" />Round-trip 메타데이터 감지
+                  <CheckCircle2 size={12} aria-hidden="true" />{t('Round-trip 메타데이터 감지')}
                 </span>
               ) : (
                 <span className="fp-visio-badge is-auto">
-                  <Sparkles size={12} aria-hidden="true" />일반 Visio 도면 자동 인식
+                  <Sparkles size={12} aria-hidden="true" />{t('일반 Visio 도면 자동 인식')}
                 </span>
               )}
               <span className="fp-visio-muted">
-                포함 {includedBlockCount}/{parsed.subblocks.length}블록 · 폴리곤 {parsed.stats.polygon_count} · 버스 {includedBusIds.size}
+                {t('포함 {{includedBlockCount}}/{{subblockCount}}블록 · 폴리곤 {{polygonCount}} · 버스 {{includedBusIdCount}}', { includedBlockCount, subblockCount: parsed.subblocks.length, polygonCount: parsed.stats.polygon_count, includedBusIdCount: includedBusIds.size })}
               </span>
             </div>
             <div className="fp-visio-file-actions">
               <Button size="sm" variant="outline" disabled={parsing} onClick={() => fileInputRef.current?.click()}>
-                다른 파일
+                {t('다른 파일')}
               </Button>
               <Button size="sm" variant="outline" disabled={parsing} onClick={resetFileState}>
-                초기화
+                {t('초기화')}
               </Button>
             </div>
           </div>
@@ -477,7 +481,7 @@ export function TopVisioImportDialog({
         {parsed && parsed.warnings.length > 0 && (
           <div className="fp-visio-alert is-warn">
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>{parsed.warnings.slice(0, 3).join(' · ')}{parsed.warnings.length > 3 ? ` 외 ${parsed.warnings.length - 3}건` : ''}</span>
+            <span>{parsed.warnings.slice(0, 3).map(w => dataText(w)).join(' · ')}{parsed.warnings.length > 3 ? ` ${t('외 {{count}}건', { count: parsed.warnings.length - 3 })}` : ''}</span>
           </div>
         )}
 
@@ -487,24 +491,24 @@ export function TopVisioImportDialog({
             <div className="fp-visio-import-left">
               <div className="fp-visio-preview-box">
                 <div className="fp-visio-preview-head">
-                  <span>도면 미리보기 ({Math.round(svgPreviewData.dieW)} × {Math.round(svgPreviewData.dieH)} µm)</span>
+                  <span>{t('도면 미리보기 ({{dieW}} × {{dieH}} µm)', { dieW: Math.round(svgPreviewData.dieW), dieH: Math.round(svgPreviewData.dieH) })}</span>
                   <span className="fp-visio-preview-legend">
                     {applyMode === 'merge' ? (
                       <>
-                        <span><i style={{ background: '#2563eb' }} />업데이트</span>
-                        <span><i style={{ background: '#10b981' }} />신규</span>
+                        <span><i style={{ background: '#2563eb' }} />{t('업데이트')}</span>
+                        <span><i style={{ background: '#10b981' }} />{t('신규')}</span>
                       </>
                     ) : (
-                      <span><i style={{ background: '#2563eb' }} />포함</span>
+                      <span><i style={{ background: '#2563eb' }} />{t('포함')}</span>
                     )}
-                    <span><i style={{ background: '#94a3b8' }} />제외</span>
+                    <span><i style={{ background: '#94a3b8' }} />{t('제외')}</span>
                   </span>
                 </div>
                 <svg
                   className="fp-visio-preview-svg"
                   viewBox={svgPreviewData.viewBox}
                   preserveAspectRatio="xMidYMid meet"
-                  aria-label="Visio 도면 미리보기"
+                  aria-label={t('Visio 도면 미리보기')}
                 >
                   <polygon
                     points={svgPreviewData.diePolyPts}
@@ -581,13 +585,13 @@ export function TopVisioImportDialog({
               {/* Page, Die Frame & Scale Calibration */}
               <div className="fp-visio-card">
                 <div className="fp-visio-card-head">
-                  <strong>페이지 · Die 프레임 · 축척 보정</strong>
-                  <span className="fp-visio-muted">{parsed.scale_info.label}</span>
+                  <strong>{t('페이지 · Die 프레임 · 축척 보정')}</strong>
+                  <span className="fp-visio-muted">{dataText(parsed.scale_info.label)}</span>
                 </div>
                 <div className="fp-visio-grid-2">
                   {parsed.pages.length > 1 && (
                     <label className="fp-visio-field">
-                      <span>Visio 페이지</span>
+                      <span>{t('Visio 페이지')}</span>
                       <select
                         value={selectedPageIdx ?? 0}
                         disabled={parsing}
@@ -600,14 +604,14 @@ export function TopVisioImportDialog({
                       >
                         {parsed.pages.map(p => (
                           <option key={p.index} value={p.index}>
-                            {p.name} ({p.shape_count}도형{p.is_design_atlas ? ' · Round-trip' : ''})
+                            {t('{{name}} ({{shapeCount}}도형{{isDesignAtlas}})', { name: p.name, shapeCount: p.shape_count, isDesignAtlas: p.is_design_atlas ? ' · Round-trip' : '' })}
                           </option>
                         ))}
                       </select>
                     </label>
                   )}
                   <label className="fp-visio-field">
-                    <span>Die 외곽 프레임</span>
+                    <span>{t('Die 외곽 프레임')}</span>
                     <select
                       value={dieShapeId}
                       disabled={parsing}
@@ -617,17 +621,17 @@ export function TopVisioImportDialog({
                         reparseWithParams({ dieId: val })
                       }}
                     >
-                      <option value="auto">자동 감지{parsed.selected_die_shape_id ? ` (Shape #${parsed.selected_die_shape_id})` : ''}</option>
+                      <option value="auto">{t('자동 감지{{selectedDieShapeId}}', { selectedDieShapeId: parsed.selected_die_shape_id ? ` (Shape #${parsed.selected_die_shape_id})` : '' })}</option>
                       {parsed.die_candidates.map(dc => (
                         <option key={dc.shape_id} value={dc.shape_id}>
-                          {dc.label} (내부 {dc.enclosed_count}개)
+                          {t('{{label}} (내부 {{count}}개)', { label: dataText(dc.label), count: dc.enclosed_count })}
                         </option>
                       ))}
-                      <option value="none">외곽 프레임 없음 (전체 블록 기준)</option>
+                      <option value="none">{t('외곽 프레임 없음 (전체 블록 기준)')}</option>
                     </select>
                   </label>
                   <label className="fp-visio-field">
-                    <span>그리드 스냅</span>
+                    <span>{t('그리드 스냅')}</span>
                     <select
                       value={snapGridUm}
                       disabled={parsing}
@@ -637,7 +641,7 @@ export function TopVisioImportDialog({
                         reparseWithParams({ snap: g })
                       }}
                     >
-                      <option value={0}>자유 (원본 좌표)</option>
+                      <option value={0}>{t('자유 (원본 좌표)')}</option>
                       <option value={1}>1 µm</option>
                       <option value={5}>5 µm</option>
                       <option value={10}>10 µm</option>
@@ -661,7 +665,7 @@ export function TopVisioImportDialog({
                   <button
                     type="button"
                     className="fp-visio-icon-btn"
-                    title={lockAspect ? '가로·세로 비율 고정 (클릭해 해제)' : '가로·세로 독립 스케일'}
+                    title={lockAspect ? t('가로·세로 비율 고정 (클릭해 해제)') : t('가로·세로 독립 스케일')}
                     onClick={() => setLockAspect(v => !v)}
                   >
                     {lockAspect ? <Lock size={13} /> : <Unlock size={13} />}
@@ -678,16 +682,16 @@ export function TopVisioImportDialog({
                     />
                   </label>
                   <Button size="sm" variant="outline" disabled={parsing} onClick={handleApplyCalibration}>
-                    <RefreshCw size={12} /><span>적용</span>
+                    <RefreshCw size={12} /><span>{t('적용')}</span>
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={parsing}
-                    title={`현재 TOP Die(${Math.round(currentPlan.die_width_um)}×${Math.round(currentPlan.die_height_um)} µm)에 맞춤`}
+                    title={t('현재 TOP Die({{dieWidthUm}}×{{dieHeightUm}} µm)에 맞춤', { dieWidthUm: Math.round(currentPlan.die_width_um), dieHeightUm: Math.round(currentPlan.die_height_um) })}
                     onClick={handleMatchCurrentDie}
                   >
-                    현재 Die 맞춤
+                    {t('현재 Die 맞춤')}
                   </Button>
                 </div>
               </div>
@@ -695,15 +699,15 @@ export function TopVisioImportDialog({
               {/* Apply Mode Card */}
               <div className="fp-visio-card">
                 <div className="fp-visio-card-head">
-                  <strong>반영 방식</strong>
-                  <div className="fp-seg is-small" role="group" aria-label="Visio 반영 방식">
+                  <strong>{t('반영 방식')}</strong>
+                  <div className="fp-seg is-small" role="group" aria-label={t('Visio 반영 방식')}>
                     <button
                       type="button"
                       aria-pressed={applyMode === 'replace'}
                       data-testid="top-visio-mode-replace"
                       onClick={() => setApplyMode('replace')}
                     >
-                      새 TOP 초안
+                      {t('새 TOP 초안')}
                     </button>
                     <button
                       type="button"
@@ -711,7 +715,7 @@ export function TopVisioImportDialog({
                       data-testid="top-visio-mode-merge"
                       onClick={() => setApplyMode('merge')}
                     >
-                      현재 계획 병합
+                      {t('현재 계획 병합')}
                     </button>
                   </div>
                 </div>
@@ -719,7 +723,7 @@ export function TopVisioImportDialog({
                 {applyMode === 'replace' ? (
                   <div className="fp-visio-stack">
                     <label className="fp-visio-field">
-                      <span>새 TOP 계획 이름</span>
+                      <span>{t('새 TOP 계획 이름')}</span>
                       <input
                         type="text"
                         value={planTitle}
@@ -733,7 +737,7 @@ export function TopVisioImportDialog({
                         checked={autoMatchCatalog}
                         onChange={e => setAutoMatchCatalog(e.target.checked)}
                       />
-                      <span>프로젝트 카탈로그 자동 매칭 (동일 이름 블록에 Real DB · 면적 자동 연결)</span>
+                      <span>{t('프로젝트 카탈로그 자동 매칭 (동일 이름 블록에 Real DB · 면적 자동 연결)')}</span>
                     </label>
                     {parsed.top_pins.length > 0 && (
                       <label className="fp-visio-check">
@@ -742,7 +746,7 @@ export function TopVisioImportDialog({
                           checked={includeTopPins}
                           onChange={e => setIncludeTopPins(e.target.checked)}
                         />
-                        <span>TOP IO 핀 {parsed.top_pins.length}개 함께 가져오기</span>
+                        <span>{t('TOP IO 핀 {{count}}개 함께 가져오기', { count: parsed.top_pins.length })}</span>
                       </label>
                     )}
                   </div>
@@ -750,11 +754,11 @@ export function TopVisioImportDialog({
                   <div className="fp-visio-stack">
                     {mergePreview && (
                       <div className="fp-visio-merge-chips">
-                        <span className="is-update">기존 업데이트 <strong>{mergePreview.updateCount}</strong></span>
-                        <span className="is-add">신규 추가 <strong>{mergePreview.addCount}</strong></span>
-                        <span className="is-keep">기존 유지 <strong>{mergePreview.keepCount}</strong></span>
+                        <span className="is-update">{t('기존 업데이트')} <strong>{mergePreview.updateCount}</strong></span>
+                        <span className="is-add">{t('신규 추가')} <strong>{mergePreview.addCount}</strong></span>
+                        <span className="is-keep">{t('기존 유지')} <strong>{mergePreview.keepCount}</strong></span>
                         {mergePreview.removeCount > 0 && (
-                          <span className="is-remove">삭제 <strong>{mergePreview.removeCount}</strong></span>
+                          <span className="is-remove">{t('삭제')} <strong>{mergePreview.removeCount}</strong></span>
                         )}
                       </div>
                     )}
@@ -765,7 +769,7 @@ export function TopVisioImportDialog({
                           checked={mergeAddUnmatched}
                           onChange={e => setMergeAddUnmatched(e.target.checked)}
                         />
-                        <span>매칭 안 된 Visio 도형을 신규 블록으로 추가</span>
+                        <span>{t('매칭 안 된 Visio 도형을 신규 블록으로 추가')}</span>
                       </label>
                       <label className="fp-visio-check">
                         <input
@@ -773,7 +777,7 @@ export function TopVisioImportDialog({
                           checked={mergeUpdateDie}
                           onChange={e => setMergeUpdateDie(e.target.checked)}
                         />
-                        <span>Die 크기 · 폴리곤도 Visio 기준으로 업데이트</span>
+                        <span>{t('Die 크기 · 폴리곤도 Visio 기준으로 업데이트')}</span>
                       </label>
                       <label className="fp-visio-check">
                         <input
@@ -781,18 +785,18 @@ export function TopVisioImportDialog({
                           checked={mergeRemoveMissing}
                           onChange={e => setMergeRemoveMissing(e.target.checked)}
                         />
-                        <span>Visio에 없는 기존 블록 삭제</span>
+                        <span>{t('Visio에 없는 기존 블록 삭제')}</span>
                       </label>
                     </div>
                     <label className="fp-visio-field">
-                      <span>버스 연결 반영</span>
+                      <span>{t('버스 연결 반영')}</span>
                       <select
                         value={mergeBusMode}
                         onChange={e => setMergeBusMode(e.target.value as TopVisioBusApplyMode)}
                       >
-                        <option value="keep">현재 TOP 버스 유지 (위치만 비율 조정)</option>
-                        <option value="merge">현재 버스에 Visio 커넥터 병합 ({includedBusIds.size}개)</option>
-                        <option value="replace">Visio 커넥터로 버스 전체 교체 ({includedBusIds.size}개)</option>
+                        <option value="keep">{t('현재 TOP 버스 유지 (위치만 비율 조정)')}</option>
+                        <option value="merge">{t('현재 버스에 Visio 커넥터 병합 ({{count}}개)', { count: includedBusIds.size })}</option>
+                        <option value="replace">{t('Visio 커넥터로 버스 전체 교체 ({{count}}개)', { count: includedBusIds.size })}</option>
                       </select>
                     </label>
                   </div>
@@ -810,7 +814,7 @@ export function TopVisioImportDialog({
                     aria-selected={listTab === 'blocks'}
                     onClick={() => setListTab('blocks')}
                   >
-                    감지된 블록 ({includedBlockCount}/{parsed.subblocks.length})
+                    {t('감지된 블록 ({{includedBlockCount}}/{{subblockCount}})', { includedBlockCount, subblockCount: parsed.subblocks.length })}
                   </button>
                   <button
                     type="button"
@@ -818,7 +822,7 @@ export function TopVisioImportDialog({
                     aria-selected={listTab === 'buses'}
                     onClick={() => setListTab('buses')}
                   >
-                    <Link2 size={12} aria-hidden="true" />버스 ({includedBusIds.size}/{parsed.bus_links.length})
+                    <Link2 size={12} aria-hidden="true" />{t('버스 ({{includedBusIdCount}}/{{busLinkCount}})', { includedBusIdCount: includedBusIds.size, busLinkCount: parsed.bus_links.length })}
                   </button>
                 </div>
                 {listTab === 'blocks' && (
@@ -836,7 +840,7 @@ export function TopVisioImportDialog({
                         })
                       }}
                     >
-                      전체 포함
+                      {t('전체 포함')}
                     </button>
                     <button
                       type="button"
@@ -851,7 +855,7 @@ export function TopVisioImportDialog({
                         })
                       }}
                     >
-                      자동 추천
+                      {t('자동 추천')}
                     </button>
                   </div>
                 )}
@@ -862,11 +866,11 @@ export function TopVisioImportDialog({
                   <table className="fp-top-table fp-visio-table">
                     <thead>
                       <tr>
-                        <th style={{ width: 28 }}>포함</th>
-                        <th>블록 이름</th>
-                        <th style={{ width: 54 }}>유형</th>
-                        <th style={{ width: 92 }}>크기 (µm)</th>
-                        <th style={{ width: 84 }}>상태</th>
+                        <th style={{ width: 28 }}>{t('포함')}</th>
+                        <th>{t('블록 이름')}</th>
+                        <th style={{ width: 54 }}>{t('유형')}</th>
+                        <th style={{ width: 92 }}>{t('크기 (µm)')}</th>
+                        <th style={{ width: 84 }}>{t('상태')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -888,7 +892,7 @@ export function TopVisioImportDialog({
                               <input
                                 type="checkbox"
                                 checked={ov.included}
-                                aria-label={`${ov.instName} 포함`}
+                                aria-label={t('{{instName}} 포함', { instName: ov.instName })}
                                 onChange={e => setBlockOverrides(prev => ({
                                   ...prev,
                                   [sb._visio_shape_id]: { ...ov, included: e.target.checked },
@@ -912,7 +916,7 @@ export function TopVisioImportDialog({
                                 type="button"
                                 className={`fp-visio-kind-pill${ov.kind === 'macro' ? ' is-macro' : ''}`}
                                 disabled={!ov.included}
-                                title="클릭해 BLK / MACRO 전환"
+                                title={t('클릭해 BLK / MACRO 전환')}
                                 onClick={() => setBlockOverrides(prev => ({
                                   ...prev,
                                   [sb._visio_shape_id]: { ...ov, kind: ov.kind === 'macro' ? 'subblock' : 'macro' },
@@ -927,16 +931,16 @@ export function TopVisioImportDialog({
                             </td>
                             <td>
                               {!ov.included ? (
-                                <span className="fp-visio-status-tag is-excluded" title={sb._exclude_reason || '제외됨'}>
+                                <span className="fp-visio-status-tag is-excluded" title={dataText(sb._exclude_reason) || t('제외됨')}>
                                   {shortExcludeLabel(sb._exclude_reason)}
                                 </span>
                               ) : applyMode === 'merge' && matchInfo?.status === 'update' ? (
-                                <span className="fp-visio-status-tag is-update" title={`기존 ${matchInfo.matchedInst} 위치·크기 업데이트`}>
-                                  업데이트
+                                <span className="fp-visio-status-tag is-update" title={t('기존 {{matchedInst}} 위치·크기 업데이트', { matchedInst: matchInfo.matchedInst })}>
+                                  {t('업데이트')}
                                 </span>
                               ) : (
                                 <span className="fp-visio-status-tag is-add">
-                                  {sb._is_roundtrip ? 'RT 복원' : '신규'}
+                                  {sb._is_roundtrip ? t('RT 복원') : t('신규')}
                                 </span>
                               )}
                             </td>
@@ -945,7 +949,7 @@ export function TopVisioImportDialog({
                       })}
                       {parsed.subblocks.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="fp-visio-empty-cell">감지된 블록 도형이 없습니다.</td>
+                          <td colSpan={5} className="fp-visio-empty-cell">{t('감지된 블록 도형이 없습니다.')}</td>
                         </tr>
                       )}
                     </tbody>
@@ -956,11 +960,11 @@ export function TopVisioImportDialog({
                   <table className="fp-top-table fp-visio-table">
                     <thead>
                       <tr>
-                        <th style={{ width: 28 }}>포함</th>
-                        <th>버스 이름</th>
-                        <th>연결</th>
+                        <th style={{ width: 28 }}>{t('포함')}</th>
+                        <th>{t('버스 이름')}</th>
+                        <th>{t('연결')}</th>
                         <th style={{ width: 52 }}>Bits</th>
-                        <th style={{ width: 64 }}>매칭</th>
+                        <th style={{ width: 64 }}>{t('매칭')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -990,7 +994,7 @@ export function TopVisioImportDialog({
                             <td className="fp-visio-mono">{b.bit_width}b</td>
                             <td>
                               <span className="fp-visio-status-tag is-add">
-                                {b._matched_by === 'glued' ? '연결점' : b._matched_by === 'roundtrip' ? 'RT' : '근접'}
+                                {b._matched_by === 'glued' ? t('연결점') : b._matched_by === 'roundtrip' ? 'RT' : t('근접')}
                               </span>
                             </td>
                           </tr>
@@ -998,7 +1002,7 @@ export function TopVisioImportDialog({
                       })}
                       {parsed.bus_links.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="fp-visio-empty-cell">감지된 버스 커넥터가 없습니다.</td>
+                          <td colSpan={5} className="fp-visio-empty-cell">{t('감지된 버스 커넥터가 없습니다.')}</td>
                         </tr>
                       )}
                     </tbody>
@@ -1011,18 +1015,18 @@ export function TopVisioImportDialog({
 
         <DialogFooter className="fp-visio-import-footer">
           <span className="fp-visio-footer-note">
-            적용 후 <strong>Ctrl+Z</strong>로 되돌릴 수 있으며, DB 저장은 [계획 저장]을 눌러야 반영됩니다.
+            <Trans t={t} i18nKey="적용 후 <strong>Ctrl+Z</strong>로 되돌릴 수 있으며, DB 저장은 [계획 저장]을 눌러야 반영됩니다." components={{ strong: <strong /> }} />
           </span>
           <div className="fp-visio-footer-btns">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
-              취소
+              {t('취소')}
             </Button>
             <Button
               data-testid="top-visio-import-apply-btn"
               disabled={!parsed || parsing || includedBlockCount === 0}
               onClick={handleConfirmApply}
             >
-              {applyMode === 'merge' ? `현재 계획에 병합 (${includedBlockCount}블록)` : `새 TOP 초안으로 적용 (${includedBlockCount}블록)`}
+              {applyMode === 'merge' ? t('현재 계획에 병합 ({{includedBlockCount}}블록)', { includedBlockCount }) : t('새 TOP 초안으로 적용 ({{includedBlockCount}}블록)', { includedBlockCount })}
             </Button>
           </div>
         </DialogFooter>

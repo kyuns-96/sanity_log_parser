@@ -8,6 +8,7 @@
 
 import type { BoundResizeHandle } from '../boundCommands'
 import type { BlockageKind, EditableBlockage, RegionBox } from '../api/types'
+import i18n from '@/lib/i18n'
 
 export const BLOCKAGE_KIND_META: Record<
   BlockageKind,
@@ -16,17 +17,17 @@ export const BLOCKAGE_KIND_META: Record<
   soft_blockage: {
     label: 'Soft Blockage',
     shortLabel: 'SOFT',
-    description: '초기 배치(Coarse Placement) 제한 · 버퍼/최적화 셀 허용',
+    get description() { return i18n.t('초기 배치(Coarse Placement) 제한 · 버퍼/최적화 셀 허용') },
   },
   blockage: {
     label: 'Hard Blockage',
     shortLabel: 'HARD',
-    description: '모든 표준셀(Std-cell) 배치 완전 금지 영역',
+    get description() { return i18n.t('모든 표준셀(Std-cell) 배치 완전 금지 영역') },
   },
   partial_blockage: {
     label: 'Partial Blockage',
     shortLabel: 'PARTIAL',
-    description: '지정 최대 밀도(%) 이하로만 셀 배치 허용',
+    get description() { return i18n.t('지정 최대 밀도(%) 이하로만 셀 배치 허용') },
   },
 }
 

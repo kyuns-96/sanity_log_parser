@@ -15,6 +15,9 @@ import { DENSITY_MODE_ORDER, type ActiveChecklistBanner, type CanvasLayerKey, ty
 import { getWebGlAccelStatus } from '../glUtils'
 import { DensitySwatch, LayerSwatch } from './helpers'
 import { BLOCKAGE_KIND_META } from './blockageModel'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 /** '보기 ▾' 팝오버의 색상·Heatmap·레이어·분석 오버레이 항목 (팝오버 안 뷰 프리셋 입력과 함께 쓰기 위해 일반 버튼으로 구성). */
 function DisplayMenuOption({
@@ -291,6 +294,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
   compareScene,
   hasViewerTabbar,
 }: FloorplanCanvasHeaderProps) {
+  const { t } = useTranslation()
   const [accelStatus] = useState(() => (isOffscreenCapture ? 'hardware' : getWebGlAccelStatus()))
   // Heatmap은 densityMap 모드와 밀도 증감(Δ) 중 하나만 켠다. Routing Density는 CTS와도 배타적이다.
   const pickHeatmap = (mode: DensityMapMode) => {
@@ -321,7 +325,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
         <div
           className={`fp-view-tabbar${tabDragState ? ' is-dragging-tabs' : ''}`}
           role="tablist"
-          aria-label="도면 뷰 탭"
+          aria-label={t('도면 뷰 탭')}
           onContextMenu={e => {
             if (!onViewerTabContextMenu) return
             e.preventDefault()
@@ -343,7 +347,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
               const isDropBefore = hasEffectiveDrop && tabDragState!.insertSlot === idx
               const isDropAfter = hasEffectiveDrop && idx === viewerTabs.length - 1 && tabDragState!.insertSlot === viewerTabs.length
               const tabTooltip = canRename
-                ? `${t.title || t.label}${isActive ? ' · 이름 클릭하여 변경' : ' · 더블클릭으로 이름 변경'}`
+                ? `${t.title || t.label}${isActive ? ` ${i18n.t('· 이름 클릭하여 변경')}` : ` ${i18n.t('· 더블클릭으로 이름 변경')}`}`
                 : (t.title || t.label)
               return (
                 <div
@@ -385,7 +389,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         className="fp-vtab-rename-input"
                         value={renameDraft}
                         maxLength={60}
-                        aria-label="Window 탭 이름 변경"
+                        aria-label={i18n.t('Window 탭 이름 변경')}
                         onChange={e => setRenameDraft(e.target.value)}
                         onBlur={() => commitRenamingTab(t.id)}
                         onKeyDown={e => {
@@ -437,7 +441,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                       )}
                       <span
                         className={`fp-vtab-label${canRename && isActive ? ' is-renameable' : ''}`}
-                        title={canRename && isActive ? `${t.title || t.label} · 클릭하여 이름 변경` : undefined}
+                        title={canRename && isActive ? i18n.t('{{title}} · 클릭하여 이름 변경', { title: dataText(t.title) || dataText(t.label) }) : undefined}
                         onClick={e => {
                           if (suppressTabClickRef.current) {
                             e.stopPropagation()
@@ -449,7 +453,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                           }
                         }}
                       >
-                        {t.label}
+                        {dataText(t.label)}
                       </span>
                       {t.ctsActive && t.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
                       {t.subBadge && <span className="fp-vtab-sub">{t.subBadge}</span>}
@@ -459,8 +463,8 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                     <button
                       type="button"
                       className="fp-vtab-close"
-                      aria-label={`${t.badge ? `${t.badge} ` : ''}${t.label} 탭 닫기`}
-                      title="탭 닫기"
+                      aria-label={i18n.t('{{badge}}{{label}} 탭 닫기', { badge: t.badge ? `${t.badge} ` : '', label: dataText(t.label) })}
+                      title={i18n.t('탭 닫기')}
                       onPointerDown={e => e.stopPropagation()}
                       onClick={e => {
                         e.stopPropagation()
@@ -502,7 +506,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                   ) : (
                     <span className={`fp-vtab-dot${dragTab.ctsActive ? ' is-cts' : ''}`} />
                   )}
-                  <span className="fp-vtab-label">{dragTab.label}</span>
+                  <span className="fp-vtab-label">{dataText(dragTab.label)}</span>
                   {dragTab.ctsActive && dragTab.kind === 'window' && <span className="fp-vtab-cts">CTS</span>}
                   {dragTab.subBadge && <span className="fp-vtab-sub">{dragTab.subBadge}</span>}
                 </div>
@@ -524,8 +528,8 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
             <button
               type="button"
               className="fp-vtab-add"
-              title="새 Window 탭 열기"
-              aria-label="새 Window 탭 열기"
+              title={t('새 Window 탭 열기')}
+              aria-label={t('새 Window 탭 열기')}
               onClick={() => onAddWindowTab()}
             >
               <Plus size={13} aria-hidden="true" />
@@ -542,56 +546,56 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                   type="button"
                   className={`fp-vtab-action-btn fp-fs-toggle-btn${isFullscreen ? ' is-on' : ''}`}
                   aria-pressed={isFullscreen}
-                  title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+                  title={isFullscreen ? t('전체화면 모드 종료 (Esc)') : t('전체화면 모드 켜기 (우측 네비게이션 플로팅)')}
                   onClick={onToggleFullscreen}
                 >
                   {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
-                  <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+                  <span>{isFullscreen ? t('전체화면 종료') : t('전체화면')}</span>
                 </button>
               )}
             </div>
           )}
         </div>
       )}
-      <div className="fp-canvas-toolbar" role="toolbar" aria-label="도면 도구">
-        <div className="fp-seg" role="group" aria-label="도구">
-          <button type="button" aria-pressed={tool === 'inspect'} title="선택 · 정보 보기" onClick={() => onToolChange('inspect')}>
-            <MousePointer2 size={14} aria-hidden="true" />선택
+      <div className="fp-canvas-toolbar" role="toolbar" aria-label={t('도면 도구')}>
+        <div className="fp-seg" role="group" aria-label={t('도구')}>
+          <button type="button" aria-pressed={tool === 'inspect'} title={t('선택 · 정보 보기')} onClick={() => onToolChange('inspect')}>
+            <MousePointer2 size={14} aria-hidden="true" />{t('선택')}
           </button>
           <button
             type="button"
             aria-pressed={tool === 'ruler'}
-            title="자 · Chop 거리 측정 (단축키 K · 모두 지우기 Shift+K)"
+            title={t('자 · Chop 거리 측정 (단축키 K · 모두 지우기 Shift+K)')}
             onClick={() => onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')}
           >
-            <Ruler size={14} aria-hidden="true" />자
+            <Ruler size={14} aria-hidden="true" />{t('자')}
             {rulers.length > 0 && <span className="fp-menu-count">{rulers.length}</span>}
           </button>
           <button
             type="button"
             aria-pressed={tool === 'util'}
-            title="영역 STD Utilization 측정 — 드래그로 사각형 생성 · 변 우클릭으로 꼭짓점 추가/L자 편집 (단축키 U · 모두 지우기 Shift+U)"
+            title={t('영역 STD Utilization 측정 — 드래그로 사각형 생성 · 변 우클릭으로 꼭짓점 추가/L자 편집 (단축키 U · 모두 지우기 Shift+U)')}
             onClick={() => onToolChange(tool === 'util' ? 'inspect' : 'util')}
           >
-            <BoxSelect size={14} aria-hidden="true" />영역
+            <BoxSelect size={14} aria-hidden="true" />{t('영역')}
             {utilProbeCount > 0 && <span className="fp-menu-count">{utilProbeCount}</span>}
           </button>
           <button
             type="button"
             aria-pressed={tool === 'capture'}
-            title="영역 캡처 — 사각형으로 드래그해 클립보드에 이미지 복사 (단축키 S · 전체 화면 복사 Shift+S)"
+            title={t('영역 캡처 — 사각형으로 드래그해 클립보드에 이미지 복사 (단축키 S · 전체 화면 복사 Shift+S)')}
             onClick={() => onToolChange(tool === 'capture' ? 'inspect' : 'capture')}
           >
-            <Camera size={14} aria-hidden="true" />캡처
+            <Camera size={14} aria-hidden="true" />{t('캡처')}
           </button>
           <button
             type="button"
             aria-pressed={tool === 'sandbox'}
-            aria-label="Macro 배치"
-            title="Macro 배치 — Hard Macro 이동 · 정렬 샌드박스"
+            aria-label={t('Macro 배치')}
+            title={t('Macro 배치 — Hard Macro 이동 · 정렬 샌드박스')}
             onClick={() => onToolChange('sandbox')}
           >
-            <Move size={14} aria-hidden="true" />배치
+            <Move size={14} aria-hidden="true" />{t('배치')}
           </button>
           {canWrite && onUserBlockagesChange && (
             <DropdownMenu.Root modal={false}>
@@ -600,15 +604,15 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                   type="button"
                   className={blockageDrawKind ? 'is-on' : undefined}
                   aria-pressed={Boolean(blockageDrawKind)}
-                  aria-label="금지 · Blockage 추가"
-                  title="Placement Blockage 추가 (Soft / Hard / Partial 그리기)"
+                  aria-label={t('금지 · Blockage 추가')}
+                  title={t('Placement Blockage 추가 (Soft / Hard / Partial 그리기)')}
                 >
-                  <ShieldBan size={14} aria-hidden="true" />금지
+                  <ShieldBan size={14} aria-hidden="true" />{t('금지')}
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
                 <DropdownMenu.Content className="fp-layer-menu" align="start" sideOffset={6} collisionPadding={12}>
-                  <DropdownMenu.Label className="fp-layer-menu-label">Blockage 추가 (도면 드래그)</DropdownMenu.Label>
+                  <DropdownMenu.Label className="fp-layer-menu-label">{t('Blockage 추가 (도면 드래그)')}</DropdownMenu.Label>
                   {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(bk => (
                     <DropdownMenu.Item
                       key={bk}
@@ -624,7 +628,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                       <DropdownMenu.Separator className="fp-layer-sep" />
                       <DropdownMenu.Item className="fp-layer-option" onSelect={() => setBlockageDrawKind(null)}>
                         <X size={13} aria-hidden="true" />
-                        <span>그리기 취소</span>
+                        <span>{t('그리기 취소')}</span>
                       </DropdownMenu.Item>
                     </>
                   )}
@@ -637,8 +641,8 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
               type="button"
               className="fp-seg-icon"
               aria-pressed={tool === 'pin'}
-              aria-label="리뷰 핀"
-              title="리뷰 핀 — 도면을 클릭해 코멘트 핀 남기기"
+              aria-label={t('리뷰 핀')}
+              title={t('리뷰 핀 — 도면을 클릭해 코멘트 핀 남기기')}
               onClick={() => onToolChange('pin')}
             >
               <MapPin size={14} aria-hidden="true" />
@@ -657,24 +661,24 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
             <button
               type="button"
               className={`fp-menu-trigger fp-view-trigger${overlaysOn > 0 ? ' is-on' : ''}`}
-              title="색상 기준 · Heatmap · 표시 레이어 · 분석 오버레이(Routing · Data Routes · Pins · CTS · PT Timing) · 뷰 프리셋"
+              title={t('색상 기준 · Heatmap · 표시 레이어 · 분석 오버레이(Routing · Data Routes · Pins · CTS · PT Timing) · 뷰 프리셋')}
             >
-              <Layers size={14} aria-hidden="true" />보기<span className="fp-menu-count">{layersOn}/{layerItems.length}</span>
-              {overlaysOn > 0 && <span className="fp-menu-count fp-view-overlay-count" title={`분석 오버레이 ${overlaysOn}개 켜짐`}>+{overlaysOn}</span>}
+              <Layers size={14} aria-hidden="true" />{t('보기')}<span className="fp-menu-count">{layersOn}/{layerItems.length}</span>
+              {overlaysOn > 0 && <span className="fp-menu-count fp-view-overlay-count" title={t('분석 오버레이 {{count}}개 켜짐', { count: overlaysOn })}>+{overlaysOn}</span>}
               <ChevronDown size={13} aria-hidden="true" />
             </button>
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content className="fp-layer-menu fp-display-menu" align="start" sideOffset={6} collisionPadding={12}>
               {renderViewerPresetPanel && (
-                <div className="fp-display-tabs" role="tablist" aria-label="보기 메뉴">
+                <div className="fp-display-tabs" role="tablist" aria-label={t('보기 메뉴')}>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={displayMenuTab === 'layers'}
                     onClick={() => setDisplayMenuTab('layers')}
                   >
-                    레이어 · 분석
+                    {t('레이어 · 분석')}
                   </button>
                   <button
                     type="button"
@@ -682,7 +686,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                     aria-selected={displayMenuTab === 'presets'}
                     onClick={() => setDisplayMenuTab('presets')}
                   >
-                    뷰 프리셋
+                    {t('뷰 프리셋')}
                     {viewerPresetCount > 0 && <span className="fp-menu-count">{viewerPresetCount}</span>}
                   </button>
                 </div>
@@ -695,10 +699,10 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
               ) : (
                 <div className="fp-display-layers" role={renderViewerPresetPanel ? 'tabpanel' : undefined}>
                   <div className="fp-display-col">
-                    <div className="fp-layer-menu-label">색상 기준</div>
+                    <div className="fp-layer-menu-label">{t('색상 기준')}</div>
                     {([
-                      ['kind', '매크로 종류', true],
-                      ['bist', 'BIST 그룹', scene.bist_summary.length > 0],
+                      ['kind', t('매크로 종류'), true],
+                      ['bist', t('BIST 그룹'), scene.bist_summary.length > 0],
                     ] as const).map(([value, label, enabled]) => (
                       <DisplayMenuOption
                         key={value}
@@ -716,7 +720,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                       />
                     ))}
                     <div className="fp-layer-sep" />
-                    <div className="fp-layer-menu-label">Heatmap (하나만 선택)</div>
+                    <div className="fp-layer-menu-label">{t('Heatmap (하나만 선택)')}</div>
                     {DENSITY_MODE_ORDER.map(mode => {
                       const meta = DENSITY_MAP_META[mode]
                       const kindMissing = isKindRatioDensityMapMode(mode) && !hasKindRatioData
@@ -729,7 +733,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                       const missing = kindMissing || vtMissing || driveMissing || powerMissing || areaDeltaMissing || powerDeltaMissing
                       const label = mode === 'routing_density' && hasRoutingPack
                         ? `Routing Density (${routingGridCols}×${routingGridRows})`
-                        : `${meta.label}${missing ? ' (없음)' : ''}`
+                        : `${meta.label}${missing ? ` ${t('(없음)')}` : ''}`
                       return (
                         <DisplayMenuOption
                           key={mode}
@@ -738,17 +742,17 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                           disabled={missing || routingMissing}
                           title={
                             kindMissing
-                              ? 'DAFPCELL v2/v3 셀 종류 데이터가 필요합니다'
+                              ? t('DAFPCELL v2/v3 셀 종류 데이터가 필요합니다')
                               : vtMissing
-                                ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
+                                ? t('DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다')
                                 : driveMissing
-                                  ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                                  ? t('DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다')
                                   : powerMissing
-                                    ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
+                                    ? t('Power 컬럼이 포함된 CSV 연결 시 표시됩니다')
                                     : (areaDeltaMissing || powerDeltaMissing)
-                                      ? 'Area · Power 비교 결과 연결 시 표시됩니다'
+                                      ? t('Area · Power 비교 결과 연결 시 표시됩니다')
                                       : mode === 'routing_density' && hasRoutingPack
-                                        ? `고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어) · 켜면 CTS가 꺼집니다`
+                                        ? t('고해상도 Routing Density ({{routingGridCols}}×{{routingGridRows}} · {{routingMetalCount}} 메탈 레이어) · 켜면 CTS가 꺼집니다', { routingGridCols, routingGridRows, routingMetalCount })
                                         : undefined
                           }
                           onClick={() => pickHeatmap(mode)}
@@ -762,15 +766,15 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         kind="radio"
                         checked={densityDeltaOn}
                         disabled={ctsActive}
-                        title={ctsActive ? 'CTS Clock Tree를 끄면 사용할 수 있습니다' : '비교 대상 대비 Std-cell 밀도 증감(현재 − 비교) 히트맵'}
+                        title={ctsActive ? t('CTS Clock Tree를 끄면 사용할 수 있습니다') : t('비교 대상 대비 Std-cell 밀도 증감(현재 − 비교) 히트맵')}
                         onClick={pickDensityDelta}
                         swatch={<span className="fp-analysis-ico fp-analysis-delta" aria-hidden="true">Δ</span>}
-                        label="밀도 증감 (비교 대상 대비)"
+                        label={t('밀도 증감 (비교 대상 대비)')}
                       />
                     )}
                   </div>
                   <div className="fp-display-col">
-                    <div className="fp-layer-menu-label">표시 레이어</div>
+                    <div className="fp-layer-menu-label">{t('표시 레이어')}</div>
                     {layerItems.map(item => (
                       <DisplayMenuOption
                         key={item.key}
@@ -793,13 +797,13 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                       />
                     ))}
                     <div className="fp-layer-sep" />
-                    <div className="fp-layer-menu-label">분석 오버레이</div>
+                    <div className="fp-layer-menu-label">{t('분석 오버레이')}</div>
                     {netRoutePackSummary && (
                       <DisplayMenuOption
                         kind="checkbox"
                         checked={netRouteEnabled}
                         onClick={() => setNetRouteEnabled(v => !v)}
-                        title={`WebGL2 데이터 배선 · ECO Diff 뷰어 (${netRoutePackSummary.net_count.toLocaleString()} nets · ${netRoutePackSummary.segment_count.toLocaleString()} segs)`}
+                        title={t('WebGL2 데이터 배선 · ECO Diff 뷰어 ({{netCount}} nets · {{segmentCount}} segs)', { netCount: netRoutePackSummary.net_count.toLocaleString(), segmentCount: netRoutePackSummary.segment_count.toLocaleString() })}
                         swatch={<Layers size={14} aria-hidden="true" className="fp-analysis-ico" />}
                         label="Data Routes"
                         meta={compactCount(netRoutePackSummary.net_count)}
@@ -810,7 +814,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         kind="checkbox"
                         checked={flylineEnabled}
                         onClick={() => setFlylineEnabled(v => !v)}
-                        title={`Memory/FF/Combi 클릭 시 Data Flyline 표시 (${connectivityPackSummary.net_count.toLocaleString()} nets · ${connectivityPackSummary.node_count.toLocaleString()} nodes)`}
+                        title={t('Memory/FF/Combi 클릭 시 Data Flyline 표시 ({{netCount}} nets · {{nodeCount}} nodes)', { netCount: connectivityPackSummary.net_count.toLocaleString(), nodeCount: connectivityPackSummary.node_count.toLocaleString() })}
                         swatch={<Waypoints size={14} aria-hidden="true" className="fp-analysis-ico" />}
                         label="Data Flyline"
                         meta={compactCount(connectivityPackSummary.net_count)}
@@ -824,9 +828,9 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                           setDisplayMenuOpen(false)
                           onOpenSchematicSplit()
                         }}
-                        title="우측 분할에 Verdi 스타일 Structural Schematic Trace를 열고 셀·넷 클릭을 도면과 양방향 연동합니다"
+                        title={t('우측 분할에 Verdi 스타일 Structural Schematic Trace를 열고 셀·넷 클릭을 도면과 양방향 연동합니다')}
                         swatch={<CircuitBoard size={14} aria-hidden="true" className="fp-analysis-ico" />}
-                        label="Schematic Trace (분할)"
+                        label={t('Schematic Trace (분할)')}
                         meta="Split"
                       />
                     )}
@@ -835,9 +839,9 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         kind="checkbox"
                         checked={showPhysicalPins}
                         onClick={() => setShowPhysicalPins(v => !v)}
-                        title={`물리 핀 형상 오버레이 (DAFPPIN1 · ${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}
+                        title={t('물리 핀 형상 오버레이 (DAFPPIN1 · {{templateCount}} templates · {{pinCount}} pins)', { templateCount: pinPackStore.index.totals.template_count.toLocaleString(), pinCount: pinPackStore.index.totals.pin_count.toLocaleString() })}
                         swatch={<Cpu size={14} aria-hidden="true" className="fp-analysis-ico" />}
-                        label="물리 핀 (Pins)"
+                        label={t('물리 핀 (Pins)')}
                         meta={String(pinPackStore.index.totals.template_count)}
                       />
                     )}
@@ -846,7 +850,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         kind="checkbox"
                         checked={ctsView.enabled}
                         onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
-                        title="Clock Tree 오버레이(Depth별 색칠 · Sink-Pin · Clock Routing · Bounds) · 켜면 Heatmap이 가려집니다"
+                        title={t('Clock Tree 오버레이(Depth별 색칠 · Sink-Pin · Clock Routing · Bounds) · 켜면 Heatmap이 가려집니다')}
                         swatch={<GitBranch size={14} aria-hidden="true" className="fp-analysis-ico" />}
                         label="CTS · Clock Tree"
                         meta={String(ctsPackStore.index.totals.clock_count)}
@@ -860,11 +864,11 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         openPtTiming()
                       }}
                       title={ptPaths.length > 0
-                        ? 'PrimeTime Timing 경로 패널 열기/닫기'
-                        : 'PrimeTime Timing Report를 붙여넣어 도면에 Start → End 경로를 표시합니다'}
+                        ? t('PrimeTime Timing 경로 패널 열기/닫기')
+                        : t('PrimeTime Timing Report를 붙여넣어 도면에 Start → End 경로를 표시합니다')}
                       swatch={<Route size={14} aria-hidden="true" className="fp-analysis-ico" />}
                       label="PT Timing"
-                      meta={ptPaths.length > 0 ? `${visiblePtPaths.length}/${ptPaths.length}` : '리포트 불러오기'}
+                      meta={ptPaths.length > 0 ? `${visiblePtPaths.length}/${ptPaths.length}` : t('리포트 불러오기')}
                     />
                   </div>
                 </div>
@@ -874,7 +878,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
         </Popover.Root>
 
         {(densityMap === 'cell_fc' || densityMap === 'cell_kind_ratio' || densityMap === 'vt_ratio' || densityMap === 'drive_strength' || isPowerDensityMapMode(densityMap) || isPpaDeltaMapMode(densityMap)) && !ctsActive && (
-          <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
+          <div className="fp-density-chip" title={t('{{label}} 활성 중 — 클릭하여 끄기', { label: DENSITY_MAP_META[densityMap].label })}>
             <DensitySwatch mode={densityMap} />
             <span>
               {densityMapResult?.vtBreakdown
@@ -883,86 +887,86 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                     if (vb.splitLlp && vb.focusClass !== 'all') {
                       const cls = VT_DETAIL_CLASS_MAP[vb.focusClass].label
                       return isVtLvtFocus(vb.focusClass)
-                        ? `Vth(${cls}) · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                        ? t('Vth({{cls}}) · 목표 {{targetLvtPct}}%', { cls, targetLvtPct: formatVtPct(vb.targetLvtPct) })
                         : `Vth · ${cls}`
                     }
                     return vb.splitLlp
-                      ? `Vth(LLP) · 목표 ${formatVtPct(vb.targetLvtPct)}%`
-                      : `Vth · 목표 ${formatVtPct(vb.targetLvtPct)}%`
+                      ? t('Vth(LLP) · 목표 {{targetLvtPct}}%', { targetLvtPct: formatVtPct(vb.targetLvtPct) })
+                      : t('Vth · 목표 {{targetLvtPct}}%', { targetLvtPct: formatVtPct(vb.targetLvtPct) })
                   })()
                 : densityMap === 'drive_strength'
                   ? (densityMapResult?.driveBreakdown
-                      ? `${DRIVE_FOCUS_META[densityMapResult.driveBreakdown.focusBucket].shortLabel} · 평균 ${densityMapResult.driveBreakdown.meanDriveX.toFixed(1)}x${densityMapResult.driveBreakdown.excludeClock ? ' · Logic' : ''}`
+                      ? t('{{shortLabel}} · 평균 {{meanDriveX}}x{{excludeClock}}', { shortLabel: DRIVE_FOCUS_META[densityMapResult.driveBreakdown.focusBucket].shortLabel, meanDriveX: densityMapResult.driveBreakdown.meanDriveX.toFixed(1), excludeClock: densityMapResult.driveBreakdown.excludeClock ? ' · Logic' : '' })
                       : DRIVE_FOCUS_META[driveFocusBucket].shortLabel)
                   : DENSITY_MAP_META[densityMap].shortLabel}
               {heatmapCellScope !== 'all' && (densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength')
                 ? ` · ${HEATMAP_CELL_SCOPE_LABELS[heatmapCellScope]}`
                 : ''}
-              {(isVtDensityMapMode(densityMap) || isDriveDensityMapMode(densityMap)) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
+              {(isVtDensityMapMode(densityMap) || isDriveDensityMapMode(densityMap)) && !densityMapResult && !densityDeltaOn ? ` ${t('(데이터 없음)')}` : ''}
             </span>
-            <button type="button" className="fp-preset-x" aria-label="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
+            <button type="button" className="fp-preset-x" aria-label={t('Heatmap 끄기')} onClick={() => selectDensityMap('off')}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
         {routingDensityOn && hasRoutingPack && (
-          <div className="fp-density-chip fp-analysis-chip" title="Routing Density 표시 중">
+          <div className="fp-density-chip fp-analysis-chip" title={t('Routing Density 표시 중')}>
             <Route size={13} aria-hidden="true" />
-            <span>Routing {routingGridCols}²{!routingPackStore ? ' · 로딩…' : ''}</span>
-            <button type="button" className="fp-preset-x" aria-label="Routing Density 끄기" onClick={toggleRoutingDensity}>
+            <span>Routing {routingGridCols}²{!routingPackStore ? ` ${t('· 로딩…')}` : ''}</span>
+            <button type="button" className="fp-preset-x" aria-label={t('Routing Density 끄기')} onClick={toggleRoutingDensity}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
         {netRouteEnabled && netRoutePackSummary && (
-          <div className="fp-density-chip fp-analysis-chip" title="Data Routes 표시 중">
+          <div className="fp-density-chip fp-analysis-chip" title={t('Data Routes 표시 중')}>
             <Layers size={13} aria-hidden="true" />
             <span>Data Routes</span>
-            <button type="button" className="fp-preset-x" aria-label="Data Routes 끄기" onClick={() => setNetRouteEnabled(false)}>
+            <button type="button" className="fp-preset-x" aria-label={t('Data Routes 끄기')} onClick={() => setNetRouteEnabled(false)}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
         {flylineEnabled && connectivityPackSummary && (
-          <div className="fp-density-chip fp-analysis-chip" title="Data Flyline 표시 중 (셀/매크로 클릭)">
+          <div className="fp-density-chip fp-analysis-chip" title={t('Data Flyline 표시 중 (셀/매크로 클릭)')}>
             <Waypoints size={13} aria-hidden="true" />
             <span>Data Flyline</span>
-            <button type="button" className="fp-preset-x" aria-label="Data Flyline 끄기" onClick={() => setFlylineEnabled(false)}>
+            <button type="button" className="fp-preset-x" aria-label={t('Data Flyline 끄기')} onClick={() => setFlylineEnabled(false)}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
         {showPhysicalPins && pinPackStore && (
-          <div className="fp-density-chip fp-analysis-chip fp-pin-chip" title={`물리 핀 형상 표시 중 (${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}>
+          <div className="fp-density-chip fp-analysis-chip fp-pin-chip" title={t('물리 핀 형상 표시 중 ({{templateCount}} templates · {{pinCount}} pins)', { templateCount: pinPackStore.index.totals.template_count.toLocaleString(), pinCount: pinPackStore.index.totals.pin_count.toLocaleString() })}>
             <Cpu size={13} aria-hidden="true" />
             <span>Pins</span>
             <button
               type="button"
               className="fp-pin-mode-btn"
-              title={pinColorMode === 'layer' ? '현재: 메탈 레이어 색상 (클릭하여 방향별 색상 전환)' : '현재: 핀 방향 색상 (IN/OUT/CLK · 클릭하여 레이어 색상 전환)'}
+              title={pinColorMode === 'layer' ? t('현재: 메탈 레이어 색상 (클릭하여 방향별 색상 전환)') : t('현재: 핀 방향 색상 (IN/OUT/CLK · 클릭하여 레이어 색상 전환)')}
               onClick={() => setPinColorMode(m => (m === 'layer' ? 'direction' : 'layer'))}
             >
               {pinColorMode === 'layer' ? 'Layer' : 'Dir'}
             </button>
-            <button type="button" className="fp-preset-x" aria-label="물리 핀 끄기" onClick={() => setShowPhysicalPins(false)}>
+            <button type="button" className="fp-preset-x" aria-label={t('물리 핀 끄기')} onClick={() => setShowPhysicalPins(false)}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
         {ctsActive && ctsPackStore && ctsView && onCtsViewChange && (
-          <div className="fp-cts-tb-group" role="group" aria-label="CTS Clock Tree 분석">
-            <div className="fp-density-chip fp-analysis-chip" title="CTS Clock Tree 표시 중">
+          <div className="fp-cts-tb-group" role="group" aria-label={t('CTS Clock Tree 분석')}>
+            <div className="fp-density-chip fp-analysis-chip" title={t('CTS Clock Tree 표시 중')}>
               <GitBranch size={13} aria-hidden="true" />
               <span>CTS</span>
               <button
                 type="button"
                 className="fp-preset-x"
-                aria-label="CTS Clock Tree 끄기"
+                aria-label={t('CTS Clock Tree 끄기')}
                 onClick={() => onCtsViewChange({ ...ctsView, enabled: false })}
               >
                 <X size={12} aria-hidden="true" />
@@ -988,7 +992,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'sinks' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'sinks'}
-                  title="오른쪽 패널에서 Sink Pins 테이블 · 클럭 경로 추적 보기"
+                  title={t('오른쪽 패널에서 Sink Pins 테이블 · 클럭 경로 추적 보기')}
                   onClick={() => onToggleCtsDock('sinks')}
                 >
                   Sink Pins
@@ -998,7 +1002,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                   type="button"
                   className={`fp-menu-trigger fp-cts-dock-btn${ctsDockOpen && ctsDockTab === 'tree' ? ' is-on' : ''}`}
                   aria-pressed={ctsDockOpen && ctsDockTab === 'tree'}
-                  title="오른쪽 패널에서 Clock Tree 계층도 · Latency Graph 보기"
+                  title={t('오른쪽 패널에서 Clock Tree 계층도 · Latency Graph 보기')}
                   onClick={() => onToggleCtsDock('tree')}
                 >
                   Clock Tree
@@ -1013,13 +1017,13 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
             type="button"
             className={`fp-menu-trigger fp-cts-dock-btn${scanDockOpen || scanOverlayOn ? ' is-on' : ''}`}
             aria-pressed={scanDockOpen || scanOverlayOn}
-            title="오른쪽 패널에서 Scan / OCC 군집 · Scan Chain 리뷰 보기"
+            title={t('오른쪽 패널에서 Scan / OCC 군집 · Scan Chain 리뷰 보기')}
             onClick={onToggleScanDock}
           >
             <span>Scan · OCC</span>
             {scanOccClusterCount > 0 && (
               <span className="fp-menu-count" style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444' }}>
-                군집 {scanOccClusterCount}
+                {t('군집 {{scanOccClusterCount}}', { scanOccClusterCount })}
               </span>
             )}
           </button>
@@ -1030,7 +1034,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
             type="button"
             className={`fp-menu-trigger fp-timing-tb-btn is-on`}
             aria-pressed={ptPanelOpen}
-            title="PrimeTime Timing 경로 패널 열기/닫기"
+            title={t('PrimeTime Timing 경로 패널 열기/닫기')}
             onClick={togglePtPanel}
           >
             <Route size={14} aria-hidden="true" />
@@ -1040,38 +1044,38 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
         )}
 
         {densityDeltaAvailable && densityDeltaOn && onDensityDeltaChange && (
-          <div className="fp-density-chip fp-analysis-chip" title="비교 대상 대비 밀도 증감 표시 중">
+          <div className="fp-density-chip fp-analysis-chip" title={t('비교 대상 대비 밀도 증감 표시 중')}>
             <span className="fp-analysis-delta" aria-hidden="true">Δ</span>
-            <span>밀도 증감</span>
-            <button type="button" className="fp-preset-x" aria-label="밀도 증감 끄기" onClick={() => onDensityDeltaChange(false)}>
+            <span>{t('밀도 증감')}</span>
+            <button type="button" className="fp-preset-x" aria-label={t('밀도 증감 끄기')} onClick={() => onDensityDeltaChange(false)}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>
         )}
 
         {activeChecklistBanner ? (
-          <div className="fp-preset-chip" title={`${activeChecklistBanner.badgeLabel} (${activeChecklistBanner.itemTitle}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다`}>
+          <div className="fp-preset-chip" title={t('{{badgeLabel}} ({{itemTitle}}) Cell 뷰어 화면 편집 중 — 도면 변경이 Confluence 스크린샷에 자동 반영됩니다', { badgeLabel: dataText(activeChecklistBanner.badgeLabel), itemTitle: dataText(activeChecklistBanner.itemTitle) })}>
             <span className="fp-preset-dot" aria-hidden="true" />
             {viewerTabs && viewerTabs.length > 0 ? (
               <span>
-                <strong>{activeChecklistBanner.badgeLabel}</strong>
+                <strong>{dataText(activeChecklistBanner.badgeLabel)}</strong>
                 {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
-                <small className="fp-preset-hint"> · 자동 반영</small>
+                <small className="fp-preset-hint"> {t('· 자동 반영')}</small>
               </span>
             ) : (
               <span>
-                <strong>{activeChecklistBanner.badgeLabel}</strong> {activeChecklistBanner.viewCaption}
+                <strong>{dataText(activeChecklistBanner.badgeLabel)}</strong> {dataText(activeChecklistBanner.viewCaption)}
                 {activeChecklistBanner.viewCount > 1 ? ` (${activeChecklistBanner.viewIndex + 1}/${activeChecklistBanner.viewCount})` : ''}
-                <small className="fp-preset-hint"> · 자동 반영</small>
+                <small className="fp-preset-hint"> {t('· 자동 반영')}</small>
               </span>
             )}
             {onAddActiveChecklistView && (
               <button type="button" className="fp-preset-cap" onClick={onAddActiveChecklistView}>
-                <Plus size={12} aria-hidden="true" />뷰 추가
+                <Plus size={12} aria-hidden="true" />{t('뷰 추가')}
               </button>
             )}
             {!(viewerTabs && viewerTabs.length > 0) && onClearChecklistView && (
-              <button type="button" className="fp-preset-x" aria-label="뷰 편집 종료" onClick={onClearChecklistView}>
+              <button type="button" className="fp-preset-x" aria-label={t('뷰 편집 종료')} onClick={onClearChecklistView}>
                 <X size={12} aria-hidden="true" />
               </button>
             )}
@@ -1081,21 +1085,21 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
             <button
               type="button"
               className="fp-toolbar-add-view-btn"
-              title="현재 도면 화면(색칠·확대·레이어 포함)을 Confluence Floorplan 스크린샷 뷰로 추가합니다"
+              title={t('현재 도면 화면(색칠·확대·레이어 포함)을 Confluence Floorplan 스크린샷 뷰로 추가합니다')}
               onClick={onAddCustomView}
             >
               <Plus size={13} aria-hidden="true" />
-              <span>Confluence 뷰 추가</span>
+              <span>{t('Confluence 뷰 추가')}</span>
               {customViewCount > 0 && <span className="fp-menu-count">{customViewCount}</span>}
             </button>
           )
         )}
 
         {compareScene && layers.diffOverlay && (
-          <span className="fp-compare-note" title={`${compareScene.fp_ver} 윤곽 비교 중`}>
+          <span className="fp-compare-note" title={t('{{fpVer}} 윤곽 비교 중', { fpVer: compareScene.fp_ver })}>
             <i aria-hidden="true" />
             <span className="fp-compare-note-text">{compareScene.fp_ver.includes('@') ? compareScene.fp_ver.split('@').pop()!.toUpperCase() : compareScene.fp_ver}</span>
-            <span className="fp-compare-note-suffix">윤곽 비교 중</span>
+            <span className="fp-compare-note-suffix">{t('윤곽 비교 중')}</span>
           </span>
         )}
 
@@ -1103,23 +1107,23 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
           <span
             className="fp-gpu-warn"
             role="status"
-            title={`${accelStatus === 'software' ? 'WebGL이 GPU 대신 CPU로 렌더링 중입니다.' : 'WebGL2를 사용할 수 없습니다.'} 대형 도면에서 줌·이동이 매우 느릴 수 있습니다.\n브라우저 설정 > 시스템 > '가능한 경우 하드웨어 가속 사용'을 켜고 브라우저를 다시 시작하세요. (상태 확인: chrome://gpu)`}
+            title={t('{{accelStatus}} 대형 도면에서 줌·이동이 매우 느릴 수 있습니다.\n브라우저 설정 > 시스템 > \'가능한 경우 하드웨어 가속 사용\'을 켜고 브라우저를 다시 시작하세요. (상태 확인: chrome://gpu)', { accelStatus: accelStatus === 'software' ? t('WebGL이 GPU 대신 CPU로 렌더링 중입니다.') : t('WebGL2를 사용할 수 없습니다.') })}
           >
-            <TriangleAlert size={13} aria-hidden="true" />하드웨어 가속 꺼짐 · 느릴 수 있음
+            <TriangleAlert size={13} aria-hidden="true" />{t('하드웨어 가속 꺼짐 · 느릴 수 있음')}
           </span>
         )}
 
         {!hasViewerTabbar && onToggleFullscreen && (
-          <div className="fp-toolbar-legend-toggles" role="group" aria-label="화면 표시">
+          <div className="fp-toolbar-legend-toggles" role="group" aria-label={t('화면 표시')}>
             <button
               type="button"
               className={`fp-menu-trigger fp-legend-tb-btn fp-fs-toggle-btn${isFullscreen ? ' is-on' : ''}`}
               aria-pressed={isFullscreen}
-              title={isFullscreen ? '전체화면 모드 종료 (Esc)' : '전체화면 모드 켜기 (우측 네비게이션 플로팅)'}
+              title={isFullscreen ? t('전체화면 모드 종료 (Esc)') : t('전체화면 모드 켜기 (우측 네비게이션 플로팅)')}
               onClick={onToggleFullscreen}
             >
               {isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-              <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+              <span>{isFullscreen ? t('전체화면 종료') : t('전체화면')}</span>
             </button>
           </div>
         )}

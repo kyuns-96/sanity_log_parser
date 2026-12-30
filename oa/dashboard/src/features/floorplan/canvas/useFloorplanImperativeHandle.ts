@@ -15,6 +15,7 @@ import type { CellPackStore, ChunkBlockMeta } from '../cellPack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
 import { cellHitToSelectedCell, highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import i18n from '@/lib/i18n'
 
 export interface UseFloorplanImperativeHandleParams {
   canvasHandleRef: MutableRefObject<CanvasHandle | null> | undefined
@@ -369,10 +370,10 @@ export function useFloorplanImperativeHandle({
       setNetRoutesState: opts => {
         const ops = canvasOpsRef.current
         if (!ops?.netRoutePackSummary) {
-          return { ok: false, detail: '이 버전에 Net Routes (DAFPNET1) 데이터가 없습니다.' }
+          return { ok: false, detail: i18n.t('이 버전에 Net Routes (DAFPNET1) 데이터가 없습니다.') }
         }
         if (opts.mode === 'diff' && !ops.netRouteCanRunDiff) {
-          return { ok: false, detail: 'ECO Diff를 실행하려면 DAFPNET1이 있는 비교 버전을 먼저 선택해야 합니다.' }
+          return { ok: false, detail: i18n.t('ECO Diff를 실행하려면 DAFPNET1이 있는 비교 버전을 먼저 선택해야 합니다.') }
         }
         if (opts.enabled !== undefined) setNetRouteEnabled(opts.enabled)
         if (opts.mode !== undefined) {
@@ -400,26 +401,26 @@ export function useFloorplanImperativeHandle({
             setNetRouteLayerMask(mask)
           }
         }
-        return { ok: true, detail: 'Net Routes 상태 업데이트' }
+        return { ok: true, detail: i18n.t('Net Routes 상태 업데이트') }
       },
       searchNetRoutes: (query, kind = 'prefix', enable = true, fit) => {
         const ops = canvasOpsRef.current
         if (!ops?.netRoutePackSummary) {
-          return { ok: false, detail: '이 버전에 Net Routes (DAFPNET1) 데이터가 없습니다.' }
+          return { ok: false, detail: i18n.t('이 버전에 Net Routes (DAFPNET1) 데이터가 없습니다.') }
         }
         const trimmed = query.trim()
-        if (!trimmed) return { ok: false, detail: '검색할 넷 이름 또는 프리픽스가 비어 있습니다.' }
+        if (!trimmed) return { ok: false, detail: i18n.t('검색할 넷 이름 또는 프리픽스가 비어 있습니다.') }
         if (enable) setNetRouteEnabled(true)
         setNetRouteMode('search')
         setNetRouteSearchQuery(trimmed)
         setNetRouteSearchKind(kind)
         ops.runNetRouteSearch(trimmed, kind, fit)
-        return { ok: true, detail: `Net Routes ${kind === 'exact' ? '정확' : '프리픽스'} 검색: ${trimmed}` }
+        return { ok: true, detail: i18n.t('Net Routes {{kind}} 검색: {{trimmed}}', { kind: kind === 'exact' ? i18n.t('정확') : i18n.t('프리픽스'), trimmed }) }
       },
       setFlylineState: opts => {
         const ops = canvasOpsRef.current
         if (!ops?.connectivityPackSummary && opts.enabled !== false && !opts.clear) {
-          return { ok: false, detail: '이 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다.' }
+          return { ok: false, detail: i18n.t('이 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다.') }
         }
         if (opts.clear) ops?.clearFlylines()
         if (opts.enabled !== undefined) setFlylineEnabled(opts.enabled)
@@ -433,7 +434,7 @@ export function useFloorplanImperativeHandle({
           setFlylinePinnedTargets(opts.targets && opts.targets.length > 0 ? opts.targets.slice(0, 200) : null)
           if (opts.targets && opts.targets.length > 0 && opts.enabled === undefined) setFlylineEnabled(true)
         }
-        return { ok: true, detail: opts.enabled === false ? 'Data Flyline 끄기' : 'Data Flyline 상태 업데이트' }
+        return { ok: true, detail: opts.enabled === false ? i18n.t('Data Flyline 끄기') : i18n.t('Data Flyline 상태 업데이트') }
       },
       getMatchedNetPins: () => {
         const ops = canvasOpsRef.current
@@ -443,7 +444,7 @@ export function useFloorplanImperativeHandle({
         const ops = canvasOpsRef.current
         const items = ops?.matchedNetPinsSummary?.items ?? []
         if (!items.length) {
-          return { ok: false, detail: '현재 활성 배선과 매칭된 물리 핀이 없습니다.' }
+          return { ok: false, detail: i18n.t('현재 활성 배선과 매칭된 물리 핀이 없습니다.') }
         }
         let target: MatchedNetPin | undefined
         if (opts.pinId) {
@@ -459,18 +460,18 @@ export function useFloorplanImperativeHandle({
         }
         if (!target) target = items[0]
         ops?.focusMatchedPin(target)
-        return { ok: true, detail: `매칭 핀 포커스: ${target.instLabel}/${target.pinName} (${target.layer})` }
+        return { ok: true, detail: i18n.t('매칭 핀 포커스: {{instLabel}}/{{pinName}} ({{layer}})', { instLabel: target.instLabel, pinName: target.pinName, layer: target.layer }) }
       },
       controlCellsSelection: cmd => {
         const ops = canvasOpsRef.current
         if (cmd.selectMode !== undefined) setCellSelectMode(cmd.selectMode)
         if (cmd.mode === 'clear') {
           ops?.clearCellSelection(true)
-          return { ok: true, count: 0, detail: '셀 선택 해제' }
+          return { ok: true, count: 0, detail: i18n.t('셀 선택 해제') }
         }
         const entries = cmd.entries ?? []
         if (!entries.length) {
-          return { ok: true, count: selectedCellsRef.current.size, detail: cmd.selectMode !== undefined ? `셀 선택 모드 ${cmd.selectMode ? 'ON' : 'OFF'}` : '변경된 셀 없음' }
+          return { ok: true, count: selectedCellsRef.current.size, detail: cmd.selectMode !== undefined ? i18n.t('셀 선택 모드 {{selectMode}}', { selectMode: cmd.selectMode ? 'ON' : 'OFF' }) : i18n.t('변경된 셀 없음') }
         }
         marqueeSelectReqRef.current++
         const next = cmd.mode === 'add' ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
@@ -512,41 +513,41 @@ export function useFloorplanImperativeHandle({
         if (cmd.focus !== false && next.size > 0) {
           ops?.focusCellsList(next.values())
         }
-        return { ok: true, count: next.size, detail: `셀 ${next.size}개 선택` }
+        return { ok: true, count: next.size, detail: i18n.t('셀 {{count}}개 선택', { count: next.size }) }
       },
       controlCellsPaint: cmd => {
         const ops = canvasOpsRef.current
-        if (!ops) return { ok: false, detail: '캔버스가 준비되지 않았습니다.' }
+        if (!ops) return { ok: false, detail: i18n.t('캔버스가 준비되지 않았습니다.') }
         if (cmd.action === 'clear_all') {
           ops.clearAllPaintedCells()
-          return { ok: true, detail: '모든 셀 색칠 해제' }
+          return { ok: true, detail: i18n.t('모든 셀 색칠 해제') }
         }
         if (cmd.action === 'focus_selected') {
-          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '선택된 셀이 없습니다.' }
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: i18n.t('선택된 셀이 없습니다.') }
           ops.focusSelectedCells()
-          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 포커스` }
+          return { ok: true, detail: i18n.t('선택 셀 {{count}}개 포커스', { count: selectedCellsRef.current.size }) }
         }
         if (cmd.action === 'unpaint') {
-          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '선택된 셀이 없습니다.' }
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: i18n.t('선택된 셀이 없습니다.') }
           ops.unpaintSelectedCells()
-          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 색칠 해제` }
+          return { ok: true, detail: i18n.t('선택 셀 {{count}}개 색칠 해제', { count: selectedCellsRef.current.size }) }
         }
         const color = (cmd.color || '#ef4444').trim()
         if (cmd.action === 'paint') {
-          if (selectedCellsRef.current.size === 0) return { ok: false, detail: '색칠할 선택 셀이 없습니다. 먼저 cells.select로 셀을 선택하거나 color.apply에 패턴/조건을 지정하세요.' }
+          if (selectedCellsRef.current.size === 0) return { ok: false, detail: i18n.t('색칠할 선택 셀이 없습니다. 먼저 cells.select로 셀을 선택하거나 color.apply에 패턴/조건을 지정하세요.') }
           ops.paintSelectedCells(color, cmd.fillStyle)
           if (cmd.focus) ops.focusSelectedCells()
-          return { ok: true, detail: `선택 셀 ${selectedCellsRef.current.size}개 색칠 (${color}${cmd.fillStyle === 'outline' ? ' · 윤곽선' : ''})` }
+          return { ok: true, detail: i18n.t('선택 셀 {{count}}개 색칠 ({{color}}{{fillStyle}})', { count: selectedCellsRef.current.size, color, fillStyle: cmd.fillStyle === 'outline' ? ` ${i18n.t('· 윤곽선')}` : '' }) }
         }
         if (cmd.action === 'select_color') {
           ops.selectPaintedColorGroup(color, Boolean(cmd.focus))
-          return { ok: true, detail: `색칠 그룹 선택 (${color})` }
+          return { ok: true, detail: i18n.t('색칠 그룹 선택 ({{color}})', { color }) }
         }
         if (cmd.action === 'clear_color') {
           ops.clearPaintedColorGroup(color)
-          return { ok: true, detail: `색칠 그룹 해제 (${color})` }
+          return { ok: true, detail: i18n.t('색칠 그룹 해제 ({{color}})', { color }) }
         }
-        return { ok: false, detail: '알 수 없는 셀 색칠 동작입니다.' }
+        return { ok: false, detail: i18n.t('알 수 없는 셀 색칠 동작입니다.') }
       },
       resetFlowOffsets: () => {
         canvasAuxRef.current.resetAllFlowOffsets()
@@ -554,10 +555,10 @@ export function useFloorplanImperativeHandle({
       fitCtsLongestPaths: () => {
         const ops = canvasOpsRef.current
         if (!ops?.ctsLongestPaths.length) {
-          return { ok: false, detail: '현재 표시 중인 CTS 최장 경로가 없습니다.' }
+          return { ok: false, detail: i18n.t('현재 표시 중인 CTS 최장 경로가 없습니다.') }
         }
         ops.fitLongestPaths(ops.ctsLongestPaths)
-        return { ok: true, detail: `CTS 최장 경로 ${ops.ctsLongestPaths.length}개 맞춤 확대` }
+        return { ok: true, detail: i18n.t('CTS 최장 경로 {{count}}개 맞춤 확대', { count: ops.ctsLongestPaths.length }) }
       },
       setSandboxSnapOptions: opts => {
         if (opts.enabled !== undefined) setSnapEnabled(opts.enabled)
@@ -565,20 +566,20 @@ export function useFloorplanImperativeHandle({
       },
       runSandboxHistory: direction => {
         const ops = canvasOpsRef.current
-        if (!ops?.canWrite) return { ok: false, detail: '쓰기 권한이 없어 도면 편집을 되돌릴 수 없습니다.' }
+        if (!ops?.canWrite) return { ok: false, detail: i18n.t('쓰기 권한이 없어 도면 편집을 되돌릴 수 없습니다.') }
         if (direction === 'undo') {
-          if (!histRef.current.undo.length) return { ok: false, detail: '되돌릴 도면 편집이 없습니다.' }
-          return { ok: true, detail: `${ops.undo()} 실행 취소` }
+          if (!histRef.current.undo.length) return { ok: false, detail: i18n.t('되돌릴 도면 편집이 없습니다.') }
+          return { ok: true, detail: i18n.t('{{undo}} 실행 취소', { undo: ops.undo() }) }
         }
-        if (!histRef.current.redo.length) return { ok: false, detail: '다시 실행할 도면 편집이 없습니다.' }
-        return { ok: true, detail: `${ops.redo()} 다시 실행` }
+        if (!histRef.current.redo.length) return { ok: false, detail: i18n.t('다시 실행할 도면 편집이 없습니다.') }
+        return { ok: true, detail: i18n.t('{{redo}} 다시 실행', { redo: ops.redo() }) }
       },
       exportSandboxTcl: (format, onlyChanged, cleanSlate) => {
         const ops = canvasOpsRef.current
-        if (!ops) return { ok: false, detail: '캔버스가 준비되지 않았습니다.' }
+        if (!ops) return { ok: false, detail: i18n.t('캔버스가 준비되지 않았습니다.') }
         if (onlyChanged !== undefined) canvasAuxRef.current.onOnlyChangedTclChange(onlyChanged)
         ops.downloadClientExport(format, onlyChanged, cleanSlate)
-        return { ok: true, detail: `Sandbox ${format.toUpperCase()}${cleanSlate ? ' (Clean-Slate)' : ''} 파일 내보내기 완료` }
+        return { ok: true, detail: i18n.t('Sandbox {{format}}{{cleanSlate}} 파일 내보내기 완료', { format: format.toUpperCase(), cleanSlate: cleanSlate ? ' (Clean-Slate)' : '' }) }
       },
       addRuler: (x1, y1, x2, y2, opts) => {
         const aux = canvasAuxRef.current
@@ -611,56 +612,56 @@ export function useFloorplanImperativeHandle({
         if (opts.manhattan !== undefined) setRulerManhattan(opts.manhattan)
         if (opts.undo) {
           aux.undoRulers()
-          return { ok: true, detail: '자 실행 취소' }
+          return { ok: true, detail: i18n.t('자 실행 취소') }
         }
         if (opts.removeIndex !== undefined) {
           const cur = rulersRef.current
           if (opts.removeIndex < 0 || opts.removeIndex >= cur.length) {
-            return { ok: false, detail: `자 인덱스(${opts.removeIndex})가 범위를 벗어났습니다.` }
+            return { ok: false, detail: i18n.t('자 인덱스({{removeIndex}})가 범위를 벗어났습니다.', { removeIndex: opts.removeIndex }) }
           }
           commitRulers(prev => prev.filter((_, idx) => idx !== opts.removeIndex))
-          return { ok: true, detail: `자 #${opts.removeIndex + 1} 삭제` }
+          return { ok: true, detail: i18n.t('자 #{{removeIndex}} 삭제', { removeIndex: opts.removeIndex + 1 }) }
         }
         if (opts.explode && ops) {
           commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, ops.rulerObstacles, makeRulerId) : [r])))
-          return { ok: true, detail: '자동 분할 자를 개별 자로 분해' }
+          return { ok: true, detail: i18n.t('자동 분할 자를 개별 자로 분해') }
         }
-        return { ok: true, detail: '자 옵션 업데이트' }
+        return { ok: true, detail: i18n.t('자 옵션 업데이트') }
       },
       controlPtTiming: cmd => {
         const aux = canvasAuxRef.current
         if (cmd.action === 'open_panel') {
           setPtPanelOpen(true)
           setFrontLegend('pt')
-          return { ok: true, detail: 'PT 타이밍 패널 열기' }
+          return { ok: true, detail: i18n.t('PT 타이밍 패널 열기') }
         }
         if (cmd.action === 'close_panel') {
           setPtPanelOpen(false)
-          return { ok: true, detail: 'PT 타이밍 패널 닫기' }
+          return { ok: true, detail: i18n.t('PT 타이밍 패널 닫기') }
         }
         if (cmd.action === 'open_import') {
           setPtImportOpen(true)
-          return { ok: true, detail: 'PT 타이밍 임포트 창 열기' }
+          return { ok: true, detail: i18n.t('PT 타이밍 임포트 창 열기') }
         }
         if (cmd.action === 'import_text') {
           const raw = (cmd.reportText || '').trim()
-          if (!raw) return { ok: false, detail: '파싱할 PrimeTime 리포트 텍스트가 비어 있습니다.' }
+          if (!raw) return { ok: false, detail: i18n.t('파싱할 PrimeTime 리포트 텍스트가 비어 있습니다.') }
           const parsed = parsePrimeTimeTimingReport(raw)
-          if (!parsed.paths.length) return { ok: false, detail: '유효한 PrimeTime 경로를 파싱하지 못했습니다.' }
+          if (!parsed.paths.length) return { ok: false, detail: i18n.t('유효한 PrimeTime 경로를 파싱하지 못했습니다.') }
           aux.handleApplyPtPaths(parsed.paths, cmd.importMode === 'append' ? 'append' : 'replace')
-          return { ok: true, detail: `PT 타이밍 경로 ${parsed.paths.length}개 임포트 (${parsed.format})` }
+          return { ok: true, detail: i18n.t('PT 타이밍 경로 {{count}}개 임포트 ({{format}})', { count: parsed.paths.length, format: parsed.format }) }
         }
         if (cmd.action === 'clear_all') {
           aux.clearAllPtPaths()
-          return { ok: true, detail: 'PT 타이밍 경로 전체 삭제' }
+          return { ok: true, detail: i18n.t('PT 타이밍 경로 전체 삭제') }
         }
         if (cmd.action === 'toggle_waypoints') {
           setPtShowWaypoints(prev => (cmd.showWaypoints !== undefined ? cmd.showWaypoints : !prev))
-          return { ok: true, detail: 'PT 경유지 표시 전환' }
+          return { ok: true, detail: i18n.t('PT 경유지 표시 전환') }
         }
         if (cmd.action === 'load_db') {
           if (!aux.staCtrl?.matched) {
-            return { ok: false, detail: '현재 블록/버전에 연결된 DB STA(DATIM2) 팩이 없습니다.' }
+            return { ok: false, detail: i18n.t('현재 블록/버전에 연결된 DB STA(DATIM2) 팩이 없습니다.') }
           }
           void aux.staCtrl.loadFromDb({
             scenario: cmd.scenario,
@@ -670,11 +671,11 @@ export function useFloorplanImperativeHandle({
             topN: cmd.topN,
             openPanel: true,
           })
-          return { ok: true, detail: `DB STA(${cmd.scenario || 'ALL_WORST'}) 로드 요청 시작` }
+          return { ok: true, detail: i18n.t('DB STA({{scenario}}) 로드 요청 시작', { scenario: cmd.scenario || 'ALL_WORST' }) }
         }
         if (cmd.action === 'set_sta_filter') {
           if (!aux.staCtrl?.matched) {
-            return { ok: false, detail: '연결된 DB STA(DATIM2) 팩이 없습니다.' }
+            return { ok: false, detail: i18n.t('연결된 DB STA(DATIM2) 팩이 없습니다.') }
           }
           if (!aux.staCtrl.active) {
             void aux.staCtrl.loadFromDb({
@@ -685,14 +686,14 @@ export function useFloorplanImperativeHandle({
               topN: cmd.topN,
               openPanel: true,
             })
-            return { ok: true, detail: 'DB STA 로드 및 필터 적용' }
+            return { ok: true, detail: i18n.t('DB STA 로드 및 필터 적용') }
           }
           if (cmd.scenario !== undefined) aux.staCtrl.setScenario(cmd.scenario)
           if (cmd.mode !== undefined) aux.staCtrl.setModeFilter(cmd.mode)
           if (cmd.checkType !== undefined) aux.staCtrl.setCheckFilter(cmd.checkType)
           if (cmd.cause !== undefined) aux.staCtrl.setCauseFilter(cmd.cause)
           if (cmd.topN !== undefined) aux.staCtrl.setTopN(cmd.topN)
-          return { ok: true, detail: 'DB STA 필터 업데이트' }
+          return { ok: true, detail: i18n.t('DB STA 필터 업데이트') }
         }
         if (cmd.action === 'set_sta_overlay') {
           if (cmd.heatmap !== undefined) aux.staCtrl?.setHeatmapMetric(cmd.heatmap)
@@ -702,35 +703,35 @@ export function useFloorplanImperativeHandle({
           if (aux.staCtrl?.matched && !aux.staCtrl.active && (cmd.heatmap && cmd.heatmap !== 'off' || cmd.showBundles || cmd.showClockPaths)) {
             void aux.staCtrl.loadFromDb({ openPanel: true })
           }
-          return { ok: true, detail: 'STA 공간 오버레이 설정 업데이트' }
+          return { ok: true, detail: i18n.t('STA 공간 오버레이 설정 업데이트') }
         }
         if (!aux.resolvedPtPaths.length) {
-          return { ok: false, detail: '임포트된 PT 타이밍 경로가 없습니다.' }
+          return { ok: false, detail: i18n.t('임포트된 PT 타이밍 경로가 없습니다.') }
         }
         if (cmd.action === 'fit_all') {
           fitPtPaths(aux.visiblePtPaths.length ? aux.visiblePtPaths : aux.resolvedPtPaths)
-          return { ok: true, detail: `PT 경로 ${aux.visiblePtPaths.length || aux.resolvedPtPaths.length}개 맞춤 확대` }
+          return { ok: true, detail: i18n.t('PT 경로 {{count}}개 맞춤 확대', { count: aux.visiblePtPaths.length || aux.resolvedPtPaths.length }) }
         }
         const target = cmd.pathId
           ? aux.resolvedPtPaths.find(rp => rp.path.id === cmd.pathId || String(rp.path.index + 1) === cmd.pathId)
           : aux.resolvedPtPaths[0]
         if (!target) {
-          return { ok: false, detail: `PT 경로 '${cmd.pathId}'를 찾지 못했습니다.` }
+          return { ok: false, detail: i18n.t('PT 경로 \'{{pathId}}\'를 찾지 못했습니다.', { pathId: cmd.pathId }) }
         }
         if (cmd.action === 'select') {
           setSelectedPtPathId(target.path.id)
           setPtPanelOpen(true)
           setFrontLegend('pt')
           fitPtPaths([target])
-          return { ok: true, detail: `PT 경로 #${target.path.index + 1} 선택 및 확대` }
+          return { ok: true, detail: i18n.t('PT 경로 #{{index}} 선택 및 확대', { index: target.path.index + 1 }) }
         }
         if (cmd.action === 'toggle_path') {
           aux.togglePtPathVisibility(target.path.id)
-          return { ok: true, detail: `PT 경로 #${target.path.index + 1} 표시 전환` }
+          return { ok: true, detail: i18n.t('PT 경로 #{{index}} 표시 전환', { index: target.path.index + 1 }) }
         }
         if (cmd.action === 'remove_path') {
           aux.removePtPath(target.path.id)
-          return { ok: true, detail: `PT 경로 #${target.path.index + 1} 삭제` }
+          return { ok: true, detail: i18n.t('PT 경로 #{{index}} 삭제', { index: target.path.index + 1 }) }
         }
         if (cmd.action === 'focus_stage') {
           const idx = Math.max(0, Math.trunc(cmd.stageIndex ?? 0))
@@ -739,25 +740,25 @@ export function useFloorplanImperativeHandle({
             setSelectedPtPathId(target.path.id)
             setExpandedPtStagesId(target.path.id)
             aux.focusPtCoord(stagePt.x, stagePt.y)
-            return { ok: true, detail: `PT 경로 #${target.path.index + 1} 스테이지 #${idx + 1} 포커스` }
+            return { ok: true, detail: i18n.t('PT 경로 #{{index}} 스테이지 #{{idx}} 포커스', { index: target.path.index + 1, idx: idx + 1 }) }
           }
           const wp = target.waypoints[idx]
           if (wp) {
             setSelectedPtPathId(target.path.id)
             aux.focusPtCoord(wp.x, wp.y)
-            return { ok: true, detail: `PT 경로 #${target.path.index + 1} 경유지 #${idx + 1} 포커스` }
+            return { ok: true, detail: i18n.t('PT 경로 #{{index}} 경유지 #{{idx}} 포커스', { index: target.path.index + 1, idx: idx + 1 }) }
           }
-          return { ok: false, detail: `스테이지 #${idx + 1}의 좌표를 찾지 못했습니다.` }
+          return { ok: false, detail: i18n.t('스테이지 #{{idx}}의 좌표를 찾지 못했습니다.', { idx: idx + 1 }) }
         }
         if (cmd.action === 'color_hierarchies') {
           const hiers = Array.from(new Set([target.start.hierPath, target.end.hierPath].filter((h): h is string => Boolean(h))))
-          if (!hiers.length) return { ok: false, detail: '매칭된 계층이 없습니다.' }
+          if (!hiers.length) return { ok: false, detail: i18n.t('매칭된 계층이 없습니다.') }
           for (const h of hiers) {
             if (!aux.moduleLayers.some(l => l.path === h)) aux.onToggleModuleLayer(h)
           }
-          return { ok: true, detail: `PT 경로 계층 ${hiers.length}개 색칠` }
+          return { ok: true, detail: i18n.t('PT 경로 계층 {{count}}개 색칠', { count: hiers.length }) }
         }
-        return { ok: false, detail: '알 수 없는 PT 동작입니다.' }
+        return { ok: false, detail: i18n.t('알 수 없는 PT 동작입니다.') }
       },
       getPtPaths: () => canvasAuxRef.current.resolvedPtPaths,
       getCanvasAuxState: () => {

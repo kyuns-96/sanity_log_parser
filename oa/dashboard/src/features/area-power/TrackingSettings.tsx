@@ -11,9 +11,12 @@ import { baselineSchema, parseCornerSpecList } from './tracking/trackingUtils'
 import { TrackingRoundsCard } from './tracking/TrackingRoundsCard'
 import { ProjectTrackingConfigCard } from './tracking/ProjectTrackingConfigCard'
 import { BlockTrackingConfigCard } from './tracking/BlockTrackingConfigCard'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 /** Admin-only Area/Power baseline, NET_VER round, automation, and mail recipient management. */
 export function AreaTrackingAdmin() {
+  const { t } = useTranslation()
   const host = useDashboardAuth(true)
   const atlas = useAtlas()
   const action = useAction()
@@ -64,7 +67,7 @@ export function AreaTrackingAdmin() {
         }
       }
     } catch (cause) {
-      if (!signal?.aborted) setWorkspaceError(cause instanceof Error ? cause.message : 'Area/Power 관리 자료를 불러오지 못했습니다.')
+      if (!signal?.aborted) setWorkspaceError(cause instanceof Error ? cause.message : i18n.t('Area/Power 관리 자료를 불러오지 못했습니다.'))
     } finally {
       if (!signal?.aborted) setWorkspaceLoading(false)
     }
@@ -116,7 +119,7 @@ export function AreaTrackingAdmin() {
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setTrackingError(cause instanceof Error ? cause.message : '프로젝트 자동 분석 설정을 조회하지 못했습니다.')
+        setTrackingError(cause instanceof Error ? cause.message : i18n.t('프로젝트 자동 분석 설정을 조회하지 못했습니다.'))
       }
     } finally {
       if (!controller.signal.aborted) setTrackingLoading(false)
@@ -154,7 +157,7 @@ export function AreaTrackingAdmin() {
   }
 
   async function saveBaselineProject(targetAreaId: string | null) {
-    if (!areaProjectId || !baseline) throw new Error('현재 프로젝트 연결과 기준 조회가 필요합니다.')
+    if (!areaProjectId || !baseline) throw new Error(t('현재 프로젝트 연결과 기준 조회가 필요합니다.'))
     const value = await request(auth, `/projects/${encodeURIComponent(areaProjectId)}/baseline`, baselineSchema, {
       baseline_project_id: targetAreaId,
       expected_row_version: revision(baseline.row_version),
@@ -163,7 +166,7 @@ export function AreaTrackingAdmin() {
   }
 
   async function saveProjectProcess() {
-    if (!areaProjectId || !baseline) throw new Error('현재 프로젝트 연결과 기준 조회가 필요합니다.')
+    if (!areaProjectId || !baseline) throw new Error(t('현재 프로젝트 연결과 기준 조회가 필요합니다.'))
     const value = await request(auth, `/projects/${encodeURIComponent(areaProjectId)}/process`, baselineSchema, {
       process: processDraft.trim() || null,
       expected_row_version: revision(baseline.row_version),
@@ -174,7 +177,7 @@ export function AreaTrackingAdmin() {
   }
 
   async function saveTopBlock() {
-    if (!project) throw new Error('대상 프로젝트를 먼저 선택하세요.')
+    if (!project) throw new Error(t('대상 프로젝트를 먼저 선택하세요.'))
     await auth.request(`/api/atlas/projects/${encodeURIComponent(project.id)}/top-block`, {
       top_block_id: topBlockDraft || null,
     })
@@ -192,34 +195,34 @@ export function AreaTrackingAdmin() {
       {action.feedback}
       {workspaceError && <div className="notice error" role="alert">{workspaceError}</div>}
       {!available && !workspaceLoading ? (
-        <Empty title="Area/Power 수치 분석 서비스가 비활성 상태입니다">
-          Area/Power DB 및 서비스 연결이 준비되면 여기에서 프로젝트별 비교 기준, 자동 분석, 회차, 메일 수신자를 관리할 수 있습니다.
+        <Empty title={t('Area/Power 수치 분석 서비스가 비활성 상태입니다')}>
+          {t('Area/Power DB 및 서비스 연결이 준비되면 여기에서 프로젝트별 비교 기준, 자동 분석, 회차, 메일 수신자를 관리할 수 있습니다.')}
         </Empty>
       ) : (
         <>
-          <section className="panel comparison-setup-bar project-context-bar" aria-label="관리 대상 프로젝트 및 비교 기준">
+          <section className="panel comparison-setup-bar project-context-bar" aria-label={t('관리 대상 프로젝트 및 비교 기준')}>
             <div className="baseline-summary">
               <label className="setup-project">
-                <span>대상 프로젝트</span>
+                <span>{t('대상 프로젝트')}</span>
                 <select value={projectId} onChange={e => { setProjectId(e.target.value); setBaselineEditing(false) }}>
-                  <option value="">프로젝트 선택</option>
-                  {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, prefs)}{p.status === 'completed' ? ' (완료)' : ''}</option>)}
+                  <option value="">{t('프로젝트 선택')}</option>
+                  {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, prefs)}{p.status === 'completed' ? ` ${t('(완료)')}` : ''}</option>)}
                 </select>
               </label>
               {project && (
                 <>
-                  <span className="context-pill subtle">{project.status === 'completed' ? '완료' : '진행 중'}</span>
-                  <span className="context-pill">{(baseline ? baseline.process : project.process) || '공정 미등록'}</span>
-                  <span className="context-pill subtle" title={project.top_block_id ? '별도 지정된 TOP 블록' : '프로젝트 이름 일치 규칙'}>
-                    {effectiveTopBlock ? `TOP · ${effectiveTopBlock.name}` : 'TOP 미지정'}
+                  <span className="context-pill subtle">{project.status === 'completed' ? t('완료') : t('진행 중')}</span>
+                  <span className="context-pill">{(baseline ? baseline.process : project.process) || t('공정 미등록')}</span>
+                  <span className="context-pill subtle" title={project.top_block_id ? t('별도 지정된 TOP 블록') : t('프로젝트 이름 일치 규칙')}>
+                    {effectiveTopBlock ? `TOP · ${effectiveTopBlock.name}` : t('TOP 미지정')}
                   </span>
                   <span className="setup-arrow" aria-hidden="true">↔</span>
                   <span className="setup-baseline">
-                    <small>비교 기준</small>
+                    <small>{t('비교 기준')}</small>
                     <strong className={baseline?.status !== 'available' ? 'is-unset' : ''}>
                       {baseline?.status === 'available'
                         ? text(baseline.baseline_project?.payload.name) || baselineProject?.name
-                        : baseline?.status === 'unavailable' ? '기준 조회 불가' : '미설정'}
+                        : baseline?.status === 'unavailable' ? t('기준 조회 불가') : t('미설정')}
                     </strong>
                     {baseline?.status === 'available' && baseline.baseline_process && (
                       <span className="context-pill subtle">{baseline.baseline_process}</span>
@@ -229,85 +232,85 @@ export function AreaTrackingAdmin() {
               )}
               {project && areaProjectId && (
                 <Button variant="outline" size="sm" disabled={trackingLoading || !project.can_write} onClick={() => setBaselineEditing(v => !v)}>
-                  <StableLabel reserve="기준 · 공정 · TOP 변경">{baselineEditing ? '기준 닫기' : '기준 · 공정 · TOP 변경'}</StableLabel>
+                  <StableLabel reserve={t('기준 · 공정 · TOP 변경')}>{baselineEditing ? t('기준 닫기') : t('기준 · 공정 · TOP 변경')}</StableLabel>
                 </Button>
               )}
               <Button variant="outline" size="sm" disabled={workspaceLoading || trackingLoading} onClick={() => setRefreshTick(v => v + 1)}>
-                <RefreshCw size={14} className={workspaceLoading || trackingLoading ? 'spin' : ''} />새로고침
+                <RefreshCw size={14} className={workspaceLoading || trackingLoading ? 'spin' : ''} />{t('새로고침')}
               </Button>
             </div>
 
             {project && areaProjectId && baselineEditing && (
               <div className="baseline-editor">
                 {baseline?.status === 'unavailable' && (
-                  <p className="notice warning">저장된 기준 프로젝트에 접근할 수 없습니다. 다른 기준으로 교체하거나 해제하세요.</p>
+                  <p className="notice warning">{t('저장된 기준 프로젝트에 접근할 수 없습니다. 다른 기준으로 교체하거나 해제하세요.')}</p>
                 )}
-                <Field label="기준 프로젝트">
+                <Field label={t('기준 프로젝트')}>
                   <select value={baselineChoice} onChange={e => setBaselineChoice(e.target.value)}>
-                    <option value="">기준 프로젝트 선택</option>
-                    {baselineCandidates.map(row => <option key={row.id} value={row.id}>{row.status === 'completed' ? '[완료] ' : '[진행 중] '}{row.name}</option>)}
+                    <option value="">{t('기준 프로젝트 선택')}</option>
+                    {baselineCandidates.map(row => <option key={row.id} value={row.id}>{row.status === 'completed' ? `${t('[완료]')} ` : `${t('[진행 중]')} `}{row.name}</option>)}
                   </select>
                 </Field>
                 {choiceProject && !choiceAreaId && (
-                  <Button size="sm" disabled={action.busy || !choiceProject.can_write} onClick={() => action.run(() => prepareProject(choiceProject), '기준 프로젝트를 연결했습니다.')}>
-                    선택한 기준 프로젝트 연결
+                  <Button size="sm" disabled={action.busy || !choiceProject.can_write} onClick={() => action.run(() => prepareProject(choiceProject), t('기준 프로젝트를 연결했습니다.'))}>
+                    {t('선택한 기준 프로젝트 연결')}
                   </Button>
                 )}
-                <Button size="sm" disabled={action.busy || trackingLoading || !baseline || !choiceAreaId || !project.can_write} onClick={() => action.run(() => saveBaselineProject(choiceAreaId), '기준 프로젝트를 저장했습니다.')}>
-                  기준 저장
+                <Button size="sm" disabled={action.busy || trackingLoading || !baseline || !choiceAreaId || !project.can_write} onClick={() => action.run(() => saveBaselineProject(choiceAreaId), t('기준 프로젝트를 저장했습니다.'))}>
+                  {t('기준 저장')}
                 </Button>
-                <Button variant="outline" size="sm" disabled={action.busy || !baseline || baseline.status === 'unset' || !project.can_write} onClick={() => action.run(() => saveBaselineProject(null), '기준 프로젝트를 해제했습니다.')}>
-                  기준 해제
+                <Button variant="outline" size="sm" disabled={action.busy || !baseline || baseline.status === 'unset' || !project.can_write} onClick={() => action.run(() => saveBaselineProject(null), t('기준 프로젝트를 해제했습니다.'))}>
+                  {t('기준 해제')}
                 </Button>
                 <div className="process-editor">
-                  <Field label="현재 프로젝트 공정">
+                  <Field label={t('현재 프로젝트 공정')}>
                     <select value={processDraft} onChange={e => setProcessDraft(e.target.value)}>
-                      <option value="">미지정</option>
+                      <option value="">{t('미지정')}</option>
                       {baseline?.process && !catalog?.processes?.some(item => item.name === baseline.process) && (
-                        <option value={baseline.process}>{baseline.process} · 기존 공정</option>
+                        <option value={baseline.process}>{t('{{process}} · 기존 공정', { process: baseline.process })}</option>
                       )}
                       {catalog?.processes?.map(item => (
                         <option key={item.name} value={item.name}>{item.name} · {item.unit_area} µm²</option>
                       ))}
                     </select>
                   </Field>
-                  <Button variant="outline" size="sm" disabled={action.busy || trackingLoading || !baseline || !project.can_write || processDraft.trim() === (baseline.process || '')} onClick={() => action.run(saveProjectProcess, '공정을 저장했습니다.')}>
-                    공정 저장
+                  <Button variant="outline" size="sm" disabled={action.busy || trackingLoading || !baseline || !project.can_write || processDraft.trim() === (baseline.process || '')} onClick={() => action.run(saveProjectProcess, t('공정을 저장했습니다.'))}>
+                    {t('공정 저장')}
                   </Button>
-                  <small>공정과 코너가 같으면 같은 library로 판단합니다.{baseline?.status === 'available' && <> 기준 공정 · {baseline.baseline_process || '미등록'}</>}</small>
+                  <small>{t('공정과 코너가 같으면 같은 library로 판단합니다.')}{baseline?.status === 'available' && <> {t('기준 공정 · {{baselineProcess}}', { baselineProcess: baseline.baseline_process || t('미등록') })}</>}</small>
                 </div>
                 <div className="process-editor">
-                  <Field label="TOP 블록 (Full-chip)">
-                    <select aria-label="TOP 블록" value={topBlockDraft} onChange={e => setTopBlockDraft(e.target.value)}>
-                      <option value="">자동 (프로젝트 이름과 같은 블록)</option>
+                  <Field label={t('TOP 블록 (Full-chip)')}>
+                    <select aria-label={t('TOP 블록')} value={topBlockDraft} onChange={e => setTopBlockDraft(e.target.value)}>
+                      <option value="">{t('자동 (프로젝트 이름과 같은 블록)')}</option>
                       {project.blocks.map(b => (
                         <option key={b.id} value={b.id}>{b.name}</option>
                       ))}
                     </select>
                   </Field>
-                  <Button variant="outline" size="sm" disabled={action.busy || trackingLoading || !project.can_write || topBlockDraft === (project.top_block_id || '')} onClick={() => action.run(saveTopBlock, topBlockDraft ? 'TOP 블록을 지정했습니다.' : '별도 TOP 블록 지정을 해제했습니다.')}>
-                    TOP 저장
+                  <Button variant="outline" size="sm" disabled={action.busy || trackingLoading || !project.can_write || topBlockDraft === (project.top_block_id || '')} onClick={() => action.run(saveTopBlock, topBlockDraft ? t('TOP 블록을 지정했습니다.') : t('별도 TOP 블록 지정을 해제했습니다.'))}>
+                    {t('TOP 저장')}
                   </Button>
-                  <small>프로젝트 이름과 TOP 블록 이름이 다를 때 직접 지정합니다.</small>
+                  <small>{t('프로젝트 이름과 TOP 블록 이름이 다를 때 직접 지정합니다.')}</small>
                 </div>
               </div>
             )}
           </section>
 
           {!project ? (
-            <Empty title="관리할 프로젝트를 선택하세요">프로젝트를 선택하면 기준 프로젝트·블록별 기준 버전, 버전 회차, 자동 분석, 메일 수신자를 관리할 수 있습니다.</Empty>
+            <Empty title={t('관리할 프로젝트를 선택하세요')}>{t('프로젝트를 선택하면 기준 프로젝트·블록별 기준 버전, 버전 회차, 자동 분석, 메일 수신자를 관리할 수 있습니다.')}</Empty>
           ) : !areaProjectId ? (
             <section className="panel">
-              <p className="notice">이 프로젝트는 아직 Area/Power 서비스에 연결되지 않았습니다.</p>
-              <Button size="sm" disabled={action.busy || !project.can_write} onClick={() => action.run(() => prepareProject(project), '프로젝트를 Area/Power에 연결했습니다.')}>
-                프로젝트 연결
+              <p className="notice">{t('이 프로젝트는 아직 Area/Power 서비스에 연결되지 않았습니다.')}</p>
+              <Button size="sm" disabled={action.busy || !project.can_write} onClick={() => action.run(() => prepareProject(project), t('프로젝트를 Area/Power에 연결했습니다.'))}>
+                {t('프로젝트 연결')}
               </Button>
             </section>
           ) : (
             <>
               {trackingError && <div className="notice error" role="alert">{trackingError}</div>}
               {trackingLoading && !trackingData ? (
-                <div className="loading-state" role="status"><LoaderCircle className="spin" size={20} />설정을 불러오는 중…</div>
+                <div className="loading-state" role="status"><LoaderCircle className="spin" size={20} />{t('설정을 불러오는 중…')}</div>
               ) : (
                 <TrackingSettings
                   auth={auth}

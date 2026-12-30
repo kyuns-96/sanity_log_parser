@@ -13,6 +13,7 @@ import { macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
 import { deleteUserBlockage } from './blockageModel'
 import { type SelectedCellItem } from './cellPaintOverlay'
+import { useTranslation } from 'react-i18next'
 
 export interface UseFloorplanSandboxTransformsParams {
   histRef: import("react").RefObject<import("./editHistory").CanvasEditHistory>
@@ -237,6 +238,7 @@ export function useFloorplanSandboxTransforms({
   onHistoryNotice,
   onUserBoundsChange,
 }: UseFloorplanSandboxTransformsParams) {
+  const { t } = useTranslation()
   /** Steps back or forward through every edit on the drawing and names what changed; '' when there is no step. */
   function stepHistory(direction: 'undo' | 'redo'): string {
     const h = histRef.current
@@ -251,7 +253,7 @@ export function useFloorplanSandboxTransforms({
     if (changed.bounds) onUserBoundsChange?.(target.bounds ?? [])
     setHistTick(t => t + 1)
     const what = describeEdits(changed)
-    onHistoryNotice?.(`${what} ${direction === 'undo' ? '실행 취소' : '다시 실행'}`)
+    onHistoryNotice?.(`${what} ${direction === 'undo' ? t('실행 취소') : t('다시 실행')}`)
     return what
   }
 
@@ -895,7 +897,7 @@ export function useFloorplanSandboxTransforms({
       || res.placedCount < pool.length
     ) {
       onSandboxNotice?.(
-        `모든 매크로(${pool.length}개)를 Die 윤곽선 안에 겹침 없이 배치할 공간이 부족해 기존 배치를 유지했습니다 (채널 간격·Halo 축소 또는 대상 범위 조정 필요).`,
+        t('모든 매크로({{count}}개)를 Die 윤곽선 안에 겹침 없이 배치할 공간이 부족해 기존 배치를 유지했습니다 (채널 간격·Halo 축소 또는 대상 범위 조정 필요).', { count: pool.length }),
       )
       return
     }

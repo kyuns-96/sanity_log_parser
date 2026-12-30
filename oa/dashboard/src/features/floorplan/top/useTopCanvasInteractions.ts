@@ -60,6 +60,7 @@ import {
   type ResizeHandleKey,
 } from '../topFloorplanPolygon'
 import type { PolygonContextMenuState } from './TopCanvasContextMenu'
+import { useTranslation } from 'react-i18next'
 
 export interface TopDragState {
   kind: 'pan' | 'move' | 'resize' | 'poly-edge' | 'poly-vertex' | 'marquee' | 'ruler'
@@ -146,6 +147,7 @@ export function useTopCanvasInteractions(params: {
   embeddedReadOnly: boolean
   onClearHover: () => void
 }) {
+  const { t } = useTranslation()
   const {
     planRef,
     bundlesByFpId,
@@ -493,41 +495,41 @@ export function useTopCanvasInteractions(params: {
   const handleInsertVertexAction = (sb: TopSubblockEntry, edgeIndex: number, clickU: number, clickV: number) => {
     const res = insertPolygonEdgeVertex(sb, edgeIndex, clickU, clickV, snapGrid)
     if (!res) {
-      onNotify?.('변이 너무 짧아 꼭짓점을 추가할 수 없습니다.')
+      onNotify?.(t('변이 너무 짧아 꼭짓점을 추가할 수 없습니다.'))
       return
     }
     commitSubblockGeometry(sb, res.subblock)
     onToolChange('polygon')
-    onNotify?.(`${sb.inst_name} 변에 꼭짓점을 추가했습니다. 분할된 변을 안팎으로 드래그해 L자/계단형으로 조정하세요.`)
+    onNotify?.(t('{{instName}} 변에 꼭짓점을 추가했습니다. 분할된 변을 안팎으로 드래그해 L자/계단형으로 조정하세요.', { instName: sb.inst_name }))
   }
 
   const handleRemoveVertexAction = (sb: TopSubblockEntry, vertexIndex: number) => {
     const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
     const res = removePolygonVertex(sb, vertexIndex, bundle)
     if (!res.subblock) {
-      onNotify?.(res.reason || '이 꼭짓점을 제거할 수 없습니다.')
+      onNotify?.(res.reason || t('이 꼭짓점을 제거할 수 없습니다.'))
       return
     }
     commitSubblockGeometry(sb, res.subblock)
-    onNotify?.(`${sb.inst_name} 꼭짓점을 제거했습니다.`)
+    onNotify?.(t('{{instName}} 꼭짓점을 제거했습니다.', { instName: sb.inst_name }))
   }
 
   const handleCarveCornerAction = (sb: TopSubblockEntry, corner: CornerKey) => {
     const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
     const res = carveCornerNotchWithMacroClamp(sb, corner, bundle, snapGrid)
     if (!res.subblock) {
-      onNotify?.(res.reason || '이 코너를 L자로 깎을 수 없습니다.')
+      onNotify?.(res.reason || t('이 코너를 L자로 깎을 수 없습니다.'))
       return
     }
     commitSubblockGeometry(sb, res.subblock)
     onToolChange('polygon')
-    onNotify?.(`${sb.inst_name} 코너를 L자로 깎았습니다. 변·코너 핸들을 드래그해 세밀하게 조정하세요.`)
+    onNotify?.(t('{{instName}} 코너를 L자로 깎았습니다. 변·코너 핸들을 드래그해 세밀하게 조정하세요.', { instName: sb.inst_name }))
   }
 
   const handleResetRectAction = (sb: TopSubblockEntry) => {
     const nextSb = resetSubblockToRectangle(sb)
     commitSubblockGeometry(sb, nextSb)
-    onNotify?.(`${sb.inst_name} 외곽을 직사각형으로 복원했습니다.`)
+    onNotify?.(t('{{instName}} 외곽을 직사각형으로 복원했습니다.', { instName: sb.inst_name }))
   }
 
   const handlePointerMove = (e: ReactPointerEvent) => {

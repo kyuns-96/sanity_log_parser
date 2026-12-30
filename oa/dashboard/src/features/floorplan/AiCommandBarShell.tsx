@@ -8,7 +8,6 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { getLanguage } from '@/lib/i18n'
 import {
   AlertTriangle,
   Ban,
@@ -49,6 +48,9 @@ import type {
   FloorplanUnsupportedAlternative,
   FloorplanUnsupportedReasonCode,
 } from './floorplanCommandSchema'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 export interface OaFloorplanConnectionChoice {
   id: string
@@ -264,7 +266,7 @@ export function buildAiShellLogEntry<
   const unsup = envelope.unsupported
   return {
     id: `${idPrefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-    timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+    timestamp: new Date().toLocaleTimeString(i18n.language, { hour12: false }),
     input,
     reply: replyOverride ?? envelope.reply,
     source: meta.source,
@@ -620,26 +622,26 @@ export function formatTelemetryBadge(
     parts.push(`${inTok}→${outTok} tok`)
   }
   if (typeof retries === 'number' && retries > 0) {
-    parts.push(`재시도 ${retries}회`)
+    parts.push(i18n.t('재시도 {{count}}회', { count: retries }))
   }
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
 export const UNSUPPORTED_REASON_LABELS: Record<FloorplanUnsupportedReasonCode, string> = {
-  capability_not_supported: '뷰어 기능 미지원',
-  data_not_loaded: '데이터 미로드',
-  permission_denied: '권한 부족',
-  external_tool_required: '외부 EDA 도구 필요',
-  out_of_scope: '보안·범위 제한',
+  get capability_not_supported() { return i18n.t('뷰어 기능 미지원') },
+  get data_not_loaded() { return i18n.t('데이터 미로드') },
+  get permission_denied() { return i18n.t('권한 부족') },
+  get external_tool_required() { return i18n.t('외부 EDA 도구 필요') },
+  get out_of_scope() { return i18n.t('보안·범위 제한') },
 }
 
 export function formatAiNoticeLabel(notice?: string | null): string {
-  if (!notice) return 'OA AI 미연결'
-  if (notice === 'AI_USER_TOKEN_REQUIRED') return '개인 AI 토큰 필요'
-  if (notice === 'AI_USER_TOKEN_EXPIRED') return '개인 AI 토큰 만료'
-  if (notice === 'AI_CREDENTIAL_SCOPE_CHANGED') return 'AI 토큰 재등록 필요'
-  if (notice === 'AI_OA_CONNECTION_REQUIRED') return 'OA 직접 연결 필요'
-  return 'OA AI 미설정'
+  if (!notice) return i18n.t('OA AI 미연결')
+  if (notice === 'AI_USER_TOKEN_REQUIRED') return i18n.t('개인 AI 토큰 필요')
+  if (notice === 'AI_USER_TOKEN_EXPIRED') return i18n.t('개인 AI 토큰 만료')
+  if (notice === 'AI_CREDENTIAL_SCOPE_CHANGED') return i18n.t('AI 토큰 재등록 필요')
+  if (notice === 'AI_OA_CONNECTION_REQUIRED') return i18n.t('OA 직접 연결 필요')
+  return i18n.t('OA AI 미설정')
 }
 
 export function AiCommandBarShell<
@@ -720,6 +722,7 @@ export function AiCommandBarShell<
   onHandleLocalUndo,
   onBindWindowAgent,
 }: AiCommandBarShellProps<TAction, TEnvelope, TQuery, TQueryRaw>) {
+  const { t } = useTranslation()
   const getEnvelopeMeta = useCallback(
     (envelope: TEnvelope) => {
       if (getEnvelopeMetaProp) return getEnvelopeMetaProp(envelope)
@@ -742,7 +745,7 @@ export function AiCommandBarShell<
     (label: string, action: TAction): TEnvelope => (
       makeActionEnvelopeProp
         ? makeActionEnvelopeProp(label, action)
-        : ({ mode: 'execute', reply: `'${label}' 선택지를 실행합니다.`, actions: [action] } as unknown as TEnvelope)
+        : ({ mode: 'execute', reply: i18n.t('\'{{label}}\' 선택지를 실행합니다.', { label }), actions: [action] } as unknown as TEnvelope)
     ),
     [makeActionEnvelopeProp],
   )
@@ -758,7 +761,7 @@ export function AiCommandBarShell<
     (errMsg: string, originalPrompt: string): TEnvelope => {
       if (makeErrorEnvelopeProp) return makeErrorEnvelopeProp(errMsg, originalPrompt)
       const alternatives = [
-        { label: 'OA AI 다시 시도', prompt: originalPrompt },
+        { label: i18n.t('OA AI 다시 시도'), prompt: originalPrompt },
         { label: fallbackAltLabel, prompt: fallbackAltPrompt },
       ]
       const unsupported = workspaceMode === 'top_planner'
@@ -766,7 +769,7 @@ export function AiCommandBarShell<
         : { reasonCode: 'capability_not_supported', missingRequirement: errMsg, alternatives }
       return {
         mode: 'unsupported',
-        reply: `OA AI 호출 오류: ${errMsg}`,
+        reply: i18n.t('OA AI 호출 오류: {{errMsg}}', { errMsg }),
         unsupported,
       } as unknown as TEnvelope
     },
@@ -911,7 +914,7 @@ export function AiCommandBarShell<
     for (const e of entriesRef.current.slice(-6)) {
       turns.push({ role: 'user', text: e.input.slice(0, 1200) })
       const assistantText = e.mode === 'clarify' && e.clarification
-        ? `${e.reply} | 질문: ${e.clarification.question}${e.clarification.options.length ? ` | 선택지: ${e.clarification.options.map((o, i) => `${i + 1}.${o.label}`).join(', ')}` : ''}`
+        ? i18n.t('{{reply}} | 질문: {{question}}{{options}}', { reply: e.reply, question: e.clarification.question, options: e.clarification.options.length ? ` ${i18n.t('| 선택지: {{options}}', { options: e.clarification.options.map((o, i) => `${i + 1}.${o.label}`).join(', ') })}` : '' })
         : e.reply
       turns.push({ role: 'assistant', text: assistantText.slice(0, 1600), mode: e.mode })
     }
@@ -961,7 +964,7 @@ export function AiCommandBarShell<
         })
         const contextDigest = buildContextDigest()
         const payload: Record<string, unknown> = {
-          message: getLanguage() === 'en' ? `${text}\n\n(Write every user-facing text in English.)` : text,
+          message: i18n.language === 'en' ? `${text}\n\n(Write every user-facing text in English.)` : text,
           workspace_mode: workspaceMode,
           context_digest: contextDigest,
           conversation_history: history,
@@ -1020,7 +1023,7 @@ export function AiCommandBarShell<
 
         const validated = validateEnvelope(resp.plan)
         if (!validated.ok) {
-          throw new Error(`AI 응답 형식 오류: ${validated.error}`)
+          throw new Error(i18n.t('AI 응답 형식 오류: {{error}}', { error: validated.error }))
         }
         const planEnv = validated.envelope
         const meta = getEnvelopeMeta(planEnv)
@@ -1071,15 +1074,15 @@ export function AiCommandBarShell<
       if (err instanceof DOMException && err.name === 'AbortError' && !timedOut) {
         appendEntry(buildAiShellLogEntry({
           input: text,
-          envelope: makeReplyEnvelope('OA AI 요청을 취소했습니다.'),
+          envelope: makeReplyEnvelope(i18n.t('OA AI 요청을 취소했습니다.')),
           meta: { source: 'oa_ai', modelLabel },
           rawQueries: accumulatedQueries,
         }))
         return
       }
       const errMsg = timedOut
-        ? `OA AI 서버 응답 대기 시간(${Math.round(CLIENT_REQUEST_TIMEOUT_MS / 1000)}초)을 초과했습니다.`
-        : extractErrorMessage(err, 'OA AI 호출에 실패했습니다.')
+        ? i18n.t('OA AI 서버 응답 대기 시간({{count}}초)을 초과했습니다.', { count: Math.round(CLIENT_REQUEST_TIMEOUT_MS / 1000) })
+        : extractErrorMessage(err, i18n.t('OA AI 호출에 실패했습니다.'))
 
       if (timedOut || isTransientOaAiError(err)) {
         const localFallback = interpretLocal(text, latestClarification)
@@ -1254,7 +1257,7 @@ export function AiCommandBarShell<
           : {
               ...e,
               pendingConfirmations: e.pendingConfirmations.map((c, idx) =>
-                idx === actionIdx ? { ...c, status: 'cancelled', detail: '사용자가 취소했습니다.' } : c,
+                idx === actionIdx ? { ...c, status: 'cancelled', detail: i18n.t('사용자가 취소했습니다.') } : c,
               ),
             }
       )))
@@ -1277,7 +1280,7 @@ export function AiCommandBarShell<
             }
       )))
     } catch (err) {
-      const msg = extractErrorMessage(err, '실행 중 오류 발생')
+      const msg = extractErrorMessage(err, i18n.t('실행 중 오류 발생'))
       setEntries(prev => prev.map(e => (
         e.id !== entryId
           ? e
@@ -1356,10 +1359,10 @@ export function AiCommandBarShell<
   }
 
   const headerModeLabel = engineSource === 'oa_ai' && oaAiReady
-    ? `OA AI · ${selectedModelId || activeConnection?.model || '준비'}`
+    ? `OA AI · ${selectedModelId || activeConnection?.model || t('준비')}`
     : modelsInfo?.connections.length && !oaAiReady
       ? formatAiNoticeLabel(activeConnection?.credential_error || modelsInfo.notice)
-      : '로컬 엔진'
+      : t('로컬 엔진')
 
   return (
     <FloatingLegendPanel
@@ -1434,7 +1437,7 @@ export function AiCommandBarShell<
                 onClick={() => setEngineSource('local')}
               >
                 <Cpu size={11} aria-hidden="true" />
-                <span>로컬</span>
+                <span>{t('로컬')}</span>
               </button>
             </div>
 
@@ -1443,14 +1446,14 @@ export function AiCommandBarShell<
                 {modelsInfo && modelsInfo.connections.length > 1 && (
                   <select
                     className="fp-ai-model-select"
-                    aria-label="OA AI 연결 선택"
+                    aria-label={t('OA AI 연결 선택')}
                     value={selectedConnectionId}
                     disabled={busy}
                     onChange={e => setSelectedConnectionId(e.target.value)}
                   >
                     {modelsInfo.connections.map(conn => (
                       <option key={conn.id} value={conn.id} disabled={!conn.credential_ready}>
-                        {conn.label}{!conn.credential_ready ? ' (토큰 필요)' : ''}
+                        {conn.label}{!conn.credential_ready ? ` ${t('(토큰 필요)')}` : ''}
                       </option>
                     ))}
                   </select>
@@ -1458,7 +1461,7 @@ export function AiCommandBarShell<
                 {activeModelChoices.length > 0 && (
                   <select
                     className="fp-ai-model-select"
-                    aria-label="OA AI 모델 선택"
+                    aria-label={t('OA AI 모델 선택')}
                     value={selectedModelId}
                     disabled={busy}
                     onChange={e => setSelectedModelId(e.target.value)}
@@ -1477,7 +1480,7 @@ export function AiCommandBarShell<
                   onClick={() => setLocalFirstFastPath(v => !v)}
                 >
                   <Zap size={11} aria-hidden="true" />
-                  <span>로컬 우선</span>
+                  <span>{t('로컬 우선')}</span>
                 </button>
               </>
             )}
@@ -1486,8 +1489,8 @@ export function AiCommandBarShell<
               type="button"
               className="fp-ai-mini-btn"
               disabled={modelsLoading || busy}
-              title="OA AI 모델 목록 새로고침"
-              aria-label="OA AI 모델 목록 새로고침"
+              title={t('OA AI 모델 목록 새로고침')}
+              aria-label={t('OA AI 모델 목록 새로고침')}
               onClick={() => void loadOaModels()}
             >
               <RefreshCw size={11} className={modelsLoading ? 'spin' : undefined} aria-hidden="true" />
@@ -1511,7 +1514,7 @@ export function AiCommandBarShell<
                 type="button"
                 className="fp-ai-mini-btn"
                 disabled={!canRedo || busy}
-                title={redoTitle || '다시 실행 (Redo)'}
+                title={redoTitle || t('다시 실행 (Redo)')}
                 onClick={onRedo}
               >
                 <Redo2 size={12} aria-hidden="true" />
@@ -1521,7 +1524,7 @@ export function AiCommandBarShell<
               <button
                 type="button"
                 className="fp-ai-mini-btn"
-                title="대화 기록 비우기"
+                title={t('대화 기록 비우기')}
                 disabled={busy}
                 onClick={() => setEntries([])}
               >
@@ -1538,10 +1541,10 @@ export function AiCommandBarShell<
               type="button"
               className="fp-ai-chip"
               disabled={busy}
-              title={item.prompt}
+              title={dataText(item.prompt)}
               onClick={() => void handleSubmit(item.prompt)}
             >
-              {item.label}
+              {dataText(item.label)}
             </button>
           ))}
         </div>
@@ -1565,29 +1568,29 @@ export function AiCommandBarShell<
                 <article key={entry.id} className="fp-ai-entry">
                   <div className="fp-ai-entry-user">
                     <span className="fp-ai-entry-time">{entry.timestamp}</span>
-                    <span className="fp-ai-entry-prompt">{entry.input}</span>
+                    <span className="fp-ai-entry-prompt">{dataText(entry.input)}</span>
                     <span
                       className={`fp-ai-src-tag is-${entry.source}`}
                       title={[
-                        entry.reasoningAdjusted ? `속도 최적화: ${entry.reasoningAdjusted}` : null,
-                        entry.repaired ? '저성능 모델 출력 JSON 자동 보정됨' : null,
+                        entry.reasoningAdjusted ? t('속도 최적화: {{reasoningAdjusted}}', { reasoningAdjusted: entry.reasoningAdjusted }) : null,
+                        entry.repaired ? t('저성능 모델 출력 JSON 자동 보정됨') : null,
                       ].filter(Boolean).join(' · ') || undefined}
                     >
                       {entry.source === 'oa_ai'
                         ? `${entry.modelLabel || 'OA AI'}${entry.hopCount && entry.hopCount > 1 ? ` · ${entry.hopCount}hop` : ''}${telemetry ? ` · ${telemetry}` : ''}`
-                        : '로컬'}
+                        : t('로컬')}
                     </span>
                   </div>
 
-                  {entry.reply && <div className="fp-ai-entry-reply">{entry.reply}</div>}
+                  {entry.reply && <div className="fp-ai-entry-reply">{dataText(entry.reply)}</div>}
 
                   {clar && (
                     <div className={`fp-ai-clarify-card${entry.clarifyResolved ? ' is-resolved' : ''}`}>
                       <div className="fp-ai-clarify-head">
                         <HelpCircle size={13} aria-hidden="true" />
-                        <strong>추가 확인 필요 (역질문)</strong>
+                        <strong>{t('추가 확인 필요 (역질문)')}</strong>
                       </div>
-                      <p className="fp-ai-clarify-q">{clar.question}</p>
+                      <p className="fp-ai-clarify-q">{dataText(clar.question)}</p>
                       {clar.options.length > 0 && (
                         <div className="fp-ai-clarify-options">
                           {clar.options.map((opt, idx) => (
@@ -1599,14 +1602,14 @@ export function AiCommandBarShell<
                               onClick={() => void handleSelectClarifyOption(entry.id, opt)}
                             >
                               <span className="fp-ai-opt-num">{idx + 1}</span>
-                              <span>{opt.label}</span>
+                              <span>{dataText(opt.label)}</span>
                             </button>
                           ))}
                         </div>
                       )}
                       {clar.allowFreeText && !entry.clarifyResolved && (
                         <span className="fp-ai-clarify-hint">
-                          번호(예: 1번) 또는 아래 입력창에 직접 답변할 수 있습니다.
+                          {t('번호(예: 1번) 또는 아래 입력창에 직접 답변할 수 있습니다.')}
                         </span>
                       )}
                     </div>
@@ -1616,15 +1619,15 @@ export function AiCommandBarShell<
                     <div className="fp-ai-unsupported-card" role="note">
                       <div className="fp-ai-unsupported-head">
                         <Ban size={13} aria-hidden="true" />
-                        <strong>수행 불가</strong>
+                        <strong>{t('수행 불가')}</strong>
                         <span className="fp-ai-unsupported-badge">
-                          {UNSUPPORTED_REASON_LABELS[unsup.reasonCode] || '미지원'}
+                          {UNSUPPORTED_REASON_LABELS[unsup.reasonCode] || t('미지원')}
                         </span>
                       </div>
-                      <p className="fp-ai-unsupported-reason">{unsup.missingRequirement}</p>
+                      <p className="fp-ai-unsupported-reason">{dataText(unsup.missingRequirement)}</p>
                       {unsup.alternatives.length > 0 && (
                         <div className="fp-ai-alt-list">
-                          <span className="fp-ai-alt-label">대신 가능한 작업:</span>
+                          <span className="fp-ai-alt-label">{t('대신 가능한 작업:')}</span>
                           <div className="fp-ai-alt-btns">
                             {unsup.alternatives.map((alt, idx) => (
                               <button
@@ -1632,10 +1635,10 @@ export function AiCommandBarShell<
                                 type="button"
                                 className="fp-ai-alt-btn"
                                 disabled={busy}
-                                title={alt.prompt}
+                                title={dataText(alt.prompt)}
                                 onClick={() => void handleSubmit(alt.prompt)}
                               >
-                                {alt.label}
+                                {dataText(alt.label)}
                               </button>
                             ))}
                           </div>
@@ -1650,17 +1653,17 @@ export function AiCommandBarShell<
                         <span
                           key={`a-${idx}`}
                           className={`fp-ai-trace-chip ${item.status === 'confirm' ? 'is-confirm' : 'is-ok'}`}
-                          title={item.detail || item.label}
+                          title={dataText(item.detail) || dataText(item.label)}
                         >
                           {item.status === 'confirm'
                             ? <ShieldAlert size={11} aria-hidden="true" />
                             : <Check size={11} aria-hidden="true" />}
                           <span>
                             {item.preferDetail && item.detail
-                              ? item.detail
+                              ? dataText(item.detail)
                               : item.detail
-                                ? `${item.label}: ${item.detail}`
-                                : item.label}
+                                ? `${dataText(item.label)}: ${dataText(item.detail)}`
+                                : dataText(item.label)}
                           </span>
                         </span>
                       ))}
@@ -1668,10 +1671,10 @@ export function AiCommandBarShell<
                         <span
                           key={`s-${idx}`}
                           className="fp-ai-trace-chip is-skip"
-                          title={item.detail || item.label}
+                          title={dataText(item.detail) || dataText(item.label)}
                         >
                           <AlertTriangle size={11} aria-hidden="true" />
-                          <span>{item.detail ? `${item.label}: ${item.detail}` : item.label}</span>
+                          <span>{item.detail ? `${dataText(item.label)}: ${dataText(item.detail)}` : dataText(item.label)}</span>
                         </span>
                       ))}
                     </div>
@@ -1680,7 +1683,7 @@ export function AiCommandBarShell<
                   {entry.warnings && entry.warnings.length > 0 && (
                     <div className="fp-ai-warn-line">
                       <AlertTriangle size={11} aria-hidden="true" />
-                      <span>{entry.warnings.join(' · ')}</span>
+                      <span>{entry.warnings.map(w => dataText(w)).join(' · ')}</span>
                     </div>
                   )}
 
@@ -1689,8 +1692,8 @@ export function AiCommandBarShell<
                   {entry.queryCards.map((q, qIdx) => (
                     <div key={`q-${qIdx}`} className="fp-ai-query-card">
                       <div className="fp-ai-query-head">
-                        <strong>{q.title}</strong>
-                        <span>{q.summary}</span>
+                        <strong>{dataText(q.title)}</strong>
+                        <span>{dataText(q.summary)}</span>
                       </div>
                       {q.focusTargets && q.focusTargets.length > 0 && onFocusQueryTarget && (
                         <div className="fp-ai-focus-chips">
@@ -1700,7 +1703,7 @@ export function AiCommandBarShell<
                               type="button"
                               className="fp-ai-focus-btn"
                               onClick={() => onFocusQueryTarget(ft)}
-                              title="클릭하여 도면 해당 위치로 확대"
+                              title={t('클릭하여 도면 해당 위치로 확대')}
                             >
                               <Crosshair size={11} aria-hidden="true" />
                               <span>{ft.label}</span>
@@ -1727,11 +1730,11 @@ export function AiCommandBarShell<
                     <div key={`c-${cIdx}`} className={`fp-ai-confirm-card is-${conf.status}`}>
                       <div className="fp-ai-confirm-head">
                         <ShieldAlert size={13} aria-hidden="true" />
-                        <strong>확인 필요 (DB 반영 작업)</strong>
+                        <strong>{t('확인 필요 (DB 반영 작업)')}</strong>
                       </div>
                       <p className="fp-ai-confirm-desc">
                         {describeActionShort(conf.action)}
-                        {!canWrite && ' — 현재 읽기 전용 권한입니다.'}
+                        {!canWrite && ` ${t('— 현재 읽기 전용 권한입니다.')}`}
                       </p>
                       {conf.status === 'pending' ? (
                         <div className="fp-ai-confirm-btns">
@@ -1742,7 +1745,7 @@ export function AiCommandBarShell<
                             onClick={() => void handleConfirmTier2(entry.id, cIdx, true)}
                           >
                             <Check size={12} aria-hidden="true" />
-                            <span>확인 후 실행</span>
+                            <span>{t('확인 후 실행')}</span>
                           </button>
                           <button
                             type="button"
@@ -1751,18 +1754,18 @@ export function AiCommandBarShell<
                             onClick={() => void handleConfirmTier2(entry.id, cIdx, false)}
                           >
                             <X size={12} aria-hidden="true" />
-                            <span>취소</span>
+                            <span>{t('취소')}</span>
                           </button>
                         </div>
                       ) : (
-                        <div className="fp-ai-confirm-status">{conf.detail}</div>
+                        <div className="fp-ai-confirm-status">{dataText(conf.detail)}</div>
                       )}
                     </div>
                   ))}
 
                   {entry.capturedSnapshotDataUrl && (
                     <div className="fp-ai-shot-preview">
-                      <img src={entry.capturedSnapshotDataUrl} alt="캡처된 Floorplan 스냅샷" />
+                      <img src={entry.capturedSnapshotDataUrl} alt={t('캡처된 Floorplan 스냅샷')} />
                     </div>
                   )}
 
@@ -1775,7 +1778,7 @@ export function AiCommandBarShell<
                     >
                       {jsonOpen ? <ChevronDown size={11} aria-hidden="true" /> : <ChevronRight size={11} aria-hidden="true" />}
                       <Code2 size={11} aria-hidden="true" />
-                      <span>플랜 JSON</span>
+                      <span>{t('플랜 JSON')}</span>
                     </button>
                   </div>
 
@@ -1824,23 +1827,23 @@ export function AiCommandBarShell<
             <button
               type="button"
               className="fp-ai-send-btn is-stop"
-              title="진행 중인 OA AI 요청 중단"
-              aria-label="요청 중단"
+              title={t('진행 중인 OA AI 요청 중단')}
+              aria-label={t('요청 중단')}
               onClick={handleAbort}
             >
               <Square size={12} aria-hidden="true" />
-              <span>중단</span>
+              <span>{t('중단')}</span>
             </button>
           ) : (
             <button
               type="submit"
               className="fp-ai-send-btn"
               disabled={busy || !input.trim()}
-              title="실행 (Enter)"
-              aria-label="명령 실행"
+              title={t('실행 (Enter)')}
+              aria-label={t('명령 실행')}
             >
               {busy ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <CornerDownLeft size={14} aria-hidden="true" />}
-              <span>실행</span>
+              <span>{t('실행')}</span>
             </button>
           )}
         </form>

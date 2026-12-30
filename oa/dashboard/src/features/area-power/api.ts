@@ -1,6 +1,7 @@
 import { isLosslessNumber, parse, stringify } from 'lossless-json'
 import { z } from 'zod'
 import { formatKoDateTime } from '@/lib/utils'
+import i18n from '@/lib/i18n'
 
 export type Payload = Record<string, unknown>
 export interface Auth {
@@ -111,12 +112,12 @@ function exact(value: unknown): unknown {
 export const pretty = (value: unknown) => stringify(value, null, 2) || 'null'
 export function jsonObject(source: string): Payload {
   const result: unknown = parse(source)
-  if (!result || typeof result !== 'object' || Array.isArray(result) || isLosslessNumber(result)) throw new Error('JSON 객체를 입력하세요. 배열이나 단일 값은 허용되지 않습니다.')
+  if (!result || typeof result !== 'object' || Array.isArray(result) || isLosslessNumber(result)) throw new Error(i18n.t('JSON 객체를 입력하세요. 배열이나 단일 값은 허용되지 않습니다.'))
   return object(result)
 }
 export const revision = (value: unknown): number => {
   const result = Number(String(value))
-  if (!Number.isSafeInteger(result) || result < 1) throw new Error('유효한 row_version이 없습니다. 새로고침하세요.')
+  if (!Number.isSafeInteger(result) || result < 1) throw new Error(i18n.t('유효한 row_version이 없습니다. 새로고침하세요.'))
   return result
 }
 export function query(values: Record<string, string>): string {
@@ -126,7 +127,7 @@ export function query(values: Record<string, string>): string {
 export async function request<T>(auth: Auth, path: string, schema: z.ZodType<T>, body?: unknown, signal?: AbortSignal): Promise<T> {
   const source = await auth.request<string>(`/api/area-power${path}`, body === undefined ? undefined : stringify(body), true, signal)
   let value: unknown
-  try { value = source ? exact(parse(source)) : null } catch { throw new Error('Area/Power API 응답을 읽을 수 없습니다.') }
+  try { value = source ? exact(parse(source)) : null } catch { throw new Error(i18n.t('Area/Power API 응답을 읽을 수 없습니다.')) }
   const result = schema.safeParse(value)
   if (!result.success) {
     // Only the API route and top-level schema field: never response values,
@@ -134,7 +135,7 @@ export async function request<T>(auth: Auth, path: string, schema: z.ZodType<T>,
     const route = path.split('?')[0].replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, ':id')
     const issue = result.error.issues[0]
     const field = typeof issue.path[0] === 'string' ? issue.path[0] : 'response'
-    throw new Error(`Area · Power 비교 API 응답 형식이 맞지 않습니다. (${body === undefined ? 'GET' : 'POST'} /api/area-power${route} · ${field} · ${issue.code})`)
+    throw new Error(i18n.t('Area · Power 비교 API 응답 형식이 맞지 않습니다. ({{body}} /api/area-power{{route}} · {{field}} · {{code}})', { body: body === undefined ? 'GET' : 'POST', route, field, code: issue.code }))
   }
   return result.data
 }
@@ -221,7 +222,7 @@ export function formatCornerLabel(upload: Pick<Upload, 'process_label' | 'voltag
     upload.pex?.trim() || '',
   ].filter(Boolean)
   if (parts.length) return parts.join(' / ')
-  return 'Area 전용'
+  return i18n.t('Area 전용')
 }
 export const uploadName = (upload: Upload) => `${upload.execution_name || upload.original_filename || upload.filename || upload.id} · ${formatCornerLabel(upload)} · ${upload.id.slice(0, 8)}`
 // Match the backend's Decimal identity without converting PVT values to Number.

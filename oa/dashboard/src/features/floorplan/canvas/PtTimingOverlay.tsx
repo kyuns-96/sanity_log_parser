@@ -8,6 +8,7 @@ import {
   type SvgClipRect,
 } from './helpers'
 import type { CanvasTool } from './types'
+import { useTranslation } from 'react-i18next'
 
 export interface PtTimingOverlayProps {
   visiblePtPaths: ResolvedPtTimingPath[]
@@ -48,6 +49,7 @@ export function PtTimingOverlay({
   setPtPanelOpen,
   setFrontLegend,
 }: PtTimingOverlayProps) {
+  const { t } = useTranslation()
   const showClockPaths = Boolean(staCtrl?.showClockPaths)
   const heatmap = staCtrl?.heatmap ?? null
   const bundles = staCtrl?.bundles ?? []
@@ -104,7 +106,7 @@ export function PtTimingOverlay({
                 const angle = (Math.atan2(-b.y2 - cySvg, b.x2 - cx) * 180) / Math.PI
                 const strokeW = Math.min(10, 2.5 + Math.log2(Math.max(1, b.count)) * 1.4)
                 const color = b.worstSlackPs < -80 ? '#dc2626' : b.worstSlackPs < -20 ? '#ea580c' : '#d97706'
-                const lbl = `${b.count}건 · ${b.worstSlackPs}ps`
+                const lbl = t('{{count}}건 · {{worstSlackPs}}ps', { count: b.count, worstSlackPs: b.worstSlackPs })
                 const pillW = Math.max(58, lbl.length * 6.2 + 12)
                 return (
                   <g
@@ -125,7 +127,7 @@ export function PtTimingOverlay({
                     <g transform={screen(midX, -midY)}>
                       <rect x={-pillW / 2} y={-9} width={pillW} height={18} rx={9} fill={color} stroke="var(--fp-die)" strokeWidth={1.5} />
                       <text x={0} y={3.5} textAnchor="middle" className="fp-pt-badge-txt">{lbl}</text>
-                      <title>{`${b.fromLabel} → ${b.toLabel}\n위반 ${b.count}건 · WNS ${b.worstSlackPs} ps · TNS ${b.tnsPs} ps (${b.dominantScenario})`}</title>
+                      <title>{t('{{fromLabel}} → {{toLabel}}\n위반 {{count}}건 · WNS {{worstSlackPs}} ps · TNS {{tnsPs}} ps ({{dominantScenario}})', { fromLabel: b.fromLabel, toLabel: b.toLabel, count: b.count, worstSlackPs: b.worstSlackPs, tnsPs: b.tnsPs, dominantScenario: b.dominantScenario })}</title>
                     </g>
                   </g>
                 )
