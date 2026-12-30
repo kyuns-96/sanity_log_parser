@@ -262,6 +262,7 @@ function MetricTrendCard({
                   onMouseEnter={() => setHoveredIdx(p.idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
                 >
+                  <title>{`${p.ver.tag}${isBase ? ' (기준)' : ''} · ${p.ver.fullLabel}`}</title>
                   <rect
                     x={x - Math.max(18, plotW / Math.max(2, versions.length * 2))}
                     y={PAD_T - 8}
@@ -322,7 +323,7 @@ function MetricTrendCard({
           <div className="multi-trend-foot" aria-live="polite">
             {activePoint ? (
               <>
-                <span className="multi-trend-foot-ver">
+                <span className="multi-trend-foot-ver" title={activePoint.ver.fullLabel}>
                   <i style={{ background: activePoint.ver.color }} aria-hidden="true" />
                   <strong>{activePoint.ver.tag}</strong> {activePoint.ver.shortLabel}
                 </span>

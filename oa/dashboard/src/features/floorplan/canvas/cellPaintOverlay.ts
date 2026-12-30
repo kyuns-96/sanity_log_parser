@@ -64,7 +64,7 @@ export function highlightedEntryToFallbackCell(
   entry: ResolvedCellNameEntry,
   avgCellHeightUm: number,
 ): SelectedCellItem {
-  const ch = Math.max(0.4, avgCellHeightUm || 1.8)
+  const ch = Math.max(0.05, avgCellHeightUm > 0 ? avgCellHeightUm : 1.2)
   const cw = Number((ch * 1.4).toFixed(4))
   const centered = entry.anchor === 'center'
   return {

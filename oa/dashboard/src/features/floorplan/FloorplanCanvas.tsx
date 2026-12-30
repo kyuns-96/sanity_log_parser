@@ -800,6 +800,8 @@ export function FloorplanCanvas({
     onRequestRoutingPack?: () => void
     routingPackSummary?: RoutingPackSummary | null
     routingPackStore?: RoutingPackStore | null
+    cellPackStore: CellPackStore | null
+    scheduleCellPackRev: () => void
     avgCellHeightUm: number
   } | null>(null)
 
@@ -947,7 +949,7 @@ export function FloorplanCanvas({
     clearCellSelection, paintSelectedCells, unpaintSelectedCells, focusSelectedCells, focusCellsList,
     selectPaintedColorGroup, clearPaintedColorGroup, clearAllPaintedCells, clearFlylines,
     rulerObstacles, undo, redo, canWrite, downloadClientExport, onSelectCell, onRequestRoutingPack,
-    routingPackSummary, routingPackStore, avgCellHeightUm: cellPackStore?.avgCellHeightUm ?? 1.2,
+    routingPackSummary, routingPackStore, cellPackStore, scheduleCellPackRev, avgCellHeightUm: cellPackStore?.avgCellHeightUm ?? 1.2,
   }
 
   // Derived UI layout flags & z-indices

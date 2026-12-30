@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { type EffectiveMacroBox, type FloorplanScene } from '../floorplanApi'
 import { drawModuleDetailCanvas, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
-import type { CellPackStore } from '../cellPack'
+import type { CellPackStore, ChunkBlockMeta } from '../cellPack'
 import { CellPlacementRenderer, type CellHeatmapGpuOverlay, type CellHighlightLayer, type CellRenderMode, type CellVtColorOverlay } from '../cellGl'
 import { PinOverlayRenderer, type PinColorMode } from '../pinGl'
 import type { MatchedNetPinsSummary, PinPackStore } from '../pinPack'
@@ -377,7 +377,7 @@ export function useFloorplanPackGlRenderers({
         kind: highlightedCell.kind,
         anchor: highlightedCell.anchor,
       })
-      if (res.hit) {
+      if (res.hit && res.missingChunks.length === 0) {
         return {
           item: cellHitToSelectedCell(res.hit, highlightedCell),
           isExact: true,
@@ -444,6 +444,77 @@ export function useFloorplanPackGlRenderers({
     }
     setSelectionTruncated(false)
   }, [highlightedCell, highlightedCellResolution])
+
+  // Upgrade synthetic `name:...` fallback boxes in `selectedCells` / `paintedCells`
+  // (e.g. from schematic net/node selection or AI `cells.select` / `color.apply`) to their
+  // exact physical `DAFPCELL` geometry once covering chunks finish decoding.
+  useEffect(() => {
+    if (!cellPackStore) return
+    const pending = new Map<string, ResolvedCellNameEntry>()
+    for (const [key, item] of selectedCells) {
+      if (item.nodeId === -1 && item.resolvedName) pending.set(key, item.resolvedName)
+    }
+    for (const [key, item] of paintedCells) {
+      if (item.nodeId === -1 && item.resolvedName && !pending.has(key)) pending.set(key, item.resolvedName)
+    }
+    if (pending.size === 0) return
+
+    const resolved = new Map<string, SelectedCellItem>()
+    const missingByKey = new Map<string, ChunkBlockMeta>()
+    for (const [fallbackKey, entry] of pending) {
+      const res = cellPackStore.findCellByOrigin(entry.x, entry.y, {
+        preferredPath: entry.parentPath,
+        kind: entry.kind,
+        anchor: entry.anchor,
+      })
+      for (const mc of res.missingChunks) missingByKey.set(mc.key, mc)
+      if (res.hit && res.missingChunks.length === 0) {
+        resolved.set(fallbackKey, cellHitToSelectedCell(res.hit, entry))
+      }
+    }
+
+    if (missingByKey.size > 0) {
+      cellPackStore.ensureVisibleChunks(Array.from(missingByKey.values()), scheduleCellPackRev)
+    }
+    if (resolved.size === 0) return
+
+    setSelectedCells(prev => {
+      let changed = false
+      for (const fk of resolved.keys()) {
+        if (prev.has(fk)) { changed = true; break }
+      }
+      if (!changed) return prev
+      const next = new Map<string, SelectedCellItem>()
+      for (const [key, item] of prev) {
+        const exact = resolved.get(key)
+        if (exact) next.set(exact.key, exact)
+        else next.set(key, item)
+      }
+      return next
+    })
+
+    setPaintedCells(prev => {
+      let changed = false
+      for (const fk of resolved.keys()) {
+        if (prev.has(fk)) { changed = true; break }
+      }
+      if (!changed) return prev
+      const next = new Map<string, PaintedCellItem>()
+      for (const [key, item] of prev) {
+        const exact = resolved.get(key)
+        if (exact) {
+          next.set(exact.key, {
+            ...exact,
+            color: item.color,
+            ...(item.fillStyle ? { fillStyle: item.fillStyle } : {}),
+          })
+        } else {
+          next.set(key, item)
+        }
+      }
+      return next
+    })
+  }, [cellPackStore, cellPackRev, selectedCells, paintedCells, scheduleCellPackRev])
 
   const extraSelectedCell = useMemo<SelectedCellItem | null>(() => {
     if (!highlightedCell || selectedCells.size > 0) return null

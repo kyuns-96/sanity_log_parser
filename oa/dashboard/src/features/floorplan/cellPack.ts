@@ -510,6 +510,22 @@ export interface CellPackCellHit {
   moduleAreaUm2: number
 }
 
+export function computeTypicalCellHeightUm(
+  sizeTableDbu: readonly [number, number][],
+  dbu: number,
+): number {
+  if (!sizeTableDbu.length || !(dbu > 0)) return 1.5
+  const heights: number[] = []
+  for (let i = 0; i < sizeTableDbu.length; i++) {
+    const h = sizeTableDbu[i][1]
+    if (h > 0) heights.push(h)
+  }
+  if (!heights.length) return 1.5
+  heights.sort((a, b) => a - b)
+  const medianDbu = heights[(heights.length - 1) >> 1]
+  return Math.max(0.05, medianDbu / dbu)
+}
+
 export class CellPackStore {
   readonly index: CellPackIndex
   readonly hasCellKinds: boolean
@@ -520,6 +536,8 @@ export class CellPackStore {
   readonly hasKindVtRaster: boolean
   readonly hasKindDriveRaster: boolean
   readonly avgCellHeightUm: number
+  readonly maxCellWidthUm: number
+  readonly maxCellHeightUm: number
   readonly treeRoots: CellTreeNode[]
   readonly treeById: Map<number, CellTreeNode>
   readonly treeByPath: Map<string, CellTreeNode>
@@ -581,13 +599,16 @@ export class CellPackStore {
     this.hasKindVtRaster = Boolean(index.kind_vt_raster && index.kind_vt_raster.channels.length > 0 && index.kind_vt_raster.blocks.length > 0)
     this.hasKindDriveRaster = Boolean(index.kind_drive_raster && index.kind_drive_raster.channels.length > 0 && index.kind_drive_raster.blocks.length > 0)
     const sizes = index.size_table_dbu
-    if (sizes.length > 0) {
-      let sumH = 0
-      for (const [, h] of sizes) sumH += h
-      this.avgCellHeightUm = Math.max(0.05, (sumH / sizes.length) / index.dbu)
-    } else {
-      this.avgCellHeightUm = 1.5
+    this.avgCellHeightUm = computeTypicalCellHeightUm(sizes, index.dbu)
+    let maxW = 0
+    let maxH = 0
+    for (let i = 0; i < sizes.length; i++) {
+      const [w, h] = sizes[i]
+      if (w > maxW) maxW = w
+      if (h > maxH) maxH = h
     }
+    this.maxCellWidthUm = maxW > 0 && index.dbu > 0 ? maxW / index.dbu : this.avgCellHeightUm
+    this.maxCellHeightUm = maxH > 0 && index.dbu > 0 ? maxH / index.dbu : this.avgCellHeightUm
     this.parts = new PartBodyCache({
       frameSpec: CELL_PACK_FRAME_SPEC,
       fetchBytes,
@@ -2246,21 +2267,37 @@ export class CellPackStore {
     const dieDiagUm = Math.hypot((dx1 - dx0) * invDbu, (dy1 - dy0) * invDbu)
     const tolUm = Math.max(0.25, opts?.tolUm ?? Math.max(0.35, (dieDiagUm / 65535) * 3.5))
     const tol2 = tolUm * tolUm
+    const isCentered = opts?.anchor === 'center'
+    const exactTolUm = isCentered
+      ? Math.max(0.03, qUm * 1.6)
+      : Math.max(0.03, qUm * 1.6, (dieDiagUm / 65535) * 1.2)
+    const exactTol2 = exactTolUm * exactTolUm
 
-    const cxMin = Math.max(0, Math.floor(((xUm - tolUm) * dbu - dx0) / spanX) - 1)
+    const spanXUm = spanX * invDbu
+    const spanYUm = spanY * invDbu
+    const centerPadX = isCentered ? Math.min(spanXUm * 3, this.maxCellWidthUm * 0.5) : 0
+    const centerPadY = isCentered ? Math.min(spanYUm * 3, this.maxCellHeightUm * 0.5) : 0
+    const cxMin = Math.max(0, Math.min(
+      Math.floor(((xUm - tolUm) * dbu - dx0) / spanX) - 1,
+      Math.floor(((xUm - tolUm - centerPadX) * dbu - dx0) / spanX),
+    ))
     const cxMax = Math.min(gx - 1, Math.floor(((xUm + tolUm) * dbu - dx0) / spanX))
-    const cyMin = Math.max(0, Math.floor(((yUm - tolUm) * dbu - dy0) / spanY) - 1)
+    const cyMin = Math.max(0, Math.min(
+      Math.floor(((yUm - tolUm) * dbu - dy0) / spanY) - 1,
+      Math.floor(((yUm - tolUm - centerPadY) * dbu - dy0) / spanY),
+    ))
     const cyMax = Math.min(gy - 1, Math.floor(((yUm + tolUm) * dbu - dy0) / spanY))
     if (cxMin > cxMax || cyMin > cyMax) {
       return { hit: null, missingChunks: [] }
     }
 
+    const hasPrefPath = opts?.preferredPath !== undefined
     const prefPath = (opts?.preferredPath || '').trim()
     const sep = this.index.hier_separator || '/'
     const wantKindCode = opts?.kind === 'ff' ? 1 : opts?.kind === 'lat' ? 2 : opts?.kind === 'std' ? 0 : -1
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
-    const halfDbu = opts?.anchor === 'center' ? invDbu * 0.5 : 0
+    const halfDbu = isCentered ? invDbu * 0.5 : 0
 
     const preferredMissing: ChunkBlockMeta[] = []
     const fallbackMissing: ChunkBlockMeta[] = []
@@ -2288,11 +2325,12 @@ export class CellPackStore {
           const meta = metas[m]
           const tree = this.treeById.get(meta.nodeId)
           const nodePath = tree?.node.path ?? '(top)'
-          const pathMatch = Boolean(
-            prefPath
-            && nodePath !== '(top)'
-            && (prefPath === nodePath || prefPath.startsWith(`${nodePath}${sep}`) || nodePath.startsWith(`${prefPath}${sep}`)),
-          )
+          const pathMatch = prefPath
+            ? Boolean(
+                nodePath !== '(top)'
+                && (prefPath === nodePath || prefPath.startsWith(`${nodePath}${sep}`) || nodePath.startsWith(`${prefPath}${sep}`)),
+              )
+            : (hasPrefPath && nodePath === '(top)')
           const dec = this.chunkCache.get(meta.key)
           if (!dec) {
             if (!seenMissing.has(meta.key)) {
@@ -2323,7 +2361,8 @@ export class CellPackStore {
 
             const kindCode = hasKinds ? ((rawSid >> CELL_PACK_KIND_SHIFT) & 3) : 0
             const kindMatch = hasKinds && wantKindCode >= 0 && kindCode === wantKindCode
-            const score = (pathMatch ? 2 : 0) + (kindMatch ? 1 : 0)
+            const exactPos = d2 <= exactTol2
+            const score = (exactPos ? 4 : 0) + (pathMatch ? 2 : 0) + (kindMatch ? 1 : 0)
             if (!best || score > best.score || (score === best.score && d2 < best.d2)) {
               best = {
                 chunkKey: dec.key,
@@ -2347,7 +2386,9 @@ export class CellPackStore {
     // Prioritize chunks whose hierarchy matches `preferredPath` first so focusing a searched cell
     // on a 2.5M-instance die fetches 1-2 targeted chunks instead of dozens of unrelated modules.
     const missingChunks = best
-      ? (best.score >= 2 ? [] : preferredMissing)
+      ? (best.score >= 6
+          ? []
+          : (preferredMissing.length > 0 ? preferredMissing : (best.score >= 4 ? [] : fallbackMissing)))
       : (preferredMissing.length > 0 ? preferredMissing : fallbackMissing)
 
     if (!best) return { hit: null, missingChunks }

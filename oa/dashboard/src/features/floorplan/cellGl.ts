@@ -13,6 +13,7 @@ import {
   CELL_SCOPE_BIT_COMB,
   CELL_SCOPE_MASK_ALL,
   cellMatchesScopeMask,
+  computeTypicalCellHeightUm,
   type CellPackIndex,
   type CellPackStore,
   type ChunkBlockMeta,
@@ -392,14 +393,12 @@ export class CellPlacementRenderer {
     const wArr = new Float32Array(sizes.length)
     const hArr = new Float32Array(sizes.length)
     if (sizes.length > 0) {
-      let sumH = 0
       for (let i = 0; i < sizes.length; i++) {
         const s = sizes[i]
         wArr[i] = s[0] * invDbu
         hArr[i] = s[1] * invDbu
-        sumH += s[1]
       }
-      this.avgCellHeightUm = Math.max(0.05, (sumH / sizes.length) * invDbu)
+      this.avgCellHeightUm = computeTypicalCellHeightUm(sizes, index.dbu)
     } else {
       this.avgCellHeightUm = 1.5
     }
