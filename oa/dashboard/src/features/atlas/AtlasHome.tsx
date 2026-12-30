@@ -674,7 +674,7 @@ function PorAssignDialog({ project, block, initialVersion, onClose, onAssigned }
     }
   }
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}>
-    <DialogContent className="atlas-modal" showCloseButton={!busy}>
+    <DialogContent className="atlas-modal" showCloseButton={!busy} onInteractOutside={event => { if (busy || reason) event.preventDefault() }}>
       <DialogHeader>
         <DialogTitle>{block.name}의 PoR 지정</DialogTitle>
         <DialogDescription>VWP에서 업로드된 버전 중 기준 버전(PoR)을 선택합니다. Sanity 검토와 Area/Power 기준 프로젝트 참조에 공통 적용됩니다.</DialogDescription>
@@ -715,7 +715,7 @@ function CatalogForm({ kind, onClose, onCreated }: { kind: 'project' | 'block'; 
     finally { setBusy(false) }
   }
   const commonNameHint = '같은 프로젝트 이름은 같은 프로젝트이며, 같은 프로젝트의 같은 블록 이름은 기존 블록을 사용합니다. 앞뒤 공백만 제거하고 대소문자와 내부 공백은 구분합니다.'
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}><DialogContent className="atlas-modal" showCloseButton={!busy}><DialogHeader><DialogTitle>{kind === 'project' ? '공통 프로젝트 등록' : '공통 블록 등록'}</DialogTitle><DialogDescription>실제 공통 카탈로그에 저장합니다. 기존 분석 데이터와 인증 권한은 유지됩니다.</DialogDescription></DialogHeader><form onSubmit={submit}>
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}><DialogContent className="atlas-modal" showCloseButton={!busy} onInteractOutside={event => { if (busy || Object.values(fields).some(Boolean)) event.preventDefault() }}><DialogHeader><DialogTitle>{kind === 'project' ? '공통 프로젝트 등록' : '공통 블록 등록'}</DialogTitle><DialogDescription>실제 공통 카탈로그에 저장합니다. 기존 분석 데이터와 인증 권한은 유지됩니다.</DialogDescription></DialogHeader><form onSubmit={submit}>
     {kind === 'project' ? (
       <ProjectCreateFields
         autoFocus

@@ -28,7 +28,7 @@ import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
-import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanCellCompositionData, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import type {
   InstanceStdUtilResult,
@@ -147,6 +147,7 @@ export interface FloorplanWorkspaceGridViewProps {
   dbLoadingLabel: string
   handlePaneCameraChange: (sourcePaneId: string, cam: CanvasCameraSnapshot) => void
   handleCanvasViewStateChange: (st: CanvasViewState) => void
+  initialLayers: Partial<Record<import('../canvas/types').CanvasLayerKey, boolean>>
   viewerTabItems: ViewerTabItem[]
   activeViewerTabId: string
   pendingViewerTabId: string | null
@@ -354,9 +355,11 @@ export interface FloorplanWorkspaceGridViewProps {
   handleRemoveCustomView: (viewId: string) => void
   handleUpdateCustomViewCaption: (viewId: string, caption: string) => void
   handleSaveReview: () => Promise<void>
+  reviewDirty: boolean
   openPublishDialog: () => void
   detailLoadSeq: number
   onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
+  cellComposition?: FloorplanCellCompositionData | null
   ppaContext?: FloorplanPpaContext | null
   onHighlightPpaFindings?: (verdicts?: string[]) => void
   onOpenPpaSplitCompare?: () => void
@@ -470,6 +473,7 @@ export function FloorplanWorkspaceGridView({
   dbLoadingLabel,
   handlePaneCameraChange,
   handleCanvasViewStateChange,
+  initialLayers,
   viewerTabItems,
   activeViewerTabId,
   pendingViewerTabId,
@@ -668,9 +672,11 @@ export function FloorplanWorkspaceGridView({
   handleRemoveCustomView,
   handleUpdateCustomViewCaption,
   handleSaveReview,
+  reviewDirty,
   openPublishDialog,
   detailLoadSeq,
   onTopBusResolvedColors,
+  cellComposition = null,
   ppaContext = null,
   onHighlightPpaFindings,
   onOpenPpaSplitCompare,
@@ -1040,6 +1046,7 @@ export function FloorplanWorkspaceGridView({
                       </DropdownMenu.Root>
                     ) : undefined}
                     onViewStateChange={handleCanvasViewStateChange}
+                    initialLayers={initialLayers}
                     viewerTabs={viewerTabItems}
                     activeViewerTabId={activeViewerTabId}
                     pendingViewerTabId={pendingViewerTabId}
@@ -1085,6 +1092,8 @@ export function FloorplanWorkspaceGridView({
                     onColorByChange={setColorBy}
                     ahbHighlightInsts={ahbHighlightInsts}
                     userBounds={userBounds}
+                    onUserBoundsChange={setUserBounds}
+                    versionKey={detail.fp_version.id}
                     boundAnalyses={boundAnalyses}
                     boundStdUtils={boundStdUtils}
                     stdUtilContext={stdUtilContext}
@@ -1395,6 +1404,7 @@ export function FloorplanWorkspaceGridView({
               onBlockageDrawKindChange={isSecondaryFocused ? undefined : setBlockageDrawKind}
               onEnsureHaloLayerOn={isSecondaryFocused ? undefined : handleEnsureHaloLayerOn}
               metrics={isSecondaryFocused ? focusedSecondaryBinding!.metrics : (detail?.metrics || null)}
+              cellComposition={isSecondaryFocused ? (focusedSecondaryBinding!.cellComposition ?? null) : cellComposition}
               ppaContext={isSecondaryFocused ? null : ppaContext}
               onHighlightPpaFindings={isSecondaryFocused ? undefined : onHighlightPpaFindings}
               onOpenPpaSplitCompare={isSecondaryFocused ? undefined : onOpenPpaSplitCompare}
@@ -1473,6 +1483,7 @@ export function FloorplanWorkspaceGridView({
               onRemoveCustomView={handleRemoveCustomView}
               onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
               onSaveReview={handleSaveReview}
+              reviewDirty={reviewDirty}
               onOpenConfluence={openPublishDialog}
               detailLoadSeq={isSecondaryFocused ? focusedSecondaryBinding!.detailLoadSeq : detailLoadSeq}
               canWrite={isSecondaryFocused ? false : canWrite}

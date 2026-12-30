@@ -95,7 +95,7 @@
 
 .fp-sch-hit-kind {
   flex: 0 0 auto;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
@@ -475,7 +475,7 @@
 
 .fp-sch-np-kind {
   flex: 0 0 auto;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   padding: 1px 4px;
   border-radius: 4px;
@@ -533,7 +533,7 @@
 }
 
 .fp-sch-net-tag {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 4px;
@@ -560,7 +560,7 @@
 
 .fp-sch-kind-pill {
   flex: 0 0 auto;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
@@ -679,7 +679,7 @@
 
 .fp-sch-pin-main em {
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--sch-amber-fg);
 }
@@ -689,7 +689,7 @@
   border-left: 1px solid var(--sch-line-soft);
   background: var(--sch-sky-bg);
   color: var(--sch-sky-fg);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   padding: 0 5px;
   cursor: pointer;
@@ -840,7 +840,7 @@
 .fp-sch-pe-dir {
   flex: 0 0 26px;
   text-align: center;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 800;
   padding: 1px 3px;
   border-radius: 3px;
@@ -891,7 +891,7 @@
 .fp-sch-pe-pinbtn em {
   flex: 0 0 auto;
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--sch-amber-fg);
 }

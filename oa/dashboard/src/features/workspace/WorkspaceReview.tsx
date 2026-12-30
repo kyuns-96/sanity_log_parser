@@ -1,3 +1,4 @@
+import { shortcutKey } from '@/lib/shortcuts'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, BookOpen, Check, CircleHelp, History, LoaderCircle, RefreshCw, Sparkles, UserRound, Zap } from 'lucide-react'
 import { StableLabel } from '@/components/ui/stable-label'
@@ -144,7 +145,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const acceptKey = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!onAdvance) return
-    function onKeyDown(e: KeyboardEvent) { if (e.key.toLowerCase() === 'a' && !isTypingTarget(e) && acceptKey.current) { e.preventDefault(); acceptKey.current() } }
+    function onKeyDown(e: KeyboardEvent) { if (shortcutKey(e) === 'a' && !isTypingTarget(e) && acceptKey.current) { e.preventDefault(); acceptKey.current() } }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [!!onAdvance])

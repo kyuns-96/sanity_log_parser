@@ -82,9 +82,19 @@ def build_card(view, item: Item, context, thresholds: Thresholds) -> dict:
     power = _metric(view, group, POWER_TOTAL, eps=power_eps, root_ref=power_root)
     area.update(metric=AREA, logic=_metric(view, group, 'logic_area', eps=area_eps, root_ref=area_root),
                 total=_metric(view, group, 'total_area'), sram=_metric(view, group, 'sram_area'))
+    comb_a = _metric(view, group, 'comb_area')
+    seq_a = _metric(view, group, 'seq_area')
+    if comb_a.get('current') is not None or comb_a.get('baseline') is not None:
+        area['comb'] = comb_a
+    if seq_a.get('current') is not None or seq_a.get('baseline') is not None:
+        area['seq'] = seq_a
     if context['power']['analyzed']:
         for part in ('internal', 'switching', 'leakage'):
             power[f'{part}_delta'] = _metric(view, group, f'pwr_all_{part}_mw')['delta']
+        for sub_grp in ('comb', 'seq', 'cts'):
+            sub_p = _metric(view, group, f'pwr_{sub_grp}_total_mw')
+            if sub_p.get('current') is not None or sub_p.get('baseline') is not None:
+                power[sub_grp] = sub_p
     else:
         power = {'excluded': context['power']['reason']}
     if not context['area']['analyzed']:

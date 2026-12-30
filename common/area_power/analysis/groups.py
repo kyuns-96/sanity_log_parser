@@ -9,10 +9,14 @@ import json
 from typing import Any
 
 from common.area_power.csv_input import (
+    ALL_POWER_FIELDS as POWER,
     CELL_GROUPS as CATEGORIES,
     DRIVE_NAMES as DRIVE,
     LEGACY_DRIVE_NAMES as LEGACY_DRIVE,
-    POWER_FIELDS as POWER,
+    SPLIT_CELL_GROUPS,
+    SPLIT_DRIVE_PCT_FIELDS,
+    SPLIT_STRUCT_BASE_FIELDS,
+    SPLIT_VTH_PCT_FIELDS,
     SUB1X_DRIVE_NAMES as SUB1X_DRIVES,
     VTH_NAMES as VT,
     parse_csv,
@@ -34,8 +38,16 @@ VTH_GROUP_MEMBERS = {
     'vt_lvt_all_pct': ('vt_lvt_pct', 'vt_lvt_llp_pct'),
     'vt_rvt_all_pct': ('vt_rvt_pct', 'vt_rvt_llp_pct'),
     'vt_hvt_all_pct': ('vt_hvt_pct', 'vt_hvt_llp_pct'),
+    'comb_vt_slvt_all_pct': ('comb_vt_slvt_pct', 'comb_vt_slvt_llp_pct'),
+    'comb_vt_lvt_all_pct': ('comb_vt_lvt_pct', 'comb_vt_lvt_llp_pct'),
+    'comb_vt_rvt_all_pct': ('comb_vt_rvt_pct', 'comb_vt_rvt_llp_pct'),
+    'comb_vt_hvt_all_pct': ('comb_vt_hvt_pct', 'comb_vt_hvt_llp_pct'),
+    'seq_vt_slvt_all_pct': ('seq_vt_slvt_pct', 'seq_vt_slvt_llp_pct'),
+    'seq_vt_lvt_all_pct': ('seq_vt_lvt_pct', 'seq_vt_lvt_llp_pct'),
+    'seq_vt_rvt_all_pct': ('seq_vt_rvt_pct', 'seq_vt_rvt_llp_pct'),
+    'seq_vt_hvt_all_pct': ('seq_vt_hvt_pct', 'seq_vt_hvt_llp_pct'),
 }
-VTH_GROUP_METRICS = tuple(f'{name}_pct' for name in VTH_GROUP_NAMES)
+VTH_GROUP_METRICS = tuple(VTH_GROUP_MEMBERS.keys())
 DRIVE_GROUP_NAMES = ('drv_sub1x', 'drv_d1_d3', 'drv_d4_plus')
 DRIVE_GROUP_MEMBERS = {
     'drv_sub1x_pct': ('drv_D0P5_pct', 'drv_D0P7_pct'),
@@ -43,8 +55,25 @@ DRIVE_GROUP_MEMBERS = {
     'drv_d4_plus_pct': ('drv_D4_pct', 'drv_D5_pct', 'drv_D6_pct', 'drv_D7_pct', 'drv_D8_pct', 'drv_D10_pct', 'drv_D12_pct', 'drv_D14_pct', 'drv_D16_pct'),
 }
 DRIVE_GROUP_METRICS = tuple(f'{name}_pct' for name in DRIVE_GROUP_NAMES)
-STD_UTIL_METRICS = ('std_util_pct', 'std_self_util_pct')
-STRUCTURAL = tuple(f'{c}_{s}' for c in CATEGORIES for s in ('cells', 'area')) + ('cts_area_pct',) + tuple(f'{c}_{s}' for c in VT + DRIVE for s in ('cnt', 'pct'))
+STD_UTIL_METRICS = (
+    'std_util_pct',
+    'std_self_util_pct',
+    'fp_comb_util_pct',
+    'fp_ff_util_pct',
+    'fp_comb_area',
+    'fp_ff_area',
+    'fp_ff_area_pct',
+)
+SPLIT_DERIVED_PCT_METRICS = ('comb_area_pct', 'seq_area_pct')
+STRUCTURAL = (
+    tuple(f'{c}_{s}' for c in CATEGORIES for s in ('cells', 'area'))
+    + ('cts_area_pct',)
+    + SPLIT_STRUCT_BASE_FIELDS
+    + SPLIT_DERIVED_PCT_METRICS
+    + tuple(f'{c}_{s}' for c in VT + DRIVE for s in ('cnt', 'pct'))
+    + SPLIT_VTH_PCT_FIELDS
+    + SPLIT_DRIVE_PCT_FIELDS
+)
 QUALITY = ('vth_unclassified_cnt', 'drive_unclassified_cnt')
 DISTRIBUTIONS = ('vth_distribution_change', 'drive_distribution_change')
 METRICS = STRUCTURAL + VTH_GROUP_METRICS + DRIVE_GROUP_METRICS + STD_UTIL_METRICS + QUALITY + DISTRIBUTIONS + POWER

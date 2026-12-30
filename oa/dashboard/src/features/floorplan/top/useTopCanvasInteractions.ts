@@ -1,3 +1,4 @@
+import { shortcutKey } from '@/lib/shortcuts'
 import {
   useCallback,
   useEffect,
@@ -1025,13 +1026,13 @@ export function useTopCanvasInteractions(params: {
         e.preventDefault()
         return
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === 'z') {
         e.preventDefault()
         if (e.shiftKey) onRedo()
         else onUndo()
         return
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+      if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === 'a') {
         e.preventDefault()
         const allNames = planRef.current.subblocks.map(s => s.inst_name)
         onSelectedSetChange(new Set(allNames), allNames[0] || '')
@@ -1072,16 +1073,16 @@ export function useTopCanvasInteractions(params: {
         return
       }
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (e.key === 'f' || e.key === 'F' || e.code === 'KeyF') {
+        if (shortcutKey(e) === 'f') {
           fitView()
-        } else if (e.key === 'k' || e.key === 'K') {
+        } else if (shortcutKey(e) === 'k') {
           if (e.shiftKey) {
             onRulersChange([])
             resetRulerDraft()
           } else {
             onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')
           }
-        } else if ((e.key === 'r' || e.key === 'R') && (tool === 'place' || tool === 'polygon') && anySelectedUnlocked) {
+        } else if (shortcutKey(e) === 'r' && (tool === 'place' || tool === 'polygon') && anySelectedUnlocked) {
           updateSelectedOrient(o => (e.shiftKey ? rotateOrient90(o) : rotateOrientCw90(o)))
         } else if (
           e.key === 'ArrowLeft' ||

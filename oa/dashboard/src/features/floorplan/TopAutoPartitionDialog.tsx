@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CheckCircle2, Layers, Play, RefreshCw, Sparkles, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
 import {
   runTopAutoPartition,
@@ -46,8 +47,6 @@ export function TopAutoPartitionDialog({
   const [err, setErr] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  if (!open) return null
-
   const candidates = lastResult?.candidates ?? []
 
   async function handleRun() {
@@ -86,14 +85,14 @@ export function TopAutoPartitionDialog({
   }
 
   return (
-    <div className="fp-ap-modal-backdrop" role="dialog" aria-modal="true" aria-label="TOP 자동 파티셔닝 & L자 직교 Shaping">
-      <div className="fp-ap-modal">
+    <Dialog open={open} onOpenChange={next => { if (!next) onClose() }}>
+      <DialogContent className="fp-ap-modal" showCloseButton={false} aria-describedby={undefined}>
         <header className="fp-ap-header">
           <div className="fp-ap-title">
             <Layers size={15} />
-            <span>TOP Sub-block Partitioning & L-Shape Shaping (TritonPart · RPolyPlan · WISP)</span>
+            <DialogTitle asChild><span>TOP Sub-block Partitioning & L-Shape Shaping (TritonPart · RPolyPlan · WISP)</span></DialogTitle>
           </div>
-          <button type="button" className="fp-ap-icon-btn" onClick={onClose}><X size={15} /></button>
+          <button type="button" className="fp-ap-icon-btn" aria-label="닫기" onClick={onClose}><X size={15} /></button>
         </header>
 
         <div className="fp-ap-modal-body">
@@ -165,7 +164,7 @@ export function TopAutoPartitionDialog({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

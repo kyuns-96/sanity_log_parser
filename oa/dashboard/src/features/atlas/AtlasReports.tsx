@@ -105,7 +105,7 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
     void navigateDashboard(target.pathname + target.search, auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : 'Sanity 검토를 열지 못했습니다.'))
   }
   return <main className="workspace" id="workspace-main" tabIndex={-1}>
-    <div className="page-heading"><div><h1>Sanity 수신 대장</h1><p>선택한 버전에 수신된 보고서</p></div><div className="heading-actions"><Button variant="outline" onClick={() => setRefresh(value => value + 1)} disabled={loading || !projectId || !blockId || !versionId}><RefreshCw className={loading ? 'spin' : ''} />새로고침</Button><Button variant="outline" onClick={onLegacy}>기존 접수 실행 검토</Button></div></div>
+    <div className="page-heading"><div><h1>Sanity 수신 대장</h1><p>선택한 버전에 수신된 보고서</p></div><div className="heading-actions"><Button variant="outline" onClick={onLegacy}>기존 접수 실행 검토</Button><Button variant="outline" onClick={() => setRefresh(value => value + 1)} disabled={loading || !projectId || !blockId || !versionId}><RefreshCw className={loading ? 'spin' : ''} />새로고침</Button></div></div>
     <ScopeFilters />
     {error && <p className="error-banner" role="alert">{error}</p>}
     {!projectId || !blockId || !versionId ? <Empty>위에서 프로젝트·블록·NET_VER·REVISION을 선택하면 해당 버전에 수신된 로그를 조회합니다.</Empty> : loading ? <LoadingDetail /> : error ? null : <>

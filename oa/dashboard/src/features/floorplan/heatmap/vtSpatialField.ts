@@ -3,8 +3,8 @@
  * and Real-Time Target-LVT Shaded Heatmap Rasterizer (`computeUnifiedVtMap`).
  */
 
-import type { CellPackStore } from '../cellPack'
-import type { ComputedDensityMap } from '../densityMap'
+import type { CellPackKindVtChannelName, CellPackStore } from '../cellPack'
+import type { ComputedDensityMap, HeatmapCellScope } from '../densityMap'
 import type { FloorplanMetricsData, FloorplanScene } from '../floorplanApi'
 import {
   buildCsvVtSixLookup,
@@ -36,6 +36,8 @@ export interface PreparedVtSpatialField {
   allCellNodeIdsLen: number
   coverageRev: number
   loadedVtRasterCount: number
+  loadedKindVtRasterCount: number
+  cellScope: HeatmapCellScope
   metrics: FloorplanMetricsData | null | undefined
   splitLlpMatters: boolean
   splitLlpPref: boolean
@@ -122,9 +124,11 @@ export function getOrPrepareVtSpatialField(
   allCellNodeIds: number[],
   metrics: FloorplanMetricsData | null | undefined,
   splitLlp: boolean,
+  cellScope: HeatmapCellScope = 'all',
 ): PreparedVtSpatialField | null {
   const coverageRev = cellPackStore?.coverageRev ?? 0
   const loadedVtRasterCount = cellPackStore?.loadedVtRasterCount ?? 0
+  const loadedKindVtRasterCount = cellPackStore?.loadedKindVtRasterCount ?? 0
   for (let i = 0; i < vtSpatialFieldCache.length; i++) {
     const entry = vtSpatialFieldCache[i]
     if (
@@ -134,6 +138,8 @@ export function getOrPrepareVtSpatialField(
       && entry.allCellNodeIdsLen === allCellNodeIds.length
       && entry.coverageRev === coverageRev
       && entry.loadedVtRasterCount === loadedVtRasterCount
+      && entry.loadedKindVtRasterCount === loadedKindVtRasterCount
+      && entry.cellScope === cellScope
       && entry.metrics === metrics
       && (!entry.splitLlpMatters || entry.splitLlpPref === splitLlp)
     ) {
@@ -290,6 +296,8 @@ export function getOrPrepareVtSpatialField(
       allCellNodeIdsLen: allCellNodeIds.length,
       coverageRev,
       loadedVtRasterCount,
+      loadedKindVtRasterCount,
+      cellScope,
       metrics,
       splitLlpMatters,
       splitLlpPref: splitLlp,
@@ -404,10 +412,15 @@ export function getOrPrepareVtSpatialField(
     )
   }
 
-  // Path 0 (v3 priority): Native square-physical-pixel Vth raster from `DAFPCELL` v3 (`index.vt_raster`).
-  const vtRasterIndex = cellPackStore?.index.vt_raster ?? null
-  if (cellPackStore?.isVtRasterReady && vtRasterIndex) {
-    const idx = cellPackStore.index
+  // Path 0 (v3 priority): Native square-physical-pixel Vth raster from `DAFPCELL` v3 (`index.vt_raster` or scoped `index.kind_vt_raster`).
+  const wantKindVtPrefix: 'comb' | 'ff' | null =
+    cellScope === 'comb' ? 'comb' : (cellScope === 'ff' || cellScope === 'seq') ? 'ff' : null
+  const useKindVtRaster = Boolean(wantKindVtPrefix && cellPackStore?.isKindVtRasterReady && cellPackStore.index.kind_vt_raster)
+  const vtRasterIndex = useKindVtRaster
+    ? (cellPackStore?.index.kind_vt_raster ?? null)
+    : (cellPackStore?.index.vt_raster ?? null)
+  if ((useKindVtRaster || cellPackStore?.isVtRasterReady) && vtRasterIndex) {
+    const idx = cellPackStore!.index
     const [vw, vh] = vtRasterIndex.raster
     const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
     const invDbu = 1 / idx.dbu
@@ -428,7 +441,9 @@ export function getOrPrepareVtSpatialField(
       chName: 'lvt' | 'lvt_llp' | 'rvt' | 'rvt_llp' | 'hvt' | 'hvt_llp' | 'slvt' | 'slvt_llp' | 'other',
       dst: Float32Array | null,
     ): boolean => {
-      const blk = cellPackStore.getVtRasterChannel(chName)
+      const blk = useKindVtRaster && wantKindVtPrefix
+        ? cellPackStore!.getKindVtRasterChannel(`${wantKindVtPrefix}_${chName}` as CellPackKindVtChannelName)
+        : cellPackStore!.getVtRasterChannel(chName)
       if (!blk) return false
       let anyNonZero = false
       for (let py = 0; py < blk.bh; py++) {
@@ -928,10 +943,11 @@ export function computeUnifiedVtMap(
   vtTargetLvtPct?: number | null,
   vtSplitLlp = false,
   vtFocusClass: VtFocusClass = 'all',
+  cellScope: HeatmapCellScope = 'all',
 ): ComputedDensityMap | null {
   if (typeof document === 'undefined') return null
   const splitLlp = Boolean(vtSplitLlp)
-  const field = getOrPrepareVtSpatialField(scene, cellPackStore, allCellNodeIds, metrics, splitLlp)
+  const field = getOrPrepareVtSpatialField(scene, cellPackStore, allCellNodeIds, metrics, splitLlp, cellScope)
   if (!field) return null
 
   const { targetPct, nearPct, hiPct, isCustomTarget } = computeVtTargetThresholds(vtTargetLvtPct)

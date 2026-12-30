@@ -33,7 +33,6 @@ export interface TopBusPaneViewProps {
 }
 
 const NOOP = () => {}
-const NOOP_ASYNC = async () => {}
 
 function normIdent(s: string | null | undefined): string {
   return (s || '').trim().toLowerCase()
@@ -364,7 +363,7 @@ export function TopBusPaneView({
         canWrite={false}
         isDirty={false}
         savingPlan={false}
-        onSavePlan={NOOP_ASYNC}
+        onSavePlan={async () => false}
         onPreviewPlanChange={NOOP}
         onCommitPlanChange={NOOP}
         canUndo={false}

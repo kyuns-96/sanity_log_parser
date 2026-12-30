@@ -1,10 +1,8 @@
 .tm-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 24px 32px;
-  max-width: 1760px;
-  margin: 0 auto;
+  gap: 12px;
+  padding: 18px 30px 32px;
   width: 100%;
 }
 
@@ -12,7 +10,7 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
 }
 
@@ -23,12 +21,13 @@
   flex-wrap: wrap;
 }
 
+.tm-page > .atlas-scope { margin-bottom: 0; }
+
 .tm-title-row h1 {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 1.3rem;
+  font-size: 22px;
+  line-height: 1.35;
   font-weight: 700;
+  letter-spacing: -.03em;
   margin: 0;
 }
 
@@ -69,8 +68,10 @@
 }
 
 .tm-val-ok { color: #15803d; font-weight: 600; }
-.tm-val-warn { color: #d97706; font-weight: 600; }
+.tm-val-warn { color: var(--warning); font-weight: 600; }
 .tm-val-crit { color: #dc2626; font-weight: 700; }
+:root[data-theme='dark'] :is(.tm-val-ok, .tm-spec-pass) { color: var(--success); }
+:root[data-theme='dark'] :is(.tm-val-crit, .tm-spec-fail, .tm-error-banner) { color: var(--danger); }
 .tm-val-muted { color: var(--muted-foreground, #64748b); }
 
 .tm-error-banner {

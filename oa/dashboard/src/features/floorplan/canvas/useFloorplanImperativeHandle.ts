@@ -1,5 +1,5 @@
 import { useEffect, type MutableRefObject } from 'react'
-import { normalizeOffsetMap, type ConnectivityPackSummary, type FlylineDirection, type FlylineMode, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
+import { normalizeOffsetMap, type ConnectivityPackSummary, type FlylineDirection, type FlylineMode, type NetRoutePackSummary } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
 import { type CtsClockLongestPath } from './ctsLongestPath'
 import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from '../netRoutePack'
@@ -7,7 +7,7 @@ import { type PinColorMode } from '../pinGl'
 import type { InstanceTerritoryMode } from '../stdUtilization'
 import type { MatchedNetPin, MatchedNetPinsSummary } from '../pinPack'
 import { type RoutingPackStore, type RoutingPackSummary } from '../routingPack'
-import { DEFAULT_VT_TARGET_LVT_PCT, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
+import { DEFAULT_VT_TARGET_LVT_PCT, normalizeDensityMapMode, normalizeHeatmapCellScope, type DensityMapMode, type DriveFocusBucket, type HeatmapCellScope, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { buildRulerObstacles, explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
@@ -28,7 +28,7 @@ export interface UseFloorplanImperativeHandleParams {
   applyGenRef: import("react").RefObject<number>
   suppressViewSyncRef: import("react").RefObject<boolean>
   setLayers: import("react").Dispatch<import("react").SetStateAction<Record<CanvasLayerKey, boolean>>>
-  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; connectivityPackSummary: ConnectivityPackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact", fit?: { fallbackBbox: [number, number, number, number] | null }) => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; clearFlylines: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => void; redo: () => void; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; cellPackStore: CellPackStore | null; scheduleCellPackRev: () => void; avgCellHeightUm: number; } | null>
+  canvasOpsRef: import("react").RefObject<{ ctsLongestPaths: readonly CtsClockLongestPath[]; fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void; netRoutePackSummary: NetRoutePackSummary | null | undefined; connectivityPackSummary: ConnectivityPackSummary | null | undefined; netRouteBuffer: NetRouteRenderBuffer | null; netRouteCanRunDiff: boolean; runNetRouteSearch: (overrideQuery?: string, overrideKind?: "prefix" | "exact", fit?: { fallbackBbox: [number, number, number, number] | null }) => void; matchedNetPinsSummary: MatchedNetPinsSummary | null; focusMatchedPin: (mp: MatchedNetPin) => void; clearCellSelection: (syncExternal?: boolean) => void; paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void; unpaintSelectedCells: () => void; focusSelectedCells: () => void; focusCellsList: (items: Iterable<SelectedCellItem>) => void; selectPaintedColorGroup: (color: string, focus?: boolean) => void; clearPaintedColorGroup: (color: string) => void; clearAllPaintedCells: () => void; clearFlylines: () => void; rulerObstacles: ReturnType<typeof buildRulerObstacles>; undo: () => string; redo: () => string; canWrite: boolean; downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void; onSelectCell?: (entry: ResolvedCellNameEntry | null) => void; onRequestRoutingPack?: () => void; routingPackSummary?: RoutingPackSummary | null; routingPackStore?: RoutingPackStore | null; cellPackStore: CellPackStore | null; scheduleCellPackRev: () => void; avgCellHeightUm: number; } | null>
   setDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
   setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
   setCellLabelMode: import("react").Dispatch<import("react").SetStateAction<CellLabelMode>>
@@ -41,7 +41,8 @@ export interface UseFloorplanImperativeHandleParams {
   suppressCameraBroadcastRef: import("react").RefObject<boolean>
   centerX: number
   centerY: number
-  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; driveRelativeScale: boolean; driveExcludeClock: boolean; driveShowHotspots: boolean; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; staCtrl: FloorplanStaController; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; utilProbeCount: number; utilInspectInstancePath: string | null; utilTerritoryMode: InstanceTerritoryMode; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; flylineEnabled: boolean; flylineMode: FlylineMode; flylineDirection: FlylineDirection; flylineMaxFanout: number; flylineMaxDepth: number; flylineBundleByModule: boolean; flylineMinDistanceUm: number; flylinePinnedTargets: string[] | null; flylineShownLines: number; flylineFaninCount: number; flylineFanoutCount: number; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; setVtTargetDraftPct: (next: number | null) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
+  canvasAuxRef: import("react").RefObject<{ heatmapCellScope: HeatmapCellScope; hasKindRatioData: boolean; vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; driveRelativeScale: boolean; driveExcludeClock: boolean; driveShowHotspots: boolean; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; staCtrl: FloorplanStaController; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; utilProbeCount: number; utilInspectInstancePath: string | null; utilTerritoryMode: InstanceTerritoryMode; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; flylineEnabled: boolean; flylineMode: FlylineMode; flylineDirection: FlylineDirection; flylineMaxFanout: number; flylineMaxDepth: number; flylineBundleByModule: boolean; flylineMinDistanceUm: number; flylinePinnedTargets: string[] | null; flylineShownLines: number; flylineFaninCount: number; flylineFanoutCount: number; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; setVtTargetDraftPct: (next: number | null) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
+  setHeatmapCellScope: import("react").Dispatch<import("react").SetStateAction<HeatmapCellScope>>
   setVtFocusClass: import("react").Dispatch<import("react").SetStateAction<VtFocusClass>>
   setVtFilterMode: import("react").Dispatch<import("react").SetStateAction<VtFilterMode>>
   setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
@@ -84,7 +85,7 @@ export interface UseFloorplanImperativeHandleParams {
   lastCanvasEmittedCellRef: import("react").RefObject<string | null>
   setSnapEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setSnapUm: import("react").Dispatch<import("react").SetStateAction<number>>
-  histRef: import("react").RefObject<{ undo: Map<string, MacroOverride>[]; redo: Map<string, MacroOverride>[]; prev: Map<string, MacroOverride>; applying: boolean; inDrag: boolean; dragPushed: boolean; }>
+  histRef: import("react").RefObject<import("./editHistory").CanvasEditHistory>
   makeRulerId: () => string
   commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
   setRulerState: import("react").Dispatch<import("react").SetStateAction<{ items: RulerItem[]; undo: RulerItem[][]; }>>
@@ -129,6 +130,7 @@ export function useFloorplanImperativeHandle({
   centerX,
   centerY,
   canvasAuxRef,
+  setHeatmapCellScope,
   setVtFocusClass,
   setVtFilterMode,
   setDriveFocusBucket,
@@ -324,6 +326,7 @@ export function useFloorplanImperativeHandle({
       },
       setHeatmapOptions: opts => {
         const aux = canvasAuxRef.current
+        if (opts.cellScope !== undefined) setHeatmapCellScope(normalizeHeatmapCellScope(opts.cellScope))
         if (opts.vtSplitLlp !== undefined) aux.setVtSplitLlp(opts.vtSplitLlp)
         if (opts.vtFocusClass !== undefined) setVtFocusClass(opts.vtFocusClass)
         if (opts.vtTargetPct !== undefined) {
@@ -562,15 +565,13 @@ export function useFloorplanImperativeHandle({
       },
       runSandboxHistory: direction => {
         const ops = canvasOpsRef.current
-        if (!ops?.canWrite) return { ok: false, detail: '쓰기 권한이 없어 Sandbox 실행 취소를 수행할 수 없습니다.' }
+        if (!ops?.canWrite) return { ok: false, detail: '쓰기 권한이 없어 도면 편집을 되돌릴 수 없습니다.' }
         if (direction === 'undo') {
-          if (!histRef.current.undo.length) return { ok: false, detail: '되돌릴 Sandbox 이력이 없습니다.' }
-          ops.undo()
-          return { ok: true, detail: 'Sandbox 실행 취소 (Undo)' }
+          if (!histRef.current.undo.length) return { ok: false, detail: '되돌릴 도면 편집이 없습니다.' }
+          return { ok: true, detail: `${ops.undo()} 실행 취소` }
         }
-        if (!histRef.current.redo.length) return { ok: false, detail: '다시 실행할 Sandbox 이력이 없습니다.' }
-        ops.redo()
-        return { ok: true, detail: 'Sandbox 다시 실행 (Redo)' }
+        if (!histRef.current.redo.length) return { ok: false, detail: '다시 실행할 도면 편집이 없습니다.' }
+        return { ok: true, detail: `${ops.redo()} 다시 실행` }
       },
       exportSandboxTcl: (format, onlyChanged, cleanSlate) => {
         const ops = canvasOpsRef.current
@@ -774,6 +775,7 @@ export function useFloorplanImperativeHandle({
           vtFocusClass: aux.vtFocusClass,
           vtFilterMode: aux.vtFilterMode,
           targetLvtPct: aux.effectiveTargetLvtPct,
+          heatmapCellScope: aux.heatmapCellScope,
           driveFocusBucket: aux.driveFocusBucket,
           driveMinPct: aux.driveMinPct,
           driveRelativeScale: aux.driveRelativeScale,
@@ -781,6 +783,7 @@ export function useFloorplanImperativeHandle({
           driveShowHotspots: aux.driveShowHotspots,
           hasVtData: aux.hasVtData,
           hasDriveData: aux.hasDriveData,
+          hasKindRatioData: aux.hasKindRatioData,
           routingLayerId: aux.routingLayerId,
           routingMinPct: aux.routingMinPct,
           modLegendOpen: aux.modLegendOpen,

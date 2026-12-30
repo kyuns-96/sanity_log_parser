@@ -78,6 +78,9 @@ _MAX_FIXED_SCALE = 15
 _CORNER_COLS = ("process_label", "voltage_v", "temp_c", "pex")
 _INDEP_POWER_COLS = (
     "pwr_logic_internal_mw", "pwr_logic_switching_mw", "pwr_logic_leakage_mw",
+    "pwr_comb_internal_mw", "pwr_comb_switching_mw", "pwr_comb_leakage_mw",
+    "pwr_seq_internal_mw", "pwr_seq_switching_mw", "pwr_seq_leakage_mw",
+    "pwr_cts_internal_mw", "pwr_cts_switching_mw", "pwr_cts_leakage_mw",
     "pwr_sram_internal_mw", "pwr_sram_switching_mw", "pwr_sram_leakage_mw",
     "pwr_io_internal_mw", "pwr_io_switching_mw", "pwr_io_leakage_mw",
     "pwr_others_internal_mw", "pwr_others_switching_mw", "pwr_others_leakage_mw",
@@ -85,6 +88,9 @@ _INDEP_POWER_COLS = (
 # Derived power sum columns ordered so dependencies are always encoded before dependents.
 _DERIVED_POWER_SUMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pwr_logic_total_mw", ("pwr_logic_internal_mw", "pwr_logic_switching_mw", "pwr_logic_leakage_mw")),
+    ("pwr_comb_total_mw", ("pwr_comb_internal_mw", "pwr_comb_switching_mw", "pwr_comb_leakage_mw")),
+    ("pwr_seq_total_mw", ("pwr_seq_internal_mw", "pwr_seq_switching_mw", "pwr_seq_leakage_mw")),
+    ("pwr_cts_total_mw", ("pwr_cts_internal_mw", "pwr_cts_switching_mw", "pwr_cts_leakage_mw")),
     ("pwr_sram_total_mw", ("pwr_sram_internal_mw", "pwr_sram_switching_mw", "pwr_sram_leakage_mw")),
     ("pwr_io_total_mw", ("pwr_io_internal_mw", "pwr_io_switching_mw", "pwr_io_leakage_mw")),
     ("pwr_others_total_mw", ("pwr_others_internal_mw", "pwr_others_switching_mw", "pwr_others_leakage_mw")),

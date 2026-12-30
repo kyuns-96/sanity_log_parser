@@ -1,3 +1,5 @@
+import { shortcutKey } from '@/lib/shortcuts'
+import { changedEdits, describeEdits } from './editHistory'
 import { useEffect, useRef } from 'react'
 import { orientBoxInPlace, orientedSize, rotateOrient90, rotateOrientCw90, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
 import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from '../command/macroPlacementSolver'
@@ -13,7 +15,7 @@ import { deleteUserBlockage } from './blockageModel'
 import { type SelectedCellItem } from './cellPaintOverlay'
 
 export interface UseFloorplanSandboxTransformsParams {
-  histRef: import("react").RefObject<{ undo: Map<string, MacroOverride>[]; redo: Map<string, MacroOverride>[]; prev: Map<string, MacroOverride>; applying: boolean; inDrag: boolean; dragPushed: boolean; }>
+  histRef: import("react").RefObject<import("./editHistory").CanvasEditHistory>
   canWrite: boolean
   overrides: Map<string, MacroOverride>
   onOverridesChange: (next: Map<string, MacroOverride>) => void
@@ -120,6 +122,8 @@ export interface UseFloorplanSandboxTransformsParams {
   setSelectedSet: (next: Set<string>) => void
   onSelectInst: (inst: string) => void
   onSandboxNotice?: (msg: string | null) => void
+  onHistoryNotice?: (msg: string) => void
+  onUserBoundsChange?: (next: import('../boundCommands').UserFloorplanBound[]) => void
 }
 
 export function useFloorplanSandboxTransforms({
@@ -230,26 +234,29 @@ export function useFloorplanSandboxTransforms({
   setSelectedSet,
   onSelectInst,
   onSandboxNotice,
+  onHistoryNotice,
+  onUserBoundsChange,
 }: UseFloorplanSandboxTransformsParams) {
-  function undo() {
+  /** Steps back or forward through every edit on the drawing and names what changed; '' when there is no step. */
+  function stepHistory(direction: 'undo' | 'redo'): string {
     const h = histRef.current
-    if (!canWrite || !h.undo.length) return
-    const prev = h.undo.pop()!
-    h.redo.push(overrides)
+    const [from, to] = direction === 'undo' ? [h.undo, h.redo] : [h.redo, h.undo]
+    if (!canWrite || !from.length) return ''
+    const target = from.pop()!
+    const changed = changedEdits(h.prev, target)
+    to.push(h.prev)
     h.applying = true
-    onOverridesChange(prev)
+    if (changed.overrides) onOverridesChange(target.overrides)
+    if (changed.blockages) onUserBlockagesChange?.(target.blockages ?? [])
+    if (changed.bounds) onUserBoundsChange?.(target.bounds ?? [])
     setHistTick(t => t + 1)
+    const what = describeEdits(changed)
+    onHistoryNotice?.(`${what} ${direction === 'undo' ? '실행 취소' : '다시 실행'}`)
+    return what
   }
 
-  function redo() {
-    const h = histRef.current
-    if (!canWrite || !h.redo.length) return
-    const next = h.redo.pop()!
-    h.undo.push(overrides)
-    h.applying = true
-    onOverridesChange(next)
-    setHistTick(t => t + 1)
-  }
+  const undo = () => stepHistory('undo')
+  const redo = () => stepHistory('redo')
 
   function nudge(dxUm: number, dyUm: number) {
     const movable = activeTargets.filter(m => !m.locked)
@@ -374,18 +381,6 @@ export function useFloorplanSandboxTransforms({
         setCellSelectMode(false)
         didCancel = true
       }
-      if (selectedModules.length > 0) {
-        onSelectedModulesChange?.([])
-        didCancel = true
-      }
-      if (selectedModule) {
-        onFocusModule('')
-        didCancel = true
-      }
-      if (hoveredModule) {
-        setHoveredModule('')
-        didCancel = true
-      }
       if (selectedBistGroup) {
         onSelectBistGroup?.('')
         didCancel = true
@@ -429,6 +424,21 @@ export function useFloorplanSandboxTransforms({
         })
         didCancel = true
       }
+      // The module focus colors the whole drawing: it goes last, with its own Esc.
+      if (!didCancel) {
+        if (selectedModules.length > 0) {
+          onSelectedModulesChange?.([])
+          didCancel = true
+        }
+        if (selectedModule) {
+          onFocusModule('')
+          didCancel = true
+        }
+        if (hoveredModule) {
+          setHoveredModule('')
+          didCancel = true
+        }
+      }
       if (
         !didCancel &&
         !e.defaultPrevented &&
@@ -442,10 +452,18 @@ export function useFloorplanSandboxTransforms({
       }
       return
     }
+    const mod = e.ctrlKey || e.metaKey
+    const key = shortcutKey(e)
+    // The last edit may have been made from the side panel, so undo does not wait for the pointer to be on the drawing.
+    if (mod && !e.altKey && (key === 'z' || key === 'y') && (pointerInsideRef.current || inPanel || isPaneActive)) {
+      e.preventDefault()
+      if (key === 'y' || e.shiftKey) redo()
+      else if (tool === 'ruler') undoRulers()
+      else undo()
+      return
+    }
     if (target?.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [role="menubar"], [role="listbox"], [role="combobox"], [role="slider"], [role="tablist"], [role="tab"], [role="tree"], [role="grid"], [aria-expanded="true"]')) return
     if (!pointerInsideRef.current && !inPanel) return
-    const mod = e.ctrlKey || e.metaKey
-    const key = e.key.toLowerCase()
     if (e.key === ' ') {
       e.preventDefault()
       spaceRef.current = true
@@ -453,14 +471,6 @@ export function useFloorplanSandboxTransforms({
     } else if (mod && key === 'a') {
       e.preventDefault()
       selectByFilter('all')
-    } else if (mod && key === 'z') {
-      e.preventDefault()
-      if (tool === 'ruler' && !e.shiftKey) undoRulers()
-      else if (e.shiftKey) redo()
-      else undo()
-    } else if (mod && key === 'y') {
-      e.preventDefault()
-      redo()
     } else if (!mod && key === 'k') {
       e.preventDefault()
       if (e.shiftKey) {

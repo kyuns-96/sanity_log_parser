@@ -47,7 +47,7 @@ const HIGH_POWER_RATIO_METRICS = new Set([
   'drv_D8_pct', 'drv_D10_pct', 'drv_D12_pct', 'drv_D14_pct', 'drv_D16_pct',
   'cts_area_pct',
 ])
-const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct'])
+const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct', 'fp_comb_util_pct', 'fp_ff_util_pct'])
 const RATIO_REASON_LABEL: Record<string, string> = {
   library_or_classification_mapping_unconfirmed: '참고용 · library/분류 기준 미확인 또는 다름',
   structural_metadata_unknown_or_different: '참고용 · 구조 메타데이터 미확인 또는 다름',
@@ -264,7 +264,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   }, [roots, designRoots, flat, projectRow])
 
   function rootForMetric(metricId: string): Fraction {
-    if (metricId === 'logic_area' || metricId === 'cts_area' || metricId === 'others_area') return rootRefs.logicArea
+    if (metricId === 'logic_area' || metricId === 'comb_area' || metricId === 'seq_area' || metricId === 'fp_comb_area' || metricId === 'fp_ff_area' || metricId === 'cts_area' || metricId === 'others_area') return rootRefs.logicArea
     if (metricId.endsWith('_area')) return rootRefs.totalArea
     if (metricId.startsWith('pwr_')) return rootRefs.powerTotal
     return rootRefs.totalCells
@@ -435,7 +435,7 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
     const seen = new Set<string>()
     for (const metric of metrics) {
       if (metric.ratio) continue
-      const groupKey = metric.id === 'logic_area' || metric.id === 'cts_area' || metric.id === 'others_area'
+      const groupKey = metric.id === 'logic_area' || metric.id === 'comb_area' || metric.id === 'seq_area' || metric.id === 'fp_comb_area' || metric.id === 'fp_ff_area' || metric.id === 'cts_area' || metric.id === 'others_area'
         ? 'logicArea'
         : metric.id.endsWith('_area')
           ? 'totalArea'

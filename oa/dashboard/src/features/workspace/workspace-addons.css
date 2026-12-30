@@ -174,7 +174,6 @@
 .ws-view-mode-toggle { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft, var(--surface)); }
 .ws-view-mode-toggle button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: var(--text-caption); font-weight: 500; cursor: pointer; }
 .ws-view-mode-toggle button[aria-pressed='true'] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
-.ws-shortcut-hint { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-muted); white-space: nowrap; }
 .ws-studio-workbench .ws-workbench-group-list > .ws-rule-tree-bucket { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 4px 0; border: 0; margin-bottom: 4px; }
 .ws-studio-workbench .ws-workbench-group-list > .ws-rule-tree-bucket:hover { background: transparent; }
 .ws-rule-tree-head { display: flex !important; align-items: center; gap: 6px; width: 100%; padding: 6px 8px !important; border: 0; border-radius: 6px; background: var(--surface-soft, rgba(148, 163, 184, 0.1)) !important; color: var(--ink); font-size: var(--text-caption); text-align: left; cursor: pointer; flex: none !important; }
@@ -255,8 +254,7 @@
 .ws-quick-analysis-checks li svg { flex-shrink: 0; margin-top: 2px; color: #d97706; }
 .ws-quick-analysis-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line-soft, var(--line)); }
 .ws-quick-analysis-actions small { font-size: var(--text-micro); color: var(--text-muted); }
-.ws-export-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, 0.54); backdrop-filter: blur(2px); }
-.ws-export-dialog { width: min(920px, 94vw); max-height: 86vh; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden; }
+.ws-export-dialog { width: min(920px, 94vw); max-width: none; max-height: 86vh; display: flex; flex-direction: column; gap: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden; }
 .ws-export-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .ws-export-header h3 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--ink); }
 .ws-export-header p { margin: 3px 0 0; font-size: var(--text-caption); color: var(--text-secondary); }

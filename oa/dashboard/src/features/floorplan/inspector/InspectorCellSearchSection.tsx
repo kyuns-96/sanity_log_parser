@@ -246,7 +246,7 @@ export function InspectorCellSearchSection({
               title="현재 종류 필터가 검색 결과에 적용 중입니다. 클릭하면 전체 종류로 해제합니다."
               onClick={() => onCellKindFilterChange?.('all')}
             >
-              종류 필터: {cellKindFilter === 'ff' ? 'FF만' : cellKindFilter === 'lat' ? 'LAT만' : cellKindFilter === 'seq' ? 'FF+LAT만' : '일반만'}
+              종류 필터: {cellKindFilter === 'comb' ? 'Combi만' : cellKindFilter === 'ff' ? 'FF만' : cellKindFilter === 'lat' ? 'LAT만' : cellKindFilter === 'seq' ? 'FF+LAT만' : cellKindFilter === 'clk' ? 'Clock만' : '일반만'}
               <X size={10} aria-hidden="true" />
             </button>
           )}
@@ -392,7 +392,7 @@ export function InspectorCellSearchSection({
                   )
                 })}
                 {!cellSearchBusy && !cellSearchResult.items.length && !(cellSearchResult.modules?.length) && !cellSearchError && (
-                  <small className="text-muted">
+                  <small className="text-muted-foreground">
                     전체 {cellSearchResult.scannedBlocks.toLocaleString()}개 블록 조회 완료 — 일치하는 Cell이 없습니다.
                     {cellKindFilter !== 'all' ? ' (상단 종류 필터가 적용 중인지 확인하세요.)' : ''}
                   </small>

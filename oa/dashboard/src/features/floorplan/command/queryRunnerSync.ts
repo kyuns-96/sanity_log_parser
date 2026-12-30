@@ -2,7 +2,7 @@
 import { CTS_SINK_FLAG_LATCH, CTS_SINK_FLAG_MACRO_CLK, CTS_SINK_FLAG_OUT_OF_BOUND, CTS_SINK_FLAG_SKEW_OUTLIER, CTS_SINK_FLAG_SLEW_VIOL } from '../ctsPack'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { computeDensityDeltaMap, computeDensityMap, normalizeDensityMapMode, sortDriveModuleRankings } from '../densityMap'
-import { evaluateSandboxState } from '../floorplanApi'
+import { evaluateSandboxState, extractSceneCellComposition, type FloorplanCellCompositionData } from '../floorplanApi'
 import { blockageBbox, resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { allBoundPolygons, boundBbox, rectToPolygon } from '../boundCommands'
 import {
@@ -11,6 +11,7 @@ import {
   computeInstanceStdUtilization,
   computeRegionStdUtilization,
   pointsBbox,
+  type StdUtilKindBreakdown,
 } from '../stdUtilization'
 import { PRIMARY_PANE_ID } from '../splitLayout'
 import { resolveVersionStage } from '../designSteps'
@@ -34,6 +35,209 @@ import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback
 /* -------------------------------------------------------------------------- */
 /* Local Read-Only Query Runner                                               */
 /* -------------------------------------------------------------------------- */
+
+function kindUtilFields(kb?: StdUtilKindBreakdown | null): Record<string, unknown> {
+  if (!kb) return {}
+  return {
+    comb_util_pct: kb.combUtilPct !== null ? Number(kb.combUtilPct.toFixed(1)) : null,
+    ff_util_pct: kb.ffUtilPct !== null ? Number(kb.ffUtilPct.toFixed(1)) : null,
+    clk_util_pct: kb.clkUtilPct !== null ? Number(kb.clkUtilPct.toFixed(1)) : null,
+    ff_area_share_pct: kb.ffAreaSharePct !== null ? Number(kb.ffAreaSharePct.toFixed(1)) : null,
+  }
+}
+
+export function formatCellCompositionQueryResult(
+  comp: FloorplanCellCompositionData | null,
+  query: Extract<FloorplanQuery, { type: 'query.cell_composition' }>,
+  paneId?: string,
+  cellPackStore?: import('../cellPack').CellPackStore | null,
+): QueryResultEntry {
+  if (!comp) {
+    return {
+      queryType: 'query.cell_composition',
+      title: 'Combi · F/F 셀 면적 구성',
+      summary: '현재 버전에 셀 구성(Combi/F/F) 데이터가 로드되지 않았습니다.',
+      rows: [],
+    }
+  }
+  const { totals, denominators: den } = comp
+  const fmtPct = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? `${v.toFixed(2)}%` : '—')
+  const fmtArea = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? `${Math.round(v).toLocaleString()} µm²` : '—')
+
+  if (!comp.has_area_breakdown) {
+    const stdCnt = Math.max(1, totals.all.count)
+    const ffCntPct = (totals.ff.count / stdCnt) * 100
+    const combCntPct = (totals.comb.count / stdCnt) * 100
+    return {
+      queryType: 'query.cell_composition',
+      title: 'Combi · F/F 셀 개수 구성 (면적 미분리 레거시 버전)',
+      summary: `이 버전은 DAFPCELL 팩이 없어 정확한 면적(µm²) 분리가 불가합니다. 셀 개수 기준: F/F ${totals.ff.count.toLocaleString()}개(${ffCntPct.toFixed(1)}%) · Combi ${totals.comb.count.toLocaleString()}개(${combCntPct.toFixed(1)}%) / 전체 STD ${totals.all.count.toLocaleString()}개`,
+      rows: [
+        { bucket: 'comb', count: totals.comb.count, area_um2: null },
+        { bucket: 'ff', count: totals.ff.count, area_um2: null },
+        { bucket: 'lat', count: totals.lat.count, area_um2: null },
+        { bucket: 'clk', count: totals.clk.count, area_um2: null },
+      ],
+      rawData: comp,
+    }
+  }
+
+  const ff = totals.ff
+  const comb = totals.comb
+  const seq = totals.seq
+  const clk = totals.clk
+  const lat = totals.lat
+
+  const summaryParts = [
+    `F/F ${fmtArea(ff.area_um2)} (${ff.count.toLocaleString()}개) — Logic(STD) 대비 ${fmtPct(ff.pct_of_std)}, 전체 셀(Logic+Macro) 대비 ${fmtPct(ff.pct_of_total_cell)}, Die 대비 ${fmtPct(ff.pct_of_die)}`,
+    `Combi ${fmtArea(comb.area_um2)} (${comb.count.toLocaleString()}개) — Logic 대비 ${fmtPct(comb.pct_of_std)}, 전체 셀 대비 ${fmtPct(comb.pct_of_total_cell)}, Die 대비 ${fmtPct(comb.pct_of_die)}`,
+  ]
+  if (lat.count > 0) summaryParts.push(`Latch ${fmtArea(lat.area_um2)} (STD ${fmtPct(lat.pct_of_std)}) · Seq(FF+Lat) STD ${fmtPct(seq.pct_of_std)}`)
+  if (comp.has_clock_split && clk.count > 0) summaryParts.push(`Clock ${fmtArea(clk.area_um2)} (STD ${fmtPct(clk.pct_of_std)})`)
+  if (comp.has_attr_breakdown) {
+    const attrBits: string[] = []
+    if (comb.vth?.lvt_all_pct !== undefined && ff.vth?.lvt_all_pct !== undefined) {
+      attrBits.push(`LVT: Combi ${comb.vth.lvt_all_pct.toFixed(1)}% vs F/F ${ff.vth.lvt_all_pct.toFixed(1)}%`)
+    }
+    if (comb.drive?.d4_plus_pct !== undefined && ff.drive?.d4_plus_pct !== undefined) {
+      attrBits.push(`D4+: Combi ${comb.drive.d4_plus_pct.toFixed(1)}% vs F/F ${ff.drive.d4_plus_pct.toFixed(1)}%`)
+    }
+    if (attrBits.length) summaryParts.push(attrBits.join(' · '))
+  }
+  summaryParts.push(`분모: STD ${fmtArea(den.std_cell_area_um2)} · Macro ${fmtArea(den.macro_area_um2)} · 전체 셀 ${fmtArea(den.total_cell_area_um2)} · Die ${fmtArea(den.die_area_um2)}`)
+
+  let modules = [...(comp.modules || [])]
+  if (!modules.length && cellPackStore) {
+    const totalStd = Math.max(1e-9, den.std_cell_area_um2)
+    const totalFf = Math.max(1e-9, ff.area_um2 ?? 0)
+    for (const entry of cellPackStore.treeByPath.values()) {
+      const a = entry.subtreeAreaUm2
+      if (a <= 0 || !entry.hasSubtreeKindAreas) continue
+      const ffA = entry.subtreeFfAreaUm2
+      const latA = entry.subtreeLatAreaUm2
+      const clkA = entry.subtreeClkAreaUm2
+      const combA = entry.subtreeCombAreaUm2
+      const seqA = ffA + latA
+      const ffCnt = entry.node.ff_count ?? 0
+      const latCnt = entry.node.lat_count ?? 0
+      const clkCnt = entry.node.clk_count ?? 0
+      modules.push({
+        path: entry.node.path,
+        name: entry.node.name,
+        depth: entry.node.depth,
+        cell_count: entry.subtreeCellCount,
+        cell_area_um2: Number(a.toFixed(2)),
+        comb_count: Math.max(0, entry.subtreeCellCount - ffCnt - latCnt - clkCnt),
+        comb_area_um2: Number(combA.toFixed(2)),
+        ff_count: ffCnt,
+        ff_area_um2: Number(ffA.toFixed(2)),
+        lat_count: latCnt,
+        lat_area_um2: Number(latA.toFixed(2)),
+        clk_count: clkCnt,
+        clk_area_um2: Number(clkA.toFixed(2)),
+        seq_count: ffCnt + latCnt,
+        seq_area_um2: Number(seqA.toFixed(2)),
+        comb_area_pct: Number(((combA / a) * 100).toFixed(2)),
+        ff_area_pct: Number(((ffA / a) * 100).toFixed(2)),
+        seq_area_pct: Number(((seqA / a) * 100).toFixed(2)),
+        clk_area_pct: Number(((clkA / a) * 100).toFixed(2)),
+        share_of_block_std_pct: Number(((a / totalStd) * 100).toFixed(2)),
+        share_of_block_ff_pct: totalFf > 0 ? Number(((ffA / totalFf) * 100).toFixed(2)) : null,
+      })
+    }
+  }
+
+  if (query.pattern) {
+    const pat = compileWildcardMatcher(query.pattern)
+    modules = modules.filter(m => pat(m.path) || pat(m.name))
+  }
+  if (query.maxDepth !== undefined) {
+    modules = modules.filter(m => m.depth <= query.maxDepth!)
+  }
+  const sortBy = query.sortBy ?? 'ff_area'
+  modules.sort((a, b) => {
+    if (sortBy === 'ff_area_pct') return (b.ff_area_pct ?? -1) - (a.ff_area_pct ?? -1) || b.ff_area_um2 - a.ff_area_um2
+    if (sortBy === 'comb_area') return b.comb_area_um2 - a.comb_area_um2
+    if (sortBy === 'total_area') return b.cell_area_um2 - a.cell_area_um2
+    if (sortBy === 'ff_count') return b.ff_count - a.ff_count
+    return b.ff_area_um2 - a.ff_area_um2
+  })
+  const limit = query.limit ?? 20
+  const sliced = modules.slice(0, limit)
+
+  const rows: Record<string, unknown>[] = [
+    {
+      row_kind: 'block_totals',
+      std_cell_area_um2: den.std_cell_area_um2,
+      macro_area_um2: den.macro_area_um2,
+      total_cell_area_um2: den.total_cell_area_um2,
+      die_area_um2: den.die_area_um2,
+      comb_count: comb.count,
+      comb_area_um2: comb.area_um2,
+      comb_pct_of_std: comb.pct_of_std,
+      comb_pct_of_total_cell: comb.pct_of_total_cell,
+      comb_pct_of_die: comb.pct_of_die,
+      ff_count: ff.count,
+      ff_area_um2: ff.area_um2,
+      ff_pct_of_std: ff.pct_of_std,
+      ff_pct_of_total_cell: ff.pct_of_total_cell,
+      ff_pct_of_die: ff.pct_of_die,
+      lat_count: lat.count,
+      lat_area_um2: lat.area_um2,
+      lat_pct_of_std: lat.pct_of_std,
+      clk_count: clk.count,
+      clk_area_um2: clk.area_um2,
+      clk_pct_of_std: clk.pct_of_std,
+      seq_area_um2: seq.area_um2,
+      seq_pct_of_std: seq.pct_of_std,
+      seq_pct_of_total_cell: seq.pct_of_total_cell,
+      seq_pct_of_die: seq.pct_of_die,
+      ...(comb.vth?.lvt_all_pct !== undefined ? { comb_lvt_pct: comb.vth.lvt_all_pct } : {}),
+      ...(ff.vth?.lvt_all_pct !== undefined ? { ff_lvt_pct: ff.vth.lvt_all_pct } : {}),
+      ...(comb.drive?.d4_plus_pct !== undefined ? { comb_d4_plus_pct: comb.drive.d4_plus_pct } : {}),
+      ...(ff.drive?.d4_plus_pct !== undefined ? { ff_d4_plus_pct: ff.drive.d4_plus_pct } : {}),
+    },
+    ...sliced.map(m => ({
+      row_kind: 'module',
+      path: m.path,
+      depth: m.depth,
+      cell_area_um2: m.cell_area_um2,
+      comb_area_um2: m.comb_area_um2,
+      comb_area_pct: m.comb_area_pct,
+      ff_area_um2: m.ff_area_um2,
+      ff_area_pct: m.ff_area_pct,
+      ff_count: m.ff_count,
+      clk_area_um2: m.clk_area_um2,
+      share_of_block_std_pct: m.share_of_block_std_pct,
+      share_of_block_ff_pct: m.share_of_block_ff_pct,
+      ...(m.comb_lvt_pct !== undefined ? { comb_lvt_pct: m.comb_lvt_pct } : {}),
+      ...(m.ff_lvt_pct !== undefined ? { ff_lvt_pct: m.ff_lvt_pct } : {}),
+    })),
+  ]
+
+  const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = []
+  if (paneId && cellPackStore) {
+    for (const m of sliced.slice(0, 8)) {
+      const bbox = cellPackStore.anchorForPath(m.path)?.bbox
+      if (bbox) {
+        focusTargets.push({
+          label: `${m.name} (F/F ${m.ff_area_pct !== null ? `${m.ff_area_pct.toFixed(1)}%` : '—'})`,
+          bbox,
+          paneId,
+        })
+      }
+    }
+  }
+
+  return {
+    queryType: 'query.cell_composition',
+    title: `Combi · F/F 면적 구성 (F/F STD ${fmtPct(ff.pct_of_std)} · 전체셀 ${fmtPct(ff.pct_of_total_cell)} · Die ${fmtPct(ff.pct_of_die)})`,
+    summary: summaryParts.join(' | '),
+    rows,
+    ...(focusTargets.length ? { focusTargets } : {}),
+    rawData: comp,
+  }
+}
 
 export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQuery): QueryResultEntry {
   switch (query.type) {
@@ -698,6 +902,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
               gross_area_um2: Number(res.inDieAreaUm2.toFixed(1)),
               macro_halo_area_um2: Number((res.macroAreaUm2 + res.haloAreaUm2).toFixed(1)),
               hard_blockage_area_um2: Number(res.hardBlockageAreaUm2.toFixed(1)),
+              ...kindUtilFields(res.kindBreakdown),
               top_instances: res.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%(${t.sharePct.toFixed(0)}%)`).join(', '),
             },
           ],
@@ -726,6 +931,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
               std_area_um2: Number(res.stdCellAreaUm2.toFixed(1)),
               placeable_area_um2: Number(res.placeableAreaUm2.toFixed(1)),
               blocked_area_um2: Number(res.blockedAreaUm2.toFixed(1)),
+              ...kindUtilFields(res.kindBreakdown),
               top_instances: res.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%`).join(', '),
             },
           ],
@@ -750,6 +956,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             peak_local_util_pct: r.peakLocalUtilPct,
             std_area_um2: Number(r.stdCellAreaUm2.toFixed(1)),
             placeable_area_um2: Number(r.placeableAreaUm2.toFixed(1)),
+            ...kindUtilFields(r.kindBreakdown),
             top_instances: r.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%`).join(', '),
           }
         })
@@ -779,6 +986,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             std_area_um2: Number(dieRes.stdCellAreaUm2.toFixed(1)),
             placeable_area_um2: Number(dieRes.placeableAreaUm2.toFixed(1)),
             blocked_area_um2: Number(dieRes.blockedAreaUm2.toFixed(1)),
+            ...kindUtilFields(dieRes.kindBreakdown),
           },
         ],
         rawData: dieRes,
@@ -838,7 +1046,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         return {
           queryType: query.type,
           title: `Instance '${res.name}' 영역 STD Utilization (${opts.territoryMode === 'bbox' ? '사각 박스' : '실제 윤곽'})`,
-          summary: `Effective STD ${s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—'} (자체 ${s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—'} + 타 인스턴스 ${s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—'} · Gross ${s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—'}) · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳(${res.outlierSharePct.toFixed(1)}%)`,
+          summary: `Effective STD ${s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—'} (자체 ${s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—'} + 타 인스턴스 ${s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—'}${s.kindBreakdown ? ` · Combi ${s.kindBreakdown.combUtilPct?.toFixed(1) ?? '—'}% / F/F ${s.kindBreakdown.ffUtilPct?.toFixed(1) ?? '—'}% (F/F 비중 ${s.kindBreakdown.ffAreaSharePct?.toFixed(1) ?? '—'}%)` : ''} · Gross ${s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—'}) · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳(${res.outlierSharePct.toFixed(1)}%)`,
           rows,
           focusTargets: res.clusters.slice(0, 8).map(cl => ({
             label: `${res.name} #${cl.rank} (${cl.sharePct.toFixed(0)}%)`,
@@ -877,6 +1085,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           clusters: res.clusters.length,
           outliers: res.outliers.length,
           placeable_area_um2: Number(res.summary.placeableAreaUm2.toFixed(1)),
+          ...kindUtilFields(res.summary.kindBreakdown),
         })
         focusTargets.push({ label: res.name, bbox: res.summary.bbox, paneId: PRIMARY_PANE_ID })
       }
@@ -887,6 +1096,15 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         rows,
         focusTargets: focusTargets.slice(0, 8),
       }
+    }
+
+    case 'query.cell_composition': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      if (!pane?.scene) {
+        return { queryType: query.type, title: 'Combi · F/F 셀 면적 구성', summary: '로드된 도면이 없습니다.', rows: [] }
+      }
+      const comp = pane.cellComposition ?? extractSceneCellComposition(pane.scene, pane.fpId || host.selectedFpId)
+      return formatCellCompositionQueryResult(comp, query, pane.paneId, pane.cellPackStore)
     }
 
     case 'query.metrics': {

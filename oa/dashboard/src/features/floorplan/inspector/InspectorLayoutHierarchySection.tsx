@@ -426,9 +426,13 @@ export function InspectorLayoutHierarchySection({
         <>
           {(cellPackStore.hasCellKinds || cellNamePackStore) && onCellKindFilterChange && (() => {
             const totals = cellNamePackStore?.index.totals
-            const totalCnt = totals?.cell_count ?? cellPackStore.index.totals.cell_count
-            const ffCnt = totals?.ff_count ?? (cellPackStore.index.totals.ff_count ?? 0)
-            const latCnt = totals?.lat_count ?? (cellPackStore.index.totals.lat_count ?? 0)
+            const cpTotals = cellPackStore.index.totals
+            const totalCnt = totals?.cell_count ?? cpTotals.cell_count
+            const ffCnt = totals?.ff_count ?? (cpTotals.ff_count ?? 0)
+            const latCnt = totals?.lat_count ?? (cpTotals.lat_count ?? 0)
+            const clkCnt = cpTotals.clk_count ?? 0
+            const hasClockAttr = cellPackStore.hasCellAttrs
+            const combCnt = Math.max(0, totalCnt - ffCnt - latCnt - clkCnt)
             const stdCnt = totals?.std_count ?? Math.max(0, totalCnt - ffCnt - latCnt)
             return (
               <div className="fp-cell-kind-bar" role="group" aria-label="Cell 종류 필터">
@@ -440,6 +444,26 @@ export function InspectorLayoutHierarchySection({
                 >
                   전체 <b>{totalCnt.toLocaleString()}</b>
                 </button>
+                {hasClockAttr ? (
+                  <button
+                    type="button"
+                    className={`fp-cell-kind-chip is-std${cellKindFilter === 'comb' ? ' is-active' : ''}`}
+                    aria-pressed={cellKindFilter === 'comb'}
+                    title="순수 조합 로직 셀 (Clock · FF · Latch 제외)"
+                    onClick={() => onCellKindFilterChange('comb')}
+                  >
+                    Combi <b>{combCnt.toLocaleString()}</b>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`fp-cell-kind-chip is-std${cellKindFilter === 'std' ? ' is-active' : ''}`}
+                    aria-pressed={cellKindFilter === 'std'}
+                    onClick={() => onCellKindFilterChange('std')}
+                  >
+                    일반 <b>{stdCnt.toLocaleString()}</b>
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`fp-cell-kind-chip is-ff${cellKindFilter === 'ff' ? ' is-active' : ''}`}
@@ -465,14 +489,17 @@ export function InspectorLayoutHierarchySection({
                 >
                   FF+LAT <b>{(ffCnt + latCnt).toLocaleString()}</b>
                 </button>
-                <button
-                  type="button"
-                  className={`fp-cell-kind-chip is-std${cellKindFilter === 'std' ? ' is-active' : ''}`}
-                  aria-pressed={cellKindFilter === 'std'}
-                  onClick={() => onCellKindFilterChange('std')}
-                >
-                  일반 <b>{stdCnt.toLocaleString()}</b>
-                </button>
+                {hasClockAttr && (
+                  <button
+                    type="button"
+                    className={`fp-cell-kind-chip${cellKindFilter === 'clk' ? ' is-active' : ''}`}
+                    aria-pressed={cellKindFilter === 'clk'}
+                    title="Clock 버퍼·인버터·ICG 셀"
+                    onClick={() => onCellKindFilterChange('clk')}
+                  >
+                    Clock{clkCnt > 0 ? <> <b>{clkCnt.toLocaleString()}</b></> : null}
+                  </button>
+                )}
               </div>
             )
           })()}
@@ -517,7 +544,7 @@ export function InspectorLayoutHierarchySection({
                         )}
                       </div>
                     ) : (
-                      <small className="text-muted">
+                      <small className="text-muted-foreground">
                         {depthCaption}에 일치하는 모듈이 없습니다.
                       </small>
                     )}
@@ -718,8 +745,11 @@ export function InspectorLayoutHierarchySection({
                   const isSel = selectedModuleSet.has(path)
                   const focused = Boolean(isSel || (layer && selectedModule === path))
                   const cpEntry = cellPackStore.treeByPath.get(path)
+                  const ffAreaPct = cpEntry && cpEntry.hasSubtreeKindAreas && cpEntry.subtreeAreaUm2 > 0
+                    ? Math.round((cpEntry.subtreeFfAreaUm2 / cpEntry.subtreeAreaUm2) * 100)
+                    : null
                   const metaStr = cpEntry
-                    ? `${cellCount.toLocaleString()} · ${fmtAreaUm2(cpEntry.subtreeAreaUm2)}`
+                    ? `${cellCount.toLocaleString()} · ${fmtAreaUm2(cpEntry.subtreeAreaUm2)}${ffAreaPct !== null && ffAreaPct > 0 ? ` · FF ${ffAreaPct}%` : ''}`
                     : (ffCount > 0 ? `${cellCount.toLocaleString()} · FF ${ffCount.toLocaleString()}` : `${cellCount.toLocaleString()}`)
                   return (
                     <div key={path} className="fp-tree-node">
@@ -971,7 +1001,7 @@ export function InspectorLayoutHierarchySection({
               }
               return cellPackStore.treeRoots.length
                 ? renderChildren('__root__', cellPackStore.treeRoots)
-                : <small className="text-muted">일치하는 계층이 없습니다.</small>
+                : <small className="text-muted-foreground">일치하는 계층이 없습니다.</small>
             })()}
           </div>
           {selectedModules.length > 0 && onModuleLayersChange && (
@@ -1055,7 +1085,7 @@ export function InspectorLayoutHierarchySection({
                 + {Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit)}개 더 보기 ({treeSearchLimit}/{(scene?.module_regions.length || 0).toLocaleString()})
               </button>
             )}
-            {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
+            {!(scene?.module_regions.length) && <small className="text-muted-foreground">모듈 영역 요약이 없습니다.</small>}
           </div>
           {selectedModules.length > 0 && onModuleLayersChange && (
             <SelectedModulesPaintBar
@@ -1158,7 +1188,7 @@ export function InspectorLayoutHierarchySection({
               {pmkSearchMatches && (
                 <div className="fp-compact-list fp-pmk-search-list">
                   {pmkSearchMatches.items.length === 0 ? (
-                    <small className="text-muted">일치하는 PMK 셀이 없습니다.</small>
+                    <small className="text-muted-foreground">일치하는 PMK 셀이 없습니다.</small>
                   ) : (
                     pmkSearchMatches.items.map(cell => {
                       const meta = PMK_KIND_META[cell.kind]

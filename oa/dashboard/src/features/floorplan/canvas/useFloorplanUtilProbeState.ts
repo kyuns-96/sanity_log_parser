@@ -171,8 +171,13 @@ export function useFloorplanUtilProbeState({
   const effectiveStdUtilContext = controlledStdUtilContext !== undefined ? controlledStdUtilContext : localStdUtilContext
 
   useEffect(() => {
-    if (controlledStdUtilContext !== undefined || !cellPackStore || !localStdUtilContext?.missingCoverageNodeIds.length) return
-    cellPackStore.ensureCoverage(localStdUtilContext.missingCoverageNodeIds, scheduleCellCovRev)
+    if (controlledStdUtilContext !== undefined || !cellPackStore || !localStdUtilContext) return
+    if (localStdUtilContext.missingCoverageNodeIds.length) {
+      cellPackStore.ensureCoverage(localStdUtilContext.missingCoverageNodeIds, scheduleCellCovRev)
+    }
+    if (cellPackStore.hasKindRaster && !cellPackStore.isKindRasterReady) {
+      cellPackStore.ensureKindRaster(scheduleCellCovRev)
+    }
   }, [controlledStdUtilContext, cellPackStore, localStdUtilContext, scheduleCellCovRev])
 
   const localUtilProbeResults = useMemo(() => {

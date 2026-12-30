@@ -111,6 +111,43 @@ DRIVE_RASTER_CHANNEL_ORDER: tuple[DriveRasterChannelName, ...] = (
     "other",
 )
 
+KindRasterChannelName = Literal["comb", "ff", "lat", "clk"]
+KIND_RASTER_CHANNEL_ORDER: tuple[KindRasterChannelName, ...] = ("comb", "ff", "lat", "clk")
+
+KindVtRasterChannelName = Literal[
+    "comb_lvt",
+    "comb_lvt_llp",
+    "comb_rvt",
+    "comb_rvt_llp",
+    "comb_hvt",
+    "comb_hvt_llp",
+    "comb_slvt",
+    "comb_slvt_llp",
+    "comb_other",
+    "ff_lvt",
+    "ff_lvt_llp",
+    "ff_rvt",
+    "ff_rvt_llp",
+    "ff_hvt",
+    "ff_hvt_llp",
+    "ff_slvt",
+    "ff_slvt_llp",
+    "ff_other",
+]
+
+KindDriveRasterChannelName = Literal[
+    "comb_sub1x",
+    "comb_d1_d3",
+    "comb_d4_d7",
+    "comb_d8_plus",
+    "comb_other",
+    "ff_sub1x",
+    "ff_d1_d3",
+    "ff_d4_d7",
+    "ff_d8_plus",
+    "ff_other",
+]
+
 
 def compute_attr_raster_dims(
     die_bbox_dbu: tuple[int, int, int, int],
@@ -163,6 +200,10 @@ class CellPackNode(BaseModel):
     cell_area_um2: float = Field(ge=0)
     ff_count: int = Field(default=0, ge=0)
     lat_count: int = Field(default=0, ge=0)
+    ff_area_um2: float | None = Field(default=None, ge=0)
+    lat_area_um2: float | None = Field(default=None, ge=0)
+    clk_count: int | None = Field(default=None, ge=0)
+    clk_area_um2: float | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _check_printable(self) -> "CellPackNode":
@@ -194,6 +235,30 @@ class CellPackDriveRaster(BaseModel):
     blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
 
 
+class CellPackKindRaster(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raster: tuple[int, int]
+    pixel_um: float = Field(gt=0)
+    channels: list[KindRasterChannelName] = Field(default_factory=list, max_length=4)
+    blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
+
+
+class CellPackKindVtRaster(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raster: tuple[int, int]
+    pixel_um: float = Field(gt=0)
+    channels: list[KindVtRasterChannelName] = Field(default_factory=list, max_length=18)
+    blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
+
+
+class CellPackKindDriveRaster(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raster: tuple[int, int]
+    pixel_um: float = Field(gt=0)
+    channels: list[KindDriveRasterChannelName] = Field(default_factory=list, max_length=10)
+    blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
+
+
 class CellPackPartRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_no: int = Field(ge=0, le=65_535)
@@ -208,6 +273,10 @@ class CellPackTotals(BaseModel):
     uncompressed_bytes: int = Field(ge=0)
     ff_count: int = Field(default=0, ge=0)
     lat_count: int = Field(default=0, ge=0)
+    ff_area_um2: float | None = Field(default=None, ge=0)
+    lat_area_um2: float | None = Field(default=None, ge=0)
+    clk_count: int | None = Field(default=None, ge=0)
+    clk_area_um2: float | None = Field(default=None, ge=0)
 
 
 class CellPackIndex(BaseModel):
@@ -230,6 +299,9 @@ class CellPackIndex(BaseModel):
     coverage: CellPackCoverage
     vt_raster: CellPackVtRaster | None = None
     drive_raster: CellPackDriveRaster | None = None
+    kind_raster: CellPackKindRaster | None = None
+    kind_vt_raster: CellPackKindVtRaster | None = None
+    kind_drive_raster: CellPackKindDriveRaster | None = None
     chunks: list[tuple[int, int, int, int, int, int, int]] = Field(default_factory=list)
     parts: list[CellPackPartRef] = Field(default_factory=list)
     totals: CellPackTotals
@@ -318,6 +390,30 @@ class CellPackIndex(BaseModel):
                     raise ValueError(f"drive_raster block slice [{off}:{off + length}] out of bounds for part {pno}.")
                 if bx < 0 or by < 0 or bw <= 0 or bh <= 0 or bx + bw > dw_r or by + bh > dh_r:
                     raise ValueError(f"drive_raster block bbox ({bx},{by},{bw},{bh}) out of raster ({dw_r},{dh_r}).")
+
+        for rname, robj in (
+            ("kind_raster", self.kind_raster),
+            ("kind_vt_raster", self.kind_vt_raster),
+            ("kind_drive_raster", self.kind_drive_raster),
+        ):
+            if robj is None:
+                continue
+            kw_r, kh_r = robj.raster
+            if not (1 <= kw_r <= ATTR_RASTER_MAX_LONG_SIDE and 1 <= kh_r <= ATTR_RASTER_MAX_LONG_SIDE):
+                raise ValueError(f"{rname}.raster dimensions must be within 1..{ATTR_RASTER_MAX_LONG_SIDE}.")
+            if len(set(robj.channels)) != len(robj.channels):
+                raise ValueError(f"{rname}.channels contains duplicate entries.")
+            n_kch = len(robj.channels)
+            for blk in robj.blocks:
+                cidx, pno, off, length, bx, by, bw, bh = blk
+                if not (0 <= cidx < n_kch):
+                    raise ValueError(f"{rname} block references invalid channel index {cidx}.")
+                if pno not in part_body_limits:
+                    raise ValueError(f"{rname} block references invalid part_no {pno}.")
+                if off < 0 or length <= 0 or off + length > part_body_limits[pno]:
+                    raise ValueError(f"{rname} block slice [{off}:{off + length}] out of bounds for part {pno}.")
+                if bx < 0 or by < 0 or bw <= 0 or bh <= 0 or bx + bw > kw_r or by + bh > kh_r:
+                    raise ValueError(f"{rname} block bbox ({bx},{by},{bw},{bh}) out of raster ({kw_r},{kh_r}).")
 
         for ch in self.chunks:
             nid, cx, cy, pno, off, length, cnt = ch
@@ -782,6 +878,10 @@ def assemble_cell_pack_from_rust(
             cell_area_um2=round(float(r[6]), 2),
             ff_count=int(r[7]),
             lat_count=int(r[8]),
+            ff_area_um2=round(float(r[9]), 2) if len(r) > 9 else None,
+            lat_area_um2=round(float(r[10]), 2) if len(r) > 10 else None,
+            clk_count=int(r[11]) if len(r) > 11 else None,
+            clk_area_um2=round(float(r[12]), 2) if len(r) > 12 else None,
         )
         for r in rs_cp["nodes"]
     ]
@@ -817,6 +917,39 @@ def assemble_cell_pack_from_rust(
         if isinstance(rs_dr, dict) and rs_dr.get("channels")
         else None
     )
+    rs_kr = rs_cp.get("kind_raster")
+    kind_raster_obj = (
+        CellPackKindRaster(
+            raster=(int(rs_kr["raster"][0]), int(rs_kr["raster"][1])),
+            pixel_um=float(rs_kr["pixel_um"]),
+            channels=[str(c) for c in rs_kr["channels"]],  # type: ignore[misc]
+            blocks=[tuple(int(v) for v in b) for b in rs_kr["blocks"]],  # type: ignore[misc]
+        )
+        if isinstance(rs_kr, dict) and rs_kr.get("channels")
+        else None
+    )
+    rs_kvr = rs_cp.get("kind_vt_raster")
+    kind_vt_raster_obj = (
+        CellPackKindVtRaster(
+            raster=(int(rs_kvr["raster"][0]), int(rs_kvr["raster"][1])),
+            pixel_um=float(rs_kvr["pixel_um"]),
+            channels=[str(c) for c in rs_kvr["channels"]],  # type: ignore[misc]
+            blocks=[tuple(int(v) for v in b) for b in rs_kvr["blocks"]],  # type: ignore[misc]
+        )
+        if isinstance(rs_kvr, dict) and rs_kvr.get("channels")
+        else None
+    )
+    rs_kdr = rs_cp.get("kind_drive_raster")
+    kind_drive_raster_obj = (
+        CellPackKindDriveRaster(
+            raster=(int(rs_kdr["raster"][0]), int(rs_kdr["raster"][1])),
+            pixel_um=float(rs_kdr["pixel_um"]),
+            channels=[str(c) for c in rs_kdr["channels"]],  # type: ignore[misc]
+            blocks=[tuple(int(v) for v in b) for b in rs_kdr["blocks"]],  # type: ignore[misc]
+        )
+        if isinstance(rs_kdr, dict) and rs_kdr.get("channels")
+        else None
+    )
     index = CellPackIndex(
         format=CELL_PACK_FORMAT,
         format_version=fmt_ver,
@@ -840,6 +973,9 @@ def assemble_cell_pack_from_rust(
         ),
         vt_raster=vt_raster_obj,
         drive_raster=drive_raster_obj,
+        kind_raster=kind_raster_obj,
+        kind_vt_raster=kind_vt_raster_obj,
+        kind_drive_raster=kind_drive_raster_obj,
         chunks=[tuple(int(v) for v in ch) for ch in rs_cp["chunks"]],  # type: ignore[misc]
         parts=part_refs,
         totals=CellPackTotals(
@@ -848,6 +984,10 @@ def assemble_cell_pack_from_rust(
             uncompressed_bytes=total_cells * (7 if fmt_ver >= 3 else 6),
             ff_count=int(rs_cp["total_ff"]),
             lat_count=int(rs_cp["total_lat"]),
+            ff_area_um2=round(float(rs_cp["total_ff_area"]), 2) if "total_ff_area" in rs_cp else None,
+            lat_area_um2=round(float(rs_cp["total_lat_area"]), 2) if "total_lat_area" in rs_cp else None,
+            clk_count=int(rs_cp["total_clk"]) if "total_clk" in rs_cp else None,
+            clk_area_um2=round(float(rs_cp["total_clk_area"]), 2) if "total_clk_area" in rs_cp else None,
         ),
     )
     if explicit_pid is None:

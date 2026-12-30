@@ -488,7 +488,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
 }
 .fp-dc-mmd-edge-row small { flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
 
@@ -576,7 +576,7 @@
   height: 15px;
   border-radius: 4px;
   background: var(--surface-subtle);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text-muted);
@@ -744,7 +744,7 @@
   border-radius: 3px;
   background: #dbeafe;
   color: #1d4ed8;
-  font-size: 8.5px;
+  font-size: 10px;
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -959,7 +959,7 @@
   padding: 0 4px;
   border-radius: 3px;
   border: 1px solid currentColor;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
   max-width: 72px;
@@ -976,7 +976,7 @@
   font-style: normal;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   background: var(--surface-subtle);
   color: var(--text-secondary);
@@ -1774,7 +1774,7 @@
   background: var(--surface-subtle);
   border: 1px solid var(--line);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--text-muted);
 }

@@ -588,7 +588,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
@@ -607,7 +607,7 @@
 
 .fp-inst-util-adv-summary {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 500;
   color: var(--text-muted);
   overflow: hidden;
@@ -639,7 +639,7 @@
 }
 
 .fp-inst-util-ctrl-lbl {
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--text-muted);
   font-weight: 600;
   white-space: nowrap;
@@ -648,7 +648,7 @@
 .fp-seg.is-tiny button {
   height: 18px;
   padding: 0 6px;
-  font-size: 9.5px;
+  font-size: 10px;
 }
 
 .fp-inst-util-chips {
@@ -664,7 +664,7 @@
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--text-secondary);
-  font-size: 9.5px;
+  font-size: 10px;
   font-family: var(--font-mono);
   font-weight: 600;
   cursor: pointer;
@@ -744,7 +744,7 @@
   color: var(--ink);
 }
 .fp-inst-util-outlier-item code {
-  font-size: 9.5px;
+  font-size: 10px;
   background: transparent;
   padding: 0;
 }
@@ -818,7 +818,7 @@
 :root[data-theme='dark'] .fp-inst-cl-util.is-high b { color: #f87171; }
 .fp-inst-cl-util small {
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 10px;
 }
 
 .fp-inst-cl-area {

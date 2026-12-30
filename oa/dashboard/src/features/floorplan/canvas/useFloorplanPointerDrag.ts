@@ -113,7 +113,7 @@ export interface UseFloorplanPointerDragParams {
   ctsSubtreeNodeIds: Set<number> | null
   ctsMacroOutlineMap: Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean; }>
   onOpenCtsDockTab: ((tab: "sinks" | "tree") => void) | undefined
-  histRef: import("react").RefObject<{ undo: Map<string, MacroOverride>[]; redo: Map<string, MacroOverride>[]; prev: Map<string, MacroOverride>; applying: boolean; inDrag: boolean; dragPushed: boolean; }>
+  histRef: import("react").RefObject<import("./editHistory").CanvasEditHistory>
   x0: number
   x1: number
   y0: number

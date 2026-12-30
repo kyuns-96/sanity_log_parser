@@ -820,9 +820,9 @@ export function ChecklistReuseDialog({
                 </div>
 
                 {sourcesLoading ? (
-                  <small className="text-muted">접근 가능한 프로젝트 목록을 불러오는 중…</small>
+                  <small className="text-muted-foreground">접근 가능한 프로젝트 목록을 불러오는 중…</small>
                 ) : sources.length === 0 ? (
-                  <small className="text-muted">불러올 수 있는 프로젝트가 없습니다.</small>
+                  <small className="text-muted-foreground">불러올 수 있는 프로젝트가 없습니다.</small>
                 ) : (
                   <>
                     <div className="fp-reuse-grid-2">
@@ -899,7 +899,7 @@ export function ChecklistReuseDialog({
                         </ul>
 
                         {loadingVerSettings ? (
-                          <small className="text-muted">선택 버전의 뷰·Data Chain 세팅을 읽는 중…</small>
+                          <small className="text-muted-foreground">선택 버전의 뷰·Data Chain 세팅을 읽는 중…</small>
                         ) : loadedSourceSettings && (
                           <div className="fp-reuse-chips">
                             <Badge variant="outline">항목별 뷰 {loadedSourceSettings.summary.total_view_count}개 ({loadedSourceSettings.summary.view_item_count}항목)</Badge>
@@ -958,7 +958,7 @@ export function ChecklistReuseDialog({
                     />
                     <span>
                       <strong>항목별 뷰 · Data Chain 그룹 · CTS 표시 설정</strong>
-                      <small className="text-muted"> (패턴 → 정확 경로 → 이름 유사 3단계 자동 재매핑)</small>
+                      <small className="text-muted-foreground"> (패턴 → 정확 경로 → 이름 유사 3단계 자동 재매핑)</small>
                     </span>
                   </label>
                   {includeViews && hasActiveVersion && loadedSourceSettings && (loadedSourceSettings.summary.total_view_count > 0 || loadedSourceSettings.summary.custom_view_count > 0) && (
@@ -1020,7 +1020,7 @@ export function ChecklistReuseDialog({
               <section className="fp-reuse-card">
                 <div className="fp-reuse-card-head">
                   <h4>현재 설정을 프리셋으로 저장</h4>
-                  <small className="text-muted">
+                  <small className="text-muted-foreground">
                     {summarizeTpl(checklistTemplate)} · 뷰 {currentSettingsSummary.total_view_count} · 그룹 {currentSettingsSummary.data_chain_group_count}
                   </small>
                 </div>
@@ -1144,9 +1144,9 @@ export function ChecklistReuseDialog({
                 </div>
 
                 {presetsLoading ? (
-                  <small className="text-muted">프리셋을 불러오는 중…</small>
+                  <small className="text-muted-foreground">프리셋을 불러오는 중…</small>
                 ) : visiblePresets.length === 0 ? (
-                  <small className="text-muted">저장된 프리셋이 없습니다. 위에서 현재 설정을 프리셋으로 저장해 보세요.</small>
+                  <small className="text-muted-foreground">저장된 프리셋이 없습니다. 위에서 현재 설정을 프리셋으로 저장해 보세요.</small>
                 ) : (
                   <div className="fp-reuse-preset-list">
                     {visiblePresets.map(preset => {
@@ -1172,7 +1172,7 @@ export function ChecklistReuseDialog({
                                 <Badge variant="outline">DataChain 그룹 {preset.summary.data_chain_group_count}개</Badge>
                               )}
                               {preset.summary.ahb_sram_count > 0 && <Badge variant="outline">AHB {preset.summary.ahb_sram_count}개</Badge>}
-                              {preset.source_project_name && <small className="text-muted">출처: {preset.source_project_name}{preset.source_block_name ? `/${preset.source_block_name}` : ''}</small>}
+                              {preset.source_project_name && <small className="text-muted-foreground">출처: {preset.source_project_name}{preset.source_block_name ? `/${preset.source_block_name}` : ''}</small>}
                             </div>
                           </div>
                           <div className="fp-reuse-preset-btns">
@@ -1210,7 +1210,7 @@ export function ChecklistReuseDialog({
               <section className="fp-reuse-card">
                 <div className="fp-reuse-card-head">
                   <h4>현재 뷰어 상태를 프리셋으로 저장</h4>
-                  <small className="text-muted">열린 Window 탭 {openWindowTabCount}개 · 체크리스트와 독립 적용</small>
+                  <small className="text-muted-foreground">열린 Window 탭 {openWindowTabCount}개 · 체크리스트와 독립 적용</small>
                 </div>
 
                 <div className="fp-reuse-inline-checks">
@@ -1321,9 +1321,9 @@ export function ChecklistReuseDialog({
                 </div>
 
                 {viewerPresetsLoading && visibleViewerPresets.length === 0 ? (
-                  <small className="text-muted">뷰어 프리셋을 불러오는 중…</small>
+                  <small className="text-muted-foreground">뷰어 프리셋을 불러오는 중…</small>
                 ) : visibleViewerPresets.length === 0 ? (
-                  <small className="text-muted">저장된 뷰어 프리셋이 없습니다. 위에서 현재 뷰나 열린 Window 탭 세트를 저장해 보세요.</small>
+                  <small className="text-muted-foreground">저장된 뷰어 프리셋이 없습니다. 위에서 현재 뷰나 열린 Window 탭 세트를 저장해 보세요.</small>
                 ) : (
                   <div className="fp-reuse-preset-list">
                     {visibleViewerPresets.map(preset => {
@@ -1351,10 +1351,10 @@ export function ChecklistReuseDialog({
                                 <Badge key={tag} variant="outline">{tag}</Badge>
                               ))}
                               {isTabset && (
-                                <small className="text-muted">탭: {preset.views.map(v => v.title).join(' · ')}</small>
+                                <small className="text-muted-foreground">탭: {preset.views.map(v => v.title).join(' · ')}</small>
                               )}
                               {preset.source_project_name && (
-                                <small className="text-muted">출처: {preset.source_project_name}{preset.source_block_name ? `/${preset.source_block_name}` : ''}</small>
+                                <small className="text-muted-foreground">출처: {preset.source_project_name}{preset.source_block_name ? `/${preset.source_block_name}` : ''}</small>
                               )}
                             </div>
                           </div>
@@ -1551,7 +1551,7 @@ export function ChecklistReuseDialog({
                         </div>
                       </div>
                       {isTabset && (
-                        <small className="text-muted">탭 구성: {jsonViewerParsed.views.map(v => v.title).join(' · ')}</small>
+                        <small className="text-muted-foreground">탭 구성: {jsonViewerParsed.views.map(v => v.title).join(' · ')}</small>
                       )}
                       <div className="fp-reuse-subopts">
                         <label className="fp-tpl-check">

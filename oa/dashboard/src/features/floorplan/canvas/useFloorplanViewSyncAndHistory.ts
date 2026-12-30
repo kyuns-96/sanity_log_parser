@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import type { DensityMapMode } from '../densityMap'
-import { normalizeOffsetMap, type FloorplanScene, type MacroOverride } from '../floorplanApi'
+import { normalizeOffsetMap, type EditableBlockage, type FloorplanScene, type MacroOverride } from '../floorplanApi'
+import type { UserFloorplanBound } from '../boundCommands'
+import { EDIT_HISTORY_LIMIT, changedEdits, createEditHistory, describeDeletion, type CanvasEditHistory } from './editHistory'
 import { moduleLayerFocusKey, type ModuleLayer } from '../moduleContours'
 import type { RulerItem } from '../rulerGeometry'
 import type { CaptureFeedbackToast, CaptureFlashRect } from './FloorplanStageOverlays'
@@ -51,14 +53,12 @@ export interface UseFloorplanViewSyncAndHistoryParams {
   setHoveredPinId: Dispatch<SetStateAction<number | null>>
   setSelectedSet: (next: Set<string>) => void
   overrides: Map<string, MacroOverride>
-  histRef: MutableRefObject<{
-    undo: Map<string, MacroOverride>[]
-    redo: Map<string, MacroOverride>[]
-    prev: Map<string, MacroOverride>
-    applying: boolean
-    inDrag: boolean
-    dragPushed: boolean
-  }>
+  userBlockages: EditableBlockage[] | undefined
+  userBounds: UserFloorplanBound[] | undefined
+  /** The version on screen. Edit steps start over when it changes. */
+  versionKey: string
+  histRef: MutableRefObject<CanvasEditHistory>
+  onEditsDeleted: (what: string) => void
   setHistTick: Dispatch<SetStateAction<number>>
   setRulerState: Dispatch<SetStateAction<{ items: RulerItem[]; undo: RulerItem[][] }>>
   resetRulerToolTransient: () => void
@@ -108,7 +108,11 @@ export function useFloorplanViewSyncAndHistory({
   setHoveredPinId,
   setSelectedSet,
   overrides,
+  userBlockages,
+  userBounds,
+  versionKey,
   histRef,
+  onEditsDeleted,
   setHistTick,
   setRulerState,
   resetRulerToolTransient,
@@ -268,6 +272,8 @@ export function useFloorplanViewSyncAndHistory({
   onViewStateChangeRef.current = onViewStateChange
   const onCameraChangeRef = useRef(onCameraChange)
   onCameraChangeRef.current = onCameraChange
+  const onEditsDeletedRef = useRef(onEditsDeleted)
+  onEditsDeletedRef.current = onEditsDeleted
   const suppressCameraBroadcastRef = useRef(false)
 
   currentViewStateRef.current = {
@@ -337,10 +343,8 @@ export function useFloorplanViewSyncAndHistory({
     setSelectedSet(new Set())
     setRulerState({ items: [], undo: [] })
     resetRulerToolTransient()
-    histRef.current = { undo: [], redo: [], prev: overrides, applying: false, inDrag: false, dragPushed: false }
-    setHistTick(t => t + 1)
     releaseViewSyncSuppression(gen)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- history restarts with the scene only
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the view restarts with the scene only
   }, [scene.design_name, scene.fp_ver])
 
   useEffect(() => {
@@ -373,18 +377,30 @@ export function useFloorplanViewSyncAndHistory({
 
   useEffect(() => {
     const h = histRef.current
-    if (h.prev === overrides) return
+    const now = { overrides, blockages: userBlockages, bounds: userBounds }
+    if (h.versionKey !== versionKey) {
+      histRef.current = createEditHistory(now, versionKey)
+      setHistTick(t => t + 1)
+      return
+    }
+    const before = h.prev
+    h.prev = now
     if (h.applying) {
       h.applying = false
-    } else if (!h.inDrag || !h.dragPushed) {
-      h.undo.push(h.prev)
-      if (h.undo.length > 100) h.undo.shift()
-      h.redo = []
-      if (h.inDrag) h.dragPushed = true
-      setHistTick(t => t + 1)
+      return
     }
-    h.prev = overrides
-  }, [overrides, histRef, setHistTick])
+    const changed = changedEdits(before, now)
+    // Saving or reloading the review hands back equal lists: that is not an edit.
+    if (!changed.overrides && !changed.blockages && !changed.bounds) return
+    if (h.inDrag && h.dragPushed) return
+    h.undo.push(before)
+    if (h.undo.length > EDIT_HISTORY_LIMIT) h.undo.shift()
+    h.redo = []
+    if (h.inDrag) h.dragPushed = true
+    setHistTick(t => t + 1)
+    const deleted = describeDeletion(before, now)
+    if (deleted) onEditsDeletedRef.current(deleted)
+  }, [overrides, userBlockages, userBounds, versionKey, histRef, setHistTick])
 
   const [stageHeight, setStageHeight] = useState(560)
   const [subbarHeight, setSubbarHeight] = useState(0)

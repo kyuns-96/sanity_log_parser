@@ -139,6 +139,57 @@ export function InstanceUtilPanel({
         <span title="이 인스턴스 소속 STD 셀 면적">자체 STD <b>{fmtArea(s.selfStdAreaUm2)}</b></span>
       </div>
 
+      {s.kindBreakdown && (() => {
+        const kb = s.kindBreakdown
+        const combW = kb.combUtilPct !== null ? Math.min(100, kb.combUtilPct) : 0
+        const ffW = kb.ffUtilPct !== null ? Math.min(100 - combW, kb.ffUtilPct) : 0
+        const clkW = kb.clkUtilPct !== null ? Math.min(100 - combW - ffW, kb.clkUtilPct) : 0
+        const latW = kb.latUtilPct !== null ? Math.min(100 - combW - ffW - clkW, kb.latUtilPct) : 0
+        return (
+          <div
+            className="fp-inst-util-kind"
+            style={{ marginTop: 6, paddingTop: 6, borderTop: '1px dashed var(--line, rgba(148,163,184,0.28))', fontSize: 11 }}
+            title={
+              kb.source === 'kind_raster'
+                ? '구역 내 Combi / F/F / Clock 배치 밀도 분해 (Placeable 면적 대비)'
+                : '인스턴스 계층 소속 Combi / F/F / Clock 면적 분해'
+            }
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
+              <span style={{ color: 'var(--muted)', fontWeight: 600 }}>Combi · F/F 분해</span>
+              <span style={{ fontFamily: 'var(--mono)', fontSize: 10.5 }}>
+                F/F 비중 <b>{fmtPct(kb.ffAreaSharePct)}</b>
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                height: 5,
+                borderRadius: 999,
+                overflow: 'hidden',
+                background: 'var(--bg-subtle, rgba(148,163,184,0.18))',
+                marginBottom: 4,
+              }}
+            >
+              {combW > 0 && <span style={{ width: `${combW.toFixed(1)}%`, background: '#3b82f6' }} title={`Combi Util ${fmtPct(kb.combUtilPct)}`} />}
+              {ffW > 0 && <span style={{ width: `${ffW.toFixed(1)}%`, background: '#ec4899' }} title={`F/F Util ${fmtPct(kb.ffUtilPct)}`} />}
+              {latW > 0 && <span style={{ width: `${latW.toFixed(1)}%`, background: '#a855f7' }} title={`Latch Util ${fmtPct(kb.latUtilPct)}`} />}
+              {clkW > 0 && <span style={{ width: `${clkW.toFixed(1)}%`, background: '#14b8a6' }} title={`Clock Util ${fmtPct(kb.clkUtilPct)}`} />}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 8px', fontSize: 10.5 }}>
+              <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#3b82f6', marginRight: 3 }} />Combi <b>{fmtPct(kb.combUtilPct)}</b></span>
+              <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#ec4899', marginRight: 3 }} />F/F <b>{fmtPct(kb.ffUtilPct)}</b></span>
+              {kb.clkAreaUm2 > 0 && (
+                <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#14b8a6', marginRight: 3 }} />Clk <b>{fmtPct(kb.clkUtilPct)}</b></span>
+              )}
+              {kb.latAreaUm2 > 0 && (
+                <span><i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 2, background: '#a855f7', marginRight: 3 }} />Lat <b>{fmtPct(kb.latUtilPct)}</b></span>
+              )}
+            </div>
+          </div>
+        )
+      })()}
+
       {/* Collapsible Compact Advanced Settings (Canvas Overlays + Calculation Options + Outliers + Cluster Breakdown) */}
       <div className={`fp-inst-util-adv${advancedOpen ? ' is-open' : ''}`}>
         <button
@@ -291,7 +342,7 @@ export function InstanceUtilPanel({
                   </button>
                 ))}
                 {result.outliers.length > 12 && (
-                  <small className="text-muted">외 {result.outliers.length - 12}곳 더 있음</small>
+                  <small className="text-muted-foreground">외 {result.outliers.length - 12}곳 더 있음</small>
                 )}
               </div>
             )}
@@ -343,7 +394,7 @@ export function InstanceUtilPanel({
                 )
               })}
               {result.clusters.length > 12 && (
-                <small className="text-muted">외 소형 구역 {result.clusters.length - 12}개</small>
+                <small className="text-muted-foreground">외 소형 구역 {result.clusters.length - 12}개</small>
               )}
             </div>
           </div>
