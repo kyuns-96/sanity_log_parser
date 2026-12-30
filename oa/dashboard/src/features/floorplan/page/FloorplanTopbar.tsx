@@ -19,6 +19,8 @@ import type {
   FloorplanVersionSummary,
   FloorplanWorkspaceData,
 } from '../floorplanApi'
+import { runAfterUnsavedCheck } from '@/lib/unsavedWork'
+import { TOP_PLAN_WORK } from './useUnsavedReview'
 import type { ReuseDialogTab } from '../ChecklistReuseDialog'
 
 type AtlasProject = AtlasCatalog['projects'][number]
@@ -378,10 +380,10 @@ export function FloorplanTopbar({
                 <button
                   type="button"
                   className={`fp-top-mode-toggle-btn${!showTopPlannerWorkspace ? ' is-active' : ''}`}
-                  onClick={() => {
+                  onClick={() => runAfterUnsavedCheck(() => {
                     setBlankTopSpec(null)
                     setTopReviewMode('viewer')
-                  }}
+                  }, [TOP_PLAN_WORK])}
                 >
                   도면 · CTS · 체크리스트
                 </button>

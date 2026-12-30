@@ -4,6 +4,7 @@
  */
 
 import { clamp } from '@/lib/math'
+import { UNSAVED_SWITCH_NOTICE } from '@/lib/unsavedWork'
 import { rectToPolygon } from '../boundCommands'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import type { PaneDbSource } from '../FloorplanSplitPane'
@@ -306,8 +307,9 @@ export async function executeViewTabsSplitAndProbesAction(
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (pane && !pane.isPrimary && pane.switchFpId) {
         pane.switchFpId(hit.id)
-      } else {
-        host.switchPrimaryStep(hit.id)
+      } else if (!host.switchPrimaryStep(hit.id)) {
+        record(false, UNSAVED_SWITCH_NOTICE)
+        return
       }
       record(true, `스텝 ${hit.label} 전환`)
       return
@@ -335,8 +337,8 @@ export async function executeViewTabsSplitAndProbesAction(
         record(false, 'Floorplan 홈 기능이 연결되지 않았습니다.')
         return
       }
-      host.openHome()
-      record(true, 'Floorplan 홈(블록 선택)으로 이동')
+      if (host.openHome()) record(true, 'Floorplan 홈(블록 선택)으로 이동')
+      else record(false, UNSAVED_SWITCH_NOTICE)
       return
     }
 
@@ -377,11 +379,14 @@ export async function executeViewTabsSplitAndProbesAction(
         }
         targetBlkId = bHit.id
       }
-      host.selectWorkspaceScope({
+      if (!host.selectWorkspaceScope({
         projectId: targetProjId,
         blockId: targetBlkId,
         versionGroupKey: action.version,
-      })
+      })) {
+        record(false, UNSAVED_SWITCH_NOTICE)
+        return
+      }
       const parts = [action.project, action.block, action.version].filter(Boolean)
       record(true, `워크스페이스 전환: ${parts.join(' / ')}`)
       return
@@ -443,8 +448,8 @@ export async function executeViewTabsSplitAndProbesAction(
         }
       }
       if (action.topReviewMode !== undefined) {
-        host.setTopReviewMode?.(action.topReviewMode)
-        notes.push(`TOP 리뷰 모드 → ${action.topReviewMode}`)
+        const switched = host.setTopReviewMode?.(action.topReviewMode) ?? true
+        notes.push(switched ? `TOP 리뷰 모드 → ${action.topReviewMode}` : UNSAVED_SWITCH_NOTICE)
       }
       if (action.metricsUploadId !== undefined) {
         host.setSelectedUploadId?.(action.metricsUploadId)

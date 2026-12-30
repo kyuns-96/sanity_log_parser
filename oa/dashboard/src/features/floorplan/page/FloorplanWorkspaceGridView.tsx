@@ -354,6 +354,7 @@ export interface FloorplanWorkspaceGridViewProps {
   handleRemoveCustomView: (viewId: string) => void
   handleUpdateCustomViewCaption: (viewId: string, caption: string) => void
   handleSaveReview: () => Promise<void>
+  reviewDirty: boolean
   openPublishDialog: () => void
   detailLoadSeq: number
   onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
@@ -669,6 +670,7 @@ export function FloorplanWorkspaceGridView({
   handleRemoveCustomView,
   handleUpdateCustomViewCaption,
   handleSaveReview,
+  reviewDirty,
   openPublishDialog,
   detailLoadSeq,
   onTopBusResolvedColors,
@@ -1476,6 +1478,7 @@ export function FloorplanWorkspaceGridView({
               onRemoveCustomView={handleRemoveCustomView}
               onUpdateCustomViewCaption={handleUpdateCustomViewCaption}
               onSaveReview={handleSaveReview}
+              reviewDirty={reviewDirty}
               onOpenConfluence={openPublishDialog}
               detailLoadSeq={isSecondaryFocused ? focusedSecondaryBinding!.detailLoadSeq : detailLoadSeq}
               canWrite={isSecondaryFocused ? false : canWrite}

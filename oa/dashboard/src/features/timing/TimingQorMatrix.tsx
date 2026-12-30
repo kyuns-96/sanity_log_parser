@@ -302,7 +302,7 @@ export function TimingQorMatrix({
                   <TableHead className="tm-num">WNS</TableHead>
                   <TableHead className="tm-num">TNS</TableHead>
                   <TableHead className="tm-num">NVP</TableHead>
-                  <TableHead className="tm-num">Target / Eff. Freq</TableHead>
+                  <TableHead className="tm-num">Eff. / Target Freq</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

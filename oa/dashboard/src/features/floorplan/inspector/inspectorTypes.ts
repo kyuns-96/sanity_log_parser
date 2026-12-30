@@ -246,6 +246,7 @@ export interface FloorplanInspectorProps {
   onRemoveCustomView?: (viewId: string) => void
   onUpdateCustomViewCaption?: (viewId: string, caption: string) => void
   onSaveReview: () => Promise<void>
+  reviewDirty?: boolean
   onOpenConfluence?: () => void
   detailLoadSeq?: number
   canWrite: boolean

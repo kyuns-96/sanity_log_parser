@@ -21,6 +21,7 @@ import {
   type ConfluenceTargetConfig,
   type ConfluenceUserBoundSummary,
   type DatapathFlow,
+  type EditableBlockage,
   type FloorplanVersionDetail,
   type PlacementProposal,
   type ReviewPin,
@@ -57,6 +58,7 @@ interface ConfluencePublishDialogProps {
   datapaths: DatapathFlow[]
   ahbSramList?: AhbSramEntry[]
   userBounds?: UserFloorplanBound[]
+  userBlockages: EditableBlockage[]
   userBoundsSummary?: ConfluenceUserBoundSummary[]
   checklistViews: Record<string, ChecklistViewConfig[]>
   customViews: ChecklistViewConfig[]
@@ -110,6 +112,7 @@ export function ConfluencePublishDialog({
   datapaths,
   ahbSramList = [],
   userBounds = [],
+  userBlockages,
   userBoundsSummary = [],
   checklistViews,
   customViews,
@@ -299,6 +302,7 @@ export function ConfluencePublishDialog({
         datapaths,
         ahb_sram_list: ahbSramList,
         user_bounds: userBounds,
+        user_blockages: userBlockages,
         checklist_views: checklistViews,
         custom_views: customViews,
       },
@@ -327,6 +331,7 @@ export function ConfluencePublishDialog({
     datapaths,
     ahbSramList,
     userBounds,
+    userBlockages,
     userBoundsSummary,
     checklistViews,
     customViews,

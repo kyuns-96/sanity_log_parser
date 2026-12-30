@@ -115,6 +115,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           ]
         : null,
       can_write: host.canWrite,
+      unsaved_changes: host.unsavedChanges
+        ? { review: host.unsavedChanges.review, moved_macros: host.unsavedChanges.movedMacros }
+        : null,
       compare_fp_id: host.compareFpId || null,
     },
     available_data: {

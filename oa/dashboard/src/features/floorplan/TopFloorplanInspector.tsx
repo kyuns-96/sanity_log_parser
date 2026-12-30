@@ -89,7 +89,7 @@ interface TopFloorplanInspectorProps {
   onCommitPlanChange: (next: TopFloorplanPlan) => void
   onSwapSubblockToRealDb: (instName: string, blockId: string, blockName: string, fpVersionId: string) => Promise<void>
   onSwitchSubblockToBlackbox: (instName: string) => void
-  onSavePlan: () => Promise<void>
+  onSavePlan: () => Promise<boolean>
   onDeletePlan: (planId: string) => Promise<void>
   onSelectSavedPlan: (planId: string) => void
   onCreateBlankPlan: (dieW: number, dieH: number, populateBlocks: boolean) => void

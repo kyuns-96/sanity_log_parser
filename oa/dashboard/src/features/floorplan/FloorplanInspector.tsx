@@ -290,7 +290,8 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
 
   const triggerSaveReview = async () => {
     setSavingRev(true)
-    try { await onSaveReview() } finally { setSavingRev(false) }
+    // The page has already shown the error.
+    try { await onSaveReview() } catch { /* stays marked unsaved */ } finally { setSavingRev(false) }
   }
 
   return (

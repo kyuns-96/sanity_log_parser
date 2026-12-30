@@ -6,7 +6,7 @@ import { type CtsPanelTab } from '../CtsAnalyzerDock'
 import { buildTargetDesignIndex, createEmptyRebindReport, formatRebindSummary, mergeChecklistTemplates, rebindAhbSramList, rebindViewConfigForTarget, type RebindReport } from '../checklistReuse'
 import { type CellPackStore } from '../cellPack'
 import { type CtsPackStore } from '../ctsPack'
-import { BIST_CHECKLIST_ITEM_ID, floorplanRequest, type AhbSramEntry, type ChecklistVerdict, type ChecklistViewConfig, type DatapathFlow, type FloorplanVersionDetail, type FloorplanWorkspaceData, type ReviewPin } from '../floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, floorplanRequest, type AhbSramEntry, type ChecklistVerdict, type ChecklistViewConfig, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type ReviewPin } from '../floorplanApi'
 import { type UserFloorplanBound } from '../boundCommands'
 import { createInitialWindowTab, type ViewerTabRecord } from './pageHelpers'
 import { buildDefaultHardMacroView } from './checklistViewDefaults'
@@ -42,6 +42,8 @@ export interface UseViewerPresetsAndReuseParams {
   reviewPins: ReviewPin[]
   datapaths: DatapathFlow[]
   userBounds: UserFloorplanBound[]
+  userBlockages: EditableBlockage[]
+  onReviewSaved: () => void
   loadWorkspace: (signal?: AbortSignal) => Promise<void>
   setNotice: import("react").Dispatch<import("react").SetStateAction<string>>
   setReuseInitialTab: import("react").Dispatch<import("react").SetStateAction<ReuseDialogTab>>
@@ -92,6 +94,8 @@ export function useViewerPresetsAndReuse({
   reviewPins,
   datapaths,
   userBounds,
+  userBlockages,
+  onReviewSaved,
   loadWorkspace,
   setNotice,
   setReuseInitialTab,
@@ -257,9 +261,11 @@ export function useViewerPresetsAndReuse({
         datapaths,
         ahb_sram_list: nextAhbList,
         user_bounds: userBounds,
+        user_blockages: userBlockages,
         checklist_views: nextChecklistViews,
         custom_views: nextCustomViews,
       })
+      onReviewSaved()
       await loadWorkspace()
     }
 
