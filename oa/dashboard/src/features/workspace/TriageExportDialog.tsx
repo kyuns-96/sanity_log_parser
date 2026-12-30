@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Download, FileCode2, FileSpreadsheet, FileText, LoaderCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { appUrl } from '@/lib/appUrl'
@@ -70,12 +71,13 @@ export function TriageExportDialog({
   })()
 
   return (
-    <div className="ws-export-backdrop" role="dialog" aria-modal="true" aria-label="검토 결과 산출물 내보내기" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="ws-export-dialog">
+    <Dialog open onOpenChange={open => { if (!open) onClose() }}>
+      {/* The workbench's single-key shortcuts listen on the window; keys pressed here must not reach them. */}
+      <DialogContent className="ws-export-dialog" showCloseButton={false} onKeyDown={event => event.stopPropagation()}>
         <header className="ws-export-header">
           <div>
-            <h3>검토 산출물 내보내기</h3>
-            <p>확정된 그룹 판정·Diff·근거를 보고서, Waiver 초안, Excel CSV로 바로 출력합니다.</p>
+            <DialogTitle asChild><h3>검토 산출물 내보내기</h3></DialogTitle>
+            <DialogDescription asChild><p>확정된 그룹 판정·Diff·근거를 보고서, Waiver 초안, Excel CSV로 바로 출력합니다.</p></DialogDescription>
           </div>
           <Button type="button" variant="ghost" size="icon" aria-label="닫기" onClick={onClose}>
             <X size={16} />
@@ -129,7 +131,7 @@ export function TriageExportDialog({
             </Button>
           </div>
         </footer>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

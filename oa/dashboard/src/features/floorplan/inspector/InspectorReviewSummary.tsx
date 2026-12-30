@@ -1,6 +1,7 @@
 import { ChevronLeft, FolderInput, Plus, RotateCcw, Save, Send, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { StableLabel } from '@/components/ui/stable-label'
 import {
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
@@ -44,6 +45,7 @@ export function InspectorReviewHeaderCard({
   const {
     isTop,
     canWrite,
+    reviewDirty = false,
     checklistTemplate,
     checklistCopiedFrom = null,
     onSaveChecklistTemplate,
@@ -64,10 +66,10 @@ export function InspectorReviewHeaderCard({
               type="button"
               className="fp-wiz-tool-btn"
               disabled={savingRev}
-              title="리뷰 저장"
+              title={reviewDirty ? '리뷰 저장 — 저장하지 않은 변경이 있습니다' : '리뷰 저장'}
               onClick={() => void onTriggerSaveReview()}
             >
-              <Save size={12} aria-hidden="true" />저장
+              <Save size={12} aria-hidden="true" /><StableLabel reserve="저장*">{reviewDirty ? '저장*' : '저장'}</StableLabel>
             </button>
           )}
           {canWrite && (
@@ -223,6 +225,7 @@ export function InspectorReviewSummary({
 }) {
   const {
     canWrite,
+    reviewDirty = false,
     checklistViews = {},
     overallVerdict,
     onOverallVerdictChange,
@@ -293,7 +296,7 @@ export function InspectorReviewSummary({
               disabled={savingRev}
               onClick={() => void onTriggerSaveReview()}
             >
-              <Save size={12} />저장
+              <Save size={12} /><StableLabel reserve="저장*">{reviewDirty ? '저장*' : '저장'}</StableLabel>
             </Button>
           )}
         </div>

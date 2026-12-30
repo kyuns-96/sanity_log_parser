@@ -12,6 +12,13 @@ import { type ColorBy, type FloorplanVersionDetail, type FloorplanWorkspaceData,
 import { type ResolvedCellNameEntry } from '../cellNamePack'
 import { type FloorplanExternalSelectionSignal, type PrimarySchematicLink, type SchematicPhysicalOverlayState } from '../schematicTraceApi'
 import { applyPaneInitialViewToCanvas, type ViewerTabRecord } from './pageHelpers'
+import { runAfterUnsavedCheck } from '@/lib/unsavedWork'
+
+interface CompareLayout {
+  layout: 'row' | 'col' | 'grid'
+  cameraSync: boolean
+  panes: PaneDbSource[]
+}
 
 export interface UseSplitWorkspaceControllerParams {
   secondaryControllersRef: import("react").RefObject<Map<string, SecondaryPaneController>>
@@ -445,13 +452,8 @@ export function useSplitWorkspaceController({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq, primaryViewApplyTick])
 
-  const handleApplyCompareLayout = useCallback((cfg: {
-    layout: 'row' | 'col' | 'grid'
-    cameraSync: boolean
-    panes: PaneDbSource[]
-  }) => {
+  const applyCompareLayout = useCallback((cfg: CompareLayout) => {
     const specs = cfg.panes.slice(0, MAX_SPLIT_PANES)
-    if (specs.length < 2) return
     const nonce = ++compareApplyNonceRef.current
     const primarySpec = specs[0]
 
@@ -509,7 +511,15 @@ export function useSplitWorkspaceController({
     setCameraSync(cfg.cameraSync)
   }, [openScope, projectId, selectedBlockId, selectedFpId, workspace?.versions, selectSnapshot])
 
-  const handleCloseSplitPane = useCallback((targetPaneId: string) => {
+  // Only the main pane holds the review being edited, so only replacing its version needs the check.
+  const replacesPrimary = (next: Partial<PaneDbSource>) =>
+    Boolean((next.projectId && next.projectId !== projectId)
+      || (next.blockId && next.blockId !== selectedBlockId)
+      || (next.fpId && next.fpId !== selectedFpId))
+  const handleApplyCompareLayout = (cfg: CompareLayout) =>
+    cfg.panes.length < 2 || runAfterUnsavedCheck(() => applyCompareLayout(cfg), replacesPrimary(cfg.panes[0]) ? undefined : [])
+
+  const closeSplitPane = useCallback((targetPaneId: string) => {
     if (targetPaneId === autoTopBusPaneIdRef.current) {
       autoTopBusPaneIdRef.current = null
     }
@@ -558,6 +568,11 @@ export function useSplitWorkspaceController({
       initialScopeVersionRef.current = ''
     }
   }, [openScope, projectId, secondaryPaneConfigs, selectedBlockId])
+  const handleCloseSplitPane = (targetPaneId: string) => {
+    const promotedId = targetPaneId === PRIMARY_PANE_ID ? removeLeaf(splitRootRef.current, targetPaneId)?.fallbackFocusId : undefined
+    const promoted = promotedId && (secondaryControllersRef.current.get(promotedId)?.getSource() || secondaryPaneConfigs[promotedId])
+    return runAfterUnsavedCheck(() => closeSplitPane(targetPaneId), promoted && replacesPrimary(promoted) ? undefined : [])
+  }
 
   const handleCloseAutoTopBusSplit = useCallback(() => {
     const paneId = autoTopBusPaneIdRef.current

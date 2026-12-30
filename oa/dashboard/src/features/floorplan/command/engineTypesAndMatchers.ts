@@ -136,6 +136,7 @@ export interface FloorplanCommandHost {
   blockName: string
   isTop: boolean
   canWrite: boolean
+  unsavedChanges?: { review: boolean; movedMacros: number }
   authRequest?: <T>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<T>
   detail: FloorplanVersionDetail | null
   versions: FloorplanVersionSummary[]
@@ -226,7 +227,8 @@ export interface FloorplanCommandHost {
   openPpaSplitCompare?: () => void
   setDensityDeltaOn: (on: boolean) => void
   setCompareFpId: (fpId: string) => void
-  switchPrimaryStep: (fpId: string) => void
+  /** The four switches return false when the user is being asked about unsaved changes first. */
+  switchPrimaryStep: (fpId: string) => boolean
   setFullscreen: (on: boolean) => void
   setFloatingNavCollapsed: (collapsed: boolean) => void
   setTool: (tool: CanvasTool) => void
@@ -311,12 +313,12 @@ export interface FloorplanCommandHost {
   }) => Promise<{ ok: boolean; detail: string }>
   setShowStepProgression?: (on: boolean) => void
   setInspectorWidthOverride?: (mode: 'auto' | 'narrow' | 'wide') => void
-  setTopReviewMode?: (mode: 'planner' | 'viewer') => void
+  setTopReviewMode?: (mode: 'planner' | 'viewer') => boolean
   setSelectedUploadId?: (uploadId: string) => void
   openReuseDialog?: (tab?: ReuseDialogTab) => void
   closeReuseDialog?: () => void
-  openHome?: () => void
-  selectWorkspaceScope?: (opts: { projectId?: string; blockId?: string; versionGroupKey?: string }) => void
+  openHome?: () => boolean
+  selectWorkspaceScope?: (opts: { projectId?: string; blockId?: string; versionGroupKey?: string }) => boolean
   setProjectTopBlock?: (topBlockId: string | null) => Promise<void>
   setFavorite?: (projectId: string, blockId: string | null, favorite: boolean) => Promise<void>
   isFavoriteProject?: boolean

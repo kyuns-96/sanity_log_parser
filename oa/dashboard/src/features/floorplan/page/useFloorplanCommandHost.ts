@@ -198,7 +198,7 @@ export interface UseFloorplanCommandHostParams {
   activeChecklistTpl: ChecklistTemplateItem[]
   setDensityDeltaOn: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setCompareFpId: import("react").Dispatch<import("react").SetStateAction<string>>
-  selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => void
+  selectSnapshot: (nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => boolean
   setIsFullscreen: import("react").Dispatch<import("react").SetStateAction<boolean>>
   bringFloatingPanelToFront: (panel: "cts" | "pt" | "mod" | "nav" | "ai") => void
   setFloatingNavCollapsed: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -244,12 +244,13 @@ export interface UseFloorplanCommandHostParams {
   setOnlyChangedTcl: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setShowStepProgression: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setInspectorWidthOverride: import("react").Dispatch<import("react").SetStateAction<"auto" | "narrow" | "wide">>
-  setTopReviewMode: import("react").Dispatch<import("react").SetStateAction<"planner" | "viewer">>
+  setTopReviewMode: (mode: 'planner' | 'viewer') => boolean
+  unsavedChanges: { review: boolean; movedMacros: number }
   setSelectedUploadId: import("react").Dispatch<import("react").SetStateAction<string>>
   openReuseDialog: (initial?: ReuseDialogTab) => void
   setReuseOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  openScope: (projectId: string, blockId?: string) => void
-  openHome: () => void
+  openScope: (projectId: string, blockId?: string) => boolean
+  openHome: () => boolean
   handleReorderViewerTabs: (fromTabId: string, toIndex: number) => void
   setSplitRoot: import("react").Dispatch<import("react").SetStateAction<SplitNode>>
   handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
@@ -344,6 +345,7 @@ export function useFloorplanCommandHost({
   selectedBlock,
   activeIsTop,
   canWrite,
+  unsavedChanges,
   auth,
   workspace,
   compareFpId,
@@ -584,6 +586,7 @@ export function useFloorplanCommandHost({
     blockName: selectedBlock?.name || '',
     isTop: activeIsTop,
     canWrite,
+    unsavedChanges,
     authRequest: auth.request,
     detail,
     versions: workspace?.versions || [],
@@ -697,7 +700,7 @@ export function useFloorplanCommandHost({
     setCompareFpId,
     switchPrimaryStep: fpId => {
       const row = (workspace?.versions || []).find(v => v.id === fpId)
-      selectSnapshot(fpId, resolveVersionStage(row), row?.native_version_id || null)
+      return selectSnapshot(fpId, resolveVersionStage(row), row?.native_version_id || null)
     },
     setFullscreen: on => {
       setIsFullscreen(on)
@@ -745,8 +748,7 @@ export function useFloorplanCommandHost({
     selectWorkspaceScope: opts => {
       const nextProjectId = opts.projectId || projectId
       if (nextProjectId !== projectId || (opts.blockId && opts.blockId !== selectedBlockId)) {
-        openScope(nextProjectId, opts.blockId)
-        return
+        return openScope(nextProjectId, opts.blockId)
       }
       if (opts.versionGroupKey) {
         const grp = versionGroups.find(
@@ -755,9 +757,10 @@ export function useFloorplanCommandHost({
         )
         const targetVer = grp ? pickLatestStageVersion(grp.items) : null
         if (targetVer) {
-          selectSnapshot(targetVer.id, resolveVersionStage(targetVer), targetVer.native_version_id || null)
+          return selectSnapshot(targetVer.id, resolveVersionStage(targetVer), targetVer.native_version_id || null)
         }
       }
+      return true
     },
     reorderViewerTabs: handleReorderViewerTabs,
     setSplitRatio: (branchId, ratio) => setSplitRoot(prev => updateBranchRatio(prev, branchId, ratio)),

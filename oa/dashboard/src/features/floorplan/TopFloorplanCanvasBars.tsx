@@ -329,7 +329,7 @@ export interface TopFloorplanPlacementSubbarProps {
   canWrite: boolean
   isDirty: boolean
   savingPlan: boolean
-  onSavePlan: () => Promise<void>
+  onSavePlan: () => Promise<boolean>
   onExport: (format: 'innovus' | 'icc2' | 'csv' | 'visio') => void
   // Ruler bar props
   rulerAutoChop: boolean

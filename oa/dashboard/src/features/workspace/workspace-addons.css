@@ -255,8 +255,7 @@
 .ws-quick-analysis-checks li svg { flex-shrink: 0; margin-top: 2px; color: #d97706; }
 .ws-quick-analysis-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line-soft, var(--line)); }
 .ws-quick-analysis-actions small { font-size: var(--text-micro); color: var(--text-muted); }
-.ws-export-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, 0.54); backdrop-filter: blur(2px); }
-.ws-export-dialog { width: min(920px, 94vw); max-height: 86vh; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden; }
+.ws-export-dialog { width: min(920px, 94vw); max-width: none; max-height: 86vh; display: flex; flex-direction: column; gap: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden; }
 .ws-export-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .ws-export-header h3 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--ink); }
 .ws-export-header p { margin: 3px 0 0; font-size: var(--text-caption); color: var(--text-secondary); }
