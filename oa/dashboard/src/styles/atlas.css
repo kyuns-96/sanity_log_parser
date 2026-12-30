@@ -123,14 +123,17 @@
 .atlas-shell .area-power #area-power-main { padding:18px 30px 30px; }
 .atlas-shell .am-main { margin:0; max-width:none; padding:18px 30px 40px; }
 .atlas-shell .am-heading { margin-bottom:14px; }
-.atlas-shell .am-heading h1 { font-size:24px; font-weight:700; letter-spacing:-.03em; line-height:1.35; margin:0 0 4px; }
-/* One page frame: every screen starts at the same left edge with the same title size. */
+.atlas-shell .am-heading h1 { font-size:22px; font-weight:700; letter-spacing:-.03em; line-height:1.35; margin:0 0 4px; }
+/* One page frame: every screen starts at the same edge, with a 22px title and 36px header buttons, refresh last. */
+.atlas-home-heading .atlas-button { min-height:36px; font-size:var(--text-body); font-weight:550; }
+.atlas-home-heading .atlas-button.secondary { color:var(--ink); }
+.atlas-home-heading .atlas-button svg { width:15px; height:15px; }
 .atlas-shell .workspace { max-width:none; margin:0; padding:18px 30px 20px; }
 .atlas-shell .workspace .page-heading { align-items:center; margin:0 0 12px; }
 .atlas-shell .workspace .page-heading > div:first-child { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 14px; min-width:0; }
-.atlas-shell .workspace .page-heading h1 { font-size:24px; font-weight:700; letter-spacing:-.03em; line-height:1.35; margin:0; }
+.atlas-shell .workspace .page-heading h1 { font-size:22px; font-weight:700; letter-spacing:-.03em; line-height:1.35; margin:0; }
 .atlas-shell .workspace .page-heading p { margin:0; line-height:1.5; }
-.atlas-shell .workspace .heading-actions [data-slot='button'] { height:34px; }
+.atlas-shell .workspace .heading-actions [data-slot='button'] { height:36px; }
 .atlas-shell .workspace .section-heading { padding:10px 16px; }
 .atlas-shell .workspace [data-slot='table-head'] { height:36px; }
 .atlas-shell .workspace [data-slot='table-cell'] { padding-block:7px; }

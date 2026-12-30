@@ -866,7 +866,7 @@ export function TopFloorplanInspector({
                     type="button"
                     role="option"
                     aria-selected={isSel}
-                    className={`fp-top-sb-row${isSel ? ' is-selected' : ''}${hasWarn ? ' is-hazard' : ''}`}
+                    className={`fp-top-sb-row${sb.kind === 'macro' ? ' is-macro' : ''}${isSel ? ' is-selected' : ''}${hasWarn ? ' is-hazard' : ''}`}
                     onClick={() => onSelectInst(sb.inst_name)}
                   >
                     <div className="fp-top-sb-row-top">

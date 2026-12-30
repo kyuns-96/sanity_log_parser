@@ -291,7 +291,7 @@ export function InstanceUtilPanel({
                   </button>
                 ))}
                 {result.outliers.length > 12 && (
-                  <small className="text-muted">외 {result.outliers.length - 12}곳 더 있음</small>
+                  <small className="text-muted-foreground">외 {result.outliers.length - 12}곳 더 있음</small>
                 )}
               </div>
             )}
@@ -343,7 +343,7 @@ export function InstanceUtilPanel({
                 )
               })}
               {result.clusters.length > 12 && (
-                <small className="text-muted">외 소형 구역 {result.clusters.length - 12}개</small>
+                <small className="text-muted-foreground">외 소형 구역 {result.clusters.length - 12}개</small>
               )}
             </div>
           </div>

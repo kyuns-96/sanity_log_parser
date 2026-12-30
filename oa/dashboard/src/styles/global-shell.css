@@ -45,7 +45,7 @@
   --sidebar-surface: #f8fafd;
   --ink: #1e2d45;
   --text-secondary: #4d607b;
-  --text-muted: #61728b;
+  --text-muted: #5a6b83;
   --line: #dfe7f1;
   --line-soft: #ecf2f9;
   --accent: #2563d4;
@@ -658,7 +658,7 @@ body { margin: 0; font-size: var(--text-body); line-height: 1.6; font-family: va
   .atlas-shell .ws-studio-workspace .ws-heading { margin-bottom: 12px; }
   .atlas-shell .ws-studio-workspace .ws-heading > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
   .atlas-shell .ws-studio-workspace .ws-heading .eyebrow { display: none; }
-  .atlas-shell .ws-studio-workspace .ws-heading h1 { font-size: 24px; font-weight: 700; letter-spacing: -.03em; line-height: 1.35; margin: 0; }
+  .atlas-shell .ws-studio-workspace .ws-heading h1 { font-size: 22px; font-weight: 700; letter-spacing: -.03em; line-height: 1.35; margin: 0; }
   .atlas-shell .ws-studio-workspace .ws-heading p { line-height: 1.5; }
   .atlas-shell .ws-version-comparison .ws-por-summary { align-items: center; grid-template-columns: auto minmax(0,1fr) auto; }
   .atlas-shell .ws-por-summary-label { white-space: nowrap; }

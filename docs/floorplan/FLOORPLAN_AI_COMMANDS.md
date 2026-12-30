@@ -149,6 +149,9 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-30: **목록 높이·작은 글자·흐린 안내문 정리**(`styles/inspector-cards.css`, `styles/top-floorplan.css`, `TopFloorplanInspector.tsx`, `inspector/*`, `ChecklistReuseDialog.tsx`, `InstanceUtilPanel.tsx`, `CmuBoundWorkbench.tsx`): 표시만 바꾼 변경이며 액션·쿼리·프롬프트는 그대로다.
+  - 인스펙터 목록은 화면 높이의 38%까지, TOP Sub-block 목록은 26%까지 늘어난다. TOP 목록에서 Macro는 이름과 크기를 한 줄로 보여준다.
+  - Floorplan 스타일의 10px 미만 글자를 10px로 올렸다. 흐린 글자는 `text-muted-foreground`를 쓴다. `text-muted`는 배경색을 글자에 입히는 클래스라 안내문이 보이지 않았다.
 - 2026-12-30: **실행 취소 범위 확대·단축키 안내·보기 설정 유지**(`canvas/editHistory.ts`, `canvas/useFloorplanViewSyncAndHistory.ts`, `canvas/useFloorplanSandboxTransforms.ts`, `page/viewMemory.ts`, `features/atlas/AtlasShortcuts.tsx`, `features/atlas/shortcutGuide.ts`, `lib/shortcuts.ts`):
   - **실행 취소:** `Ctrl/⌘+Z`가 매크로 배치·Blockage·사용자 Bound 편집을 한 순서로 되돌린다. 포인터가 도면 밖에 있어도 주 창이 활성이면 동작한다. 이력은 버전이 바뀌면 비우고, Blockage·Bound를 지우면 되돌리는 키를 알린다. 자 도구에서는 기존처럼 자를 되돌린다.
   - **Esc:** 매크로·셀 등의 선택을 먼저 풀고, 모듈 강조는 다음 Esc에서 푼다.

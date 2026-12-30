@@ -311,7 +311,7 @@ export function InspectorMetricsTab({
       {metrics?.stage_mismatch && (
         <section className="fp-card" style={{ borderColor: 'var(--warn, #d97706)', background: 'rgba(245, 158, 11, 0.08)' }}>
           <strong style={{ fontSize: '12px', color: 'var(--warn, #b45309)' }}>단계 불일치 주의</strong>
-          <p className="text-muted" style={{ fontSize: '11px', marginTop: '4px' }}>
+          <p className="text-muted-foreground" style={{ fontSize: '11px', marginTop: '4px' }}>
             {metrics.fallback_block_latest
               ? '현재 버전과 일치하는 Area/Power CSV가 없어 같은 블록의 최신 CSV를 대체 표시 중입니다.'
               : `연결된 CSV 단계(${String(metrics.area_design_stage || '?').toUpperCase()})와 도면 단계(${String(metrics.fp_design_stage || '?').toUpperCase()})가 다릅니다. 계층 구조가 일부 어긋날 수 있습니다.`}
@@ -571,7 +571,7 @@ export function InspectorMetricsTab({
               onFocusCtsPoint={onFocusCtsPoint}
             />
           )}
-          <p className="text-muted">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
+          <p className="text-muted-foreground">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
         </>
       )}
 
@@ -685,7 +685,7 @@ export function InspectorMetricsTab({
                         </span>
                       </div>
                       {f.explanation && (
-                        <div className="text-muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                        <div className="text-muted-foreground" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
                           {f.explanation}
                         </div>
                       )}

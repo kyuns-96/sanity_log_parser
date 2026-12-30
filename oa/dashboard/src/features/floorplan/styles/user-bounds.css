@@ -385,7 +385,7 @@
   background: var(--surface-soft);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -883,7 +883,7 @@
 .fp-mod-legend-sel-tag {
   flex: 0 0 auto;
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   line-height: 1;
   padding: 2px 4px;

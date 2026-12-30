@@ -593,7 +593,9 @@
   .ws-studio-workbench .ws-record-docked .ws-record-caption-actions { gap: 8px; white-space: nowrap; font-size: 12px; }
   .ws-studio-workbench .ws-record-docked .ws-record-table th { height: 24px; padding: 2px 8px; font-size: 11.5px; }
   .ws-studio-workbench .ws-record-docked .ws-record-table td { height: var(--ws-compact-row); padding: 0 8px; font-size: 12px; }
-  .ws-studio-workbench .ws-record-docked .ws-record-table [data-slot='checkbox'] { width: 14px; height: 14px; }
+  .ws-studio-workbench .ws-record-docked .ws-record-table [data-slot='checkbox'] { position: relative; width: 14px; height: 14px; }
+  /* The row stays 24px high; only the area that takes the click grows. */
+  .ws-studio-workbench .ws-record-docked .ws-record-table [data-slot='checkbox']::after { content: ''; position: absolute; inset: -5px -8px; }
   .ws-studio-workbench .ws-record-docked .ws-log-grip { height: 20px; }
   .ws-studio-workbench .ws-record-docked .ws-record-table .ws-status { padding: 0 5px; font-size: 10.5px; line-height: 16px; }
   .ws-log-dock-tabs { min-height: 28px; }
@@ -644,7 +646,7 @@
 .ws-studio-workbench .ws-record-table th.ws-record-table-field { font-family: var(--font-mono); text-transform: none; }
 .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 24%; }
 .ws-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-cell-filter { position: absolute; inset-block: 0; right: 3px; margin-block: auto; display: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: pointer; }
+.ws-cell-filter { position: absolute; inset-block: 0; right: 3px; margin-block: auto; display: none; place-items: center; width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: pointer; }
 .ws-paged-record:hover .ws-cell-filter, .ws-paged-record:focus-within .ws-cell-filter, .ws-paged-record.ws-record-active .ws-cell-filter { display: grid; }
 .ws-cell-filter:hover { color: var(--accent); border-color: var(--accent); }
 .ws-record-filter-chip > span { font-family: var(--font-mono); }
