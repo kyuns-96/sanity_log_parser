@@ -1,5 +1,5 @@
 import { useEffect, type MutableRefObject } from 'react'
-import { normalizeOffsetMap, type ConnectivityPackSummary, type FlylineDirection, type FlylineMode, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
+import { normalizeOffsetMap, type ConnectivityPackSummary, type FlylineDirection, type FlylineMode, type NetRoutePackSummary } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
 import { type CtsClockLongestPath } from './ctsLongestPath'
 import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from '../netRoutePack'
