@@ -61,9 +61,9 @@ function fmtBytes(n: number): string {
 function shortExcludeLabel(reason: string): string {
   if (!reason) return '제외'
   if (reason.includes('Die')) return 'Die 밖'
-  if (reason.includes('텍스트')) return '텍스트'
-  if (reason.includes('레이어')) return '주석 레이어'
-  if (reason.includes('미세')) return '미세 도형'
+  if (reason.includes(/* i18n-ignore */ '텍스트')) return '텍스트'
+  if (reason.includes(/* i18n-ignore */ '레이어')) return '주석 레이어'
+  if (reason.includes(/* i18n-ignore */ '미세')) return '미세 도형'
   return reason.length <= 8 ? reason : `${reason.slice(0, 7)}…`
 }
 

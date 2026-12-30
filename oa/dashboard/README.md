@@ -209,3 +209,13 @@ UI 컴포넌트 출처는 [`public/studio-preview/sources.json`](public/studio-p
 npm run build
 npm run test:e2e
 ```
+
+## 화면 언어 (KR / EN)
+
+사이드바 아래와 로그인 화면의 `KR/EN` 버튼으로 바꾼다. 기본은 한국어이고 선택은 브라우저(`localStorage`의 `design-atlas-language`)에 저장되며, 바꾸면 화면을 새로고침한다.
+
+- **소스에는 지금처럼 한국어로 쓴다.** 빌드할 때 `i18n/babelPluginMessages.mjs`가 한국어 문구를 사전 조회로 바꾼다. 한국어 원문이 사전의 키이고 값이 들어가는 자리는 `{0}`, `{1}`이다.
+- **문구를 추가하거나 고치면** `src/locales/en/`의 기능별 JSON에 영어를 함께 넣는다. 빠진 문구는 한국어로 보이고 `npx vite build`가 목록을 경고로 알려 준다.
+- 서버가 보내는 문구와 AI 명령 예시는 `server.json`에 넣는다. 이 문구는 화면에 보일 때만 바뀌고 저장·전송되는 값은 한국어 그대로다.
+- 비교·검색·명령 해석에 쓰는 한국어처럼 바뀌면 안 되는 문자열 앞에는 `/* i18n-ignore */`를 붙인다. 이름이 `prompt`인 속성은 자동으로 제외된다.
+- 사용자가 쓴 글, 로그 원문, DB에 저장된 근거, 메일과 Confluence 본문은 번역하지 않는다.

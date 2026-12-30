@@ -1,4 +1,5 @@
 import aiCommandCatalog from './command/aiCommandCatalog.json'
+import { t } from '@/lib/i18n'
 import type { ResponseFormat } from '@/lib/fetchJson'
 
 export type AiStreamAuthRequestFn = <T>(
@@ -106,7 +107,7 @@ const HINT_LABELS: Record<string, string> = (() => {
 })()
 
 export function formatStreamHintLabel(type: string): string {
-  return HINT_LABELS[type] || type
+  return t(HINT_LABELS[type] || type)
 }
 
 export function appendThinkingText(prev: string, delta: string): string {

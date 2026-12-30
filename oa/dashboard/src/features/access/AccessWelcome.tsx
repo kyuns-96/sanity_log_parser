@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ModuleNavigation } from '@/components/layout/ModuleNavigation'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
+import { LanguageToggle } from '@/components/layout/LanguageToggle'
 import { SidebarModeSwitch } from '@/components/layout/SidebarModeSwitch'
 import { SidebarResizer, useSidebarLayout } from '@/components/layout/SidebarResizer'
 import { modeUrl, useDashboardNavigation, useDashboardSidebarState } from '@/lib/dashboardMode'
@@ -64,7 +65,7 @@ export function AccessLayout({ session, page, title, description, onNavigate, on
       {!collapsed && !isMobile && <SidebarResizer layout={sidebarLayout} />}
     </aside>
     <div className="main-shell" inert={isMobile && mobile} aria-hidden={isMobile && mobile}>
-      <header className="topbar"><div className="breadcrumb"><button ref={triggerRef} className="mobile-menu" aria-label="메뉴 열기" aria-expanded={mobile} aria-controls={menuId} onClick={() => setMobile(true)}><Menu /></button><span>워크스페이스</span><ChevronRight size={13} /><strong>{page === 'admin' ? '관리자' : '내 프로젝트·권한'}</strong></div><div className="color-mode-actions"><ColorModeControl /><Badge variant="outline" className="access-session-badge"><ShieldCheck size={13} />SSO 로그인됨</Badge></div></header>
+      <header className="topbar"><div className="breadcrumb"><button ref={triggerRef} className="mobile-menu" aria-label="메뉴 열기" aria-expanded={mobile} aria-controls={menuId} onClick={() => setMobile(true)}><Menu /></button><span>워크스페이스</span><ChevronRight size={13} /><strong>{page === 'admin' ? '관리자' : '내 프로젝트·권한'}</strong></div><div className="color-mode-actions"><LanguageToggle /><ColorModeControl /><Badge variant="outline" className="access-session-badge"><ShieldCheck size={13} />SSO 로그인됨</Badge></div></header>
       {page !== 'admin' && <nav className="access-mobile-navigation" aria-label="계정 메뉴"><Button variant="ghost" aria-current="page" onClick={() => navigate('welcome')}>내 프로젝트·권한</Button>{session.can_read_business === true && <Button variant="ghost" onClick={() => navigate('review')}>검토 대장</Button>}</nav>}
       <main id={mainId} className="am-main" tabIndex={-1}>{content}</main>
     </div>

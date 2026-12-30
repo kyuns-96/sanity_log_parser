@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
+import { LanguageToggle } from '@/components/layout/LanguageToggle'
 import type { AuthConfig, Session } from '@/lib/types'
 import { appUrl } from '@/lib/appUrl'
 import { LoginReel } from './LoginReel'
@@ -22,7 +23,7 @@ export function DashboardLogin({ config, session, checking, signingOut, error, a
       <LoginReel />
     </div>
     <main className="login-main" id="workspace-main" tabIndex={-1}>
-      <div className="color-mode-login"><ColorModeControl /></div>
+      <div className="color-mode-login"><LanguageToggle /><ColorModeControl /></div>
       <div className="login-box">
         <div className="login-mark"><LockKeyhole size={24} /></div>
         <h2>{session ? 'SSO 연결 확인' : '로그인'}</h2>

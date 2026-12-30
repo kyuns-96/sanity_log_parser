@@ -8,7 +8,7 @@ const SECOND_KEY_MS = 1500
 /** The search box of the open screen: pages kept hidden by <Activity> have no visible one. */
 function findPageSearch(): HTMLInputElement | undefined {
   const inputs = document.querySelectorAll<HTMLInputElement>(
-    '#atlas-content :is(input[type="search"], input[aria-label*="검색"], input[placeholder*="검색"])',
+    /* i18n-ignore */ '#atlas-content :is(input[type="search"], input[aria-label*="검색"], input[placeholder*="검색"], input[aria-label*="search" i], input[placeholder*="search" i])',
   )
   return Array.from(inputs).find(input => !input.disabled && input.checkVisibility({ visibilityProperty: true }))
 }

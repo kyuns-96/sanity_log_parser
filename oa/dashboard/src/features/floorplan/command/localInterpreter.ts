@@ -1025,10 +1025,10 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
         question: '이동 방향과 거리(µm) 또는 정렬 방식을 선택해 주세요.',
         reason: 'missing_parameter',
         options: [
-          { label: '선택 매크로 왼쪽 정렬', value: '선택 매크로 왼쪽 정렬', action: { type: 'sandbox.align', edge: 'left' } },
-          { label: '선택 매크로 오른쪽 +20µm 이동', value: '오른쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 20, dy: 0 } },
-          { label: '선택 매크로 위쪽 +20µm 이동', value: '위쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 0, dy: 20 } },
-          { label: 'X축 15µm 간격 나열', value: 'X축 15um 간격 배치', action: { type: 'sandbox.stack', axis: 'x', gapUm: 15 } },
+          { label: '선택 매크로 왼쪽 정렬', value: /* i18n-ignore */ '선택 매크로 왼쪽 정렬', action: { type: 'sandbox.align', edge: 'left' } },
+          { label: '선택 매크로 오른쪽 +20µm 이동', value: /* i18n-ignore */ '오른쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 20, dy: 0 } },
+          { label: '선택 매크로 위쪽 +20µm 이동', value: /* i18n-ignore */ '위쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 0, dy: 20 } },
+          { label: 'X축 15µm 간격 나열', value: /* i18n-ignore */ 'X축 15um 간격 배치', action: { type: 'sandbox.stack', axis: 'x', gapUm: 15 } },
         ],
         allowFreeText: true,
       },
@@ -1078,14 +1078,14 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
         for (const m of mods.slice(0, 4)) {
           candidates.push({
             label: `모듈 ${m.path} (${m.cellCount.toLocaleString()} cells)`,
-            value: `모듈 '${m.path}' 확대`,
+            value: /* i18n-ignore */ `모듈 '${m.path}' 확대`,
             action: { type: 'camera.focus_module', query: m.path, highlight: true },
           })
         }
         for (const m of macros.slice(0, Math.max(0, 5 - candidates.length))) {
           candidates.push({
             label: `매크로 ${m.inst_name} (${m.kind})`,
-            value: `매크로 '${m.inst_name}' 확대`,
+            value: /* i18n-ignore */ `매크로 '${m.inst_name}' 확대`,
             action: { type: 'camera.focus_macro', query: m.inst_name, select: true },
           })
         }
@@ -1093,7 +1093,7 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
           if (mods.length >= 2) {
             candidates.push({
               label: `일치 모듈 전체 색칠 (${Math.min(mods.length, 16)}개)`,
-              value: `모듈 '${q}' 색칠`,
+              value: /* i18n-ignore */ `모듈 '${q}' 색칠`,
               action: { type: 'color.apply', target: 'module', patterns: [q], focusFirst: true },
             })
           }
@@ -1211,7 +1211,7 @@ function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): Floo
         ]
         options.push({
           label: `${foundFirst.label} vs ${cand.label} (${cand.fpVer}) 비교`,
-          value: `좌우 분할해서 ${foundFirst.label}과 ${cand.label} 비교해줘`,
+          value: /* i18n-ignore */ `좌우 분할해서 ${foundFirst.label}과 ${cand.label} 비교해줘`,
           action: { type: 'split.compare', layout: layout === 'grid' ? 'row' : layout, cameraSync: true, panes: pairSpecs },
         })
       }
@@ -1222,7 +1222,7 @@ function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): Floo
         const b = avail[i + 1]
         options.push({
           label: `${a.label} vs ${b.label} 비교`,
-          value: `좌우 분할해서 ${a.label}과 ${b.label} 비교해줘`,
+          value: /* i18n-ignore */ `좌우 분할해서 ${a.label}과 ${b.label} 비교해줘`,
           action: {
             type: 'split.compare',
             layout: 'row',
@@ -1369,7 +1369,7 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
       const sampleMasters = Array.from(new Set(srams.map(m => m.master).filter(Boolean))).slice(0, 4)
       const options: FloorplanClarificationOption[] = sampleMasters.map(master => ({
         label: `${master} (${srams.filter(m => m.master === master).length}개) ${tiers}단 배치`,
-        value: `*${master}* memory들을 ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
+        value: /* i18n-ignore */ `*${master}* memory들을 ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
         action: {
           type: 'sandbox.pack_grid',
           targets: [`*${master}*`],
@@ -1384,7 +1384,7 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
       if (srams.length > 0) {
         options.push({
           label: `전체 SRAM (${srams.length}개) ${tiers}단 배치`,
-          value: `전체 SRAM ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
+          value: /* i18n-ignore */ `전체 SRAM ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
           action: {
             type: 'sandbox.pack_grid',
             kind: 'sram',
@@ -1702,9 +1702,9 @@ export function interpretLocalCommand(
           question: '어떤 작업을 원하시는지 선택하거나 조금 더 구체적으로 말씀해 주세요. (OA AI 연결 시 자유 자연어가 지원됩니다.)',
           reason: 'ambiguous_target',
           options: [
-            { label: 'Routing 혼잡 핫스팟 확대', value: 'routing congestion 제일 심한 곳 확대' },
-            { label: 'LVT 40%+ 히트맵 보기', value: 'LVT 히트맵 켜고 40% 이상만 보여줘' },
-            { label: '모듈 전체 색칠', value: '모듈 전체 색칠해줘' },
+            { label: 'Routing 혼잡 핫스팟 확대', value: /* i18n-ignore */ 'routing congestion 제일 심한 곳 확대' },
+            { label: 'LVT 40%+ 히트맵 보기', value: /* i18n-ignore */ 'LVT 히트맵 켜고 40% 이상만 보여줘' },
+            { label: '모듈 전체 색칠', value: /* i18n-ignore */ '모듈 전체 색칠해줘' },
             { label: '지원 명령어 도움말 (/help)', value: '/help' },
           ],
           allowFreeText: true,
