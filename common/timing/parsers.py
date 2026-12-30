@@ -5,12 +5,15 @@ raw STA reports or canonical exports into validated Tier 1 QoR + Tier 2/3 `DATIM
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
 import gzip
 import io
 import json
+import os
 import re
-from typing import Any
+from typing import Any, Iterable, Iterator, Sequence
+import zlib
 
 from common.area_power.errors import DomainError
 from common.floorplan._rust_accel import get_rust_accel
@@ -23,6 +26,120 @@ from common.timing.models import (
     TimingPathTrace,
 )
 from common.timing.summary import bucket_slack_ps
+
+
+DEFAULT_MAX_STA_REPORT_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB streaming per-report ceiling
+
+
+def _format_sta_size_limit_msg(is_gz: bool, max_bytes: int) -> str:
+    prefix = "Decompressed" if is_gz else "Input"
+    mib = max_bytes // (1024 * 1024)
+    if mib > 0:
+        return f"{prefix} STA report exceeds size limit ({mib} MiB)."
+    return f"{prefix} STA report exceeds size limit ({max_bytes} bytes)."
+
+
+class _BoundedRawStream(io.RawIOBase):
+    def __init__(self, inner: Any, max_bytes: int, *, is_gz: bool) -> None:
+        super().__init__()
+        self._inner = inner
+        self._max_bytes = max_bytes
+        self._is_gz = is_gz
+        self._read_bytes = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        want = 65536 if size is None or size < 0 else max(1, min(size, 65536))
+        cap = min(want, max(1, self._max_bytes - self._read_bytes + 1))
+        try:
+            chunk = self._inner.read(cap)
+        except (OSError, EOFError, zlib.error) as exc:
+            if self._is_gz:
+                raise DomainError(f"gzip decode error: {exc}", code="invalid_timing_input", status_code=422) from exc
+            raise DomainError(f"STA report read error: {exc}", code="invalid_timing_input", status_code=422) from exc
+        if not chunk:
+            return b""
+        self._read_bytes += len(chunk)
+        if self._read_bytes > self._max_bytes:
+            raise DomainError(
+                _format_sta_size_limit_msg(self._is_gz, self._max_bytes),
+                code="file_too_large",
+                status_code=413,
+            )
+        return chunk
+
+    def readinto(self, b: Any) -> int:
+        data = self.read(len(b))
+        n = len(data)
+        b[:n] = data
+        return n
+
+
+@contextmanager
+def _open_sta_report_lines(
+    source: bytes | bytearray | str | os.PathLike[str],
+    *,
+    max_bytes: int = DEFAULT_MAX_STA_REPORT_BYTES,
+) -> Iterator[Iterator[str]]:
+    raw_handle: Any = None
+    gz_handle: Any = None
+    text_handle: Any = None
+    try:
+        if isinstance(source, (bytes, bytearray)):
+            raw_bytes = bytes(source)
+            is_gz = len(raw_bytes) >= 2 and raw_bytes[0] == 0x1F and raw_bytes[1] == 0x8B
+            if not is_gz and len(raw_bytes) > max_bytes:
+                raise DomainError(
+                    _format_sta_size_limit_msg(False, max_bytes),
+                    code="file_too_large",
+                    status_code=413,
+                )
+            raw_handle = io.BytesIO(raw_bytes)
+        else:
+            path_str = os.fspath(source)
+            raw_handle = open(path_str, "rb")
+            head = raw_handle.read(2)
+            raw_handle.seek(0)
+            is_gz = head == b"\x1f\x8b"
+            if not is_gz:
+                try:
+                    file_size = os.fstat(raw_handle.fileno()).st_size
+                except OSError:
+                    file_size = -1
+                if file_size > max_bytes:
+                    raise DomainError(
+                        _format_sta_size_limit_msg(False, max_bytes),
+                        code="file_too_large",
+                        status_code=413,
+                    )
+        inner: Any
+        if is_gz:
+            gz_handle = gzip.GzipFile(fileobj=raw_handle, mode="rb")
+            inner = gz_handle
+        else:
+            inner = raw_handle
+        bounded = _BoundedRawStream(inner, max_bytes, is_gz=is_gz)
+        buf_reader = io.BufferedReader(bounded, buffer_size=65536)
+        text_handle = io.TextIOWrapper(buf_reader, encoding="utf-8-sig", errors="replace", newline="\n")
+        yield (line[:-2] if line.endswith("\r\n") else (line[:-1] if line.endswith("\n") else line) for line in text_handle)
+    finally:
+        if text_handle is not None:
+            try:
+                text_handle.close()
+            except Exception:
+                pass
+        if gz_handle is not None:
+            try:
+                gz_handle.close()
+            except Exception:
+                pass
+        if raw_handle is not None:
+            try:
+                raw_handle.close()
+            except Exception:
+                pass
 
 
 def _maybe_gunzip(data: bytes, max_bytes: int = 128 * 1024 * 1024) -> bytes:
@@ -531,8 +648,8 @@ def _endpoint_from_rs_tuple(r: Any) -> TimingEndpointRow:
     )
 
 
-def parse_native_report_timing(
-    text: str,
+def _parse_native_report_timing_lines(
+    lines: Iterable[str],
     *,
     scenario: str = "default",
     time_unit: str = "ns",
@@ -540,26 +657,7 @@ def parse_native_report_timing(
     default_check_type: str = "",
     max_traces: int = 50000,
 ) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
-    """Parse PrimeTime / ICC2 / Tempus `report_timing` (incl. `full_clock_expanded`) into Endpoints + Traces."""
     eff_max_traces = max(0, int(max_traces))
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "parse_native_report_timing_rs"):
-        try:
-            rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(
-                text, scenario, time_unit, eff_max_traces, cap_unit, default_check_type
-            )
-        except TypeError:
-            rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, eff_max_traces)
-        endpoints_rs = [_endpoint_from_rs_tuple(r) for r in rs_eps]
-        traces_rs = [
-            TimingPathTrace.model_construct(
-                endpoint_index=int(ep_i),
-                stages=[_stage_from_rs_tuple(st) for st in stages[:4096]],
-            )
-            for ep_i, stages in rs_trs
-        ]
-        return endpoints_rs, traces_rs
-
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
     cap_is_pf = (cap_unit.lower() == "pf") if cap_unit else (time_unit.lower() == "ns")
@@ -671,7 +769,7 @@ def parse_native_report_timing(
             )
         )
         if cur_stages and len(traces) < eff_max_traces:
-            traces.append(TimingPathTrace(endpoint_index=ep_idx, stages=list(cur_stages)))
+            traces.append(TimingPathTrace(endpoint_index=ep_idx, stages=list(cur_stages[:4096])))
         cur = None
         cur_stages = []
         section = "none"
@@ -681,7 +779,7 @@ def parse_native_report_timing(
         expect_end_cont = False
         launch_edge_ps = capture_edge_ps = launch_ck_arr = capture_ck_arr = launch_net_dly = capture_net_dly = None
 
-    for line in text.splitlines():
+    for line in lines:
         st = line.strip()
         if (m := _RE_PT_START.match(line)):
             _finish()
@@ -806,22 +904,25 @@ def parse_native_report_timing(
     return endpoints, traces
 
 
-def parse_atlas_sta_batch(
-    items: list[tuple[str, str, str, str, bytes]],
+def parse_native_report_timing(
+    text: str,
     *,
-    max_traces_per_file: int = 50000,
-    workers: int | None = None,
+    scenario: str = "default",
+    time_unit: str = "ns",
+    cap_unit: str = "",
+    default_check_type: str = "",
+    max_traces: int = 50000,
 ) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
-    """Parse multiple MCMM STA `.rpt`/`.rpt.gz` files in parallel via Rust Rayon (with Python fallback).
-
-    Each item is `(scenario, default_check_type, time_unit, cap_unit, raw_or_gzip_bytes)`.
-    """
-    if not items:
-        return [], []
+    """Parse PrimeTime / ICC2 / Tempus `report_timing` (incl. `full_clock_expanded`) into Endpoints + Traces."""
+    eff_max_traces = max(0, int(max_traces))
     rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "parse_atlas_sta_batch_rs"):
-        eff_workers = int(workers or 0)
-        rs_eps, rs_trs = rs_mod.parse_atlas_sta_batch_rs(items, max(0, int(max_traces_per_file)), eff_workers)
+    if rs_mod is not None and hasattr(rs_mod, "parse_native_report_timing_rs"):
+        try:
+            rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(
+                text, scenario, time_unit, eff_max_traces, cap_unit, default_check_type
+            )
+        except TypeError:
+            rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, eff_max_traces)
         endpoints_rs = [_endpoint_from_rs_tuple(r) for r in rs_eps]
         traces_rs = [
             TimingPathTrace.model_construct(
@@ -832,19 +933,81 @@ def parse_atlas_sta_batch(
         ]
         return endpoints_rs, traces_rs
 
+    return _parse_native_report_timing_lines(
+        text.splitlines(),
+        scenario=scenario,
+        time_unit=time_unit,
+        cap_unit=cap_unit,
+        default_check_type=default_check_type,
+        max_traces=eff_max_traces,
+    )
+
+
+def parse_atlas_sta_batch(
+    items: Sequence[tuple[str, str, str, str, bytes | bytearray | str | os.PathLike[str]]],
+    *,
+    max_traces_per_file: int = 50000,
+    workers: int | None = None,
+    max_report_bytes: int = DEFAULT_MAX_STA_REPORT_BYTES,
+) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
+    """Parse multiple MCMM STA `.rpt`/`.rpt.gz` files in parallel via Rust Rayon streaming (with Python fallback).
+
+    Each item is `(scenario, default_check_type, time_unit, cap_unit, raw_or_gzip_bytes_or_path)`.
+    """
+    if not items:
+        return [], []
+    eff_max_bytes = max(0, int(max_report_bytes))
+    eff_limit = eff_max_bytes if eff_max_bytes > 0 else DEFAULT_MAX_STA_REPORT_BYTES
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_atlas_sta_batch_rs"):
+        eff_workers = int(workers or 0)
+        rs_items = [
+            (sc, ct, tu, cu, bytes(payload) if isinstance(payload, (bytes, bytearray)) else os.fspath(payload))
+            for sc, ct, tu, cu, payload in items
+        ]
+        rs_eps = None
+        rs_trs = None
+        try:
+            rs_eps, rs_trs = rs_mod.parse_atlas_sta_batch_rs(
+                rs_items,
+                max(0, int(max_traces_per_file)),
+                eff_workers,
+                eff_limit,
+            )
+        except TypeError:
+            # Older `_floorplan_rs.abi3.so` (3-arg bytes-only signature / 256 MiB cap):
+            # fall through to streaming Python fallback so large reports still succeed cleanly.
+            rs_eps = None
+            rs_trs = None
+        except ValueError as exc:
+            msg = str(exc)
+            if "size limit" in msg.lower():
+                raise DomainError(msg, code="file_too_large", status_code=413) from exc
+            raise DomainError(msg, code="invalid_timing_input", status_code=422) from exc
+        if rs_eps is not None and rs_trs is not None:
+            endpoints_rs = [_endpoint_from_rs_tuple(r) for r in rs_eps]
+            traces_rs = [
+                TimingPathTrace.model_construct(
+                    endpoint_index=int(ep_i),
+                    stages=[_stage_from_rs_tuple(st) for st in stages[:4096]],
+                )
+                for ep_i, stages in rs_trs
+            ]
+            return endpoints_rs, traces_rs
+
     all_eps: list[TimingEndpointRow] = []
     all_trs: list[TimingPathTrace] = []
-    for sc, ct, tu, cu, raw_bytes in items:
-        txt = _maybe_gunzip(raw_bytes, max_bytes=256 * 1024 * 1024).decode("utf-8-sig", errors="replace")
+    for sc, ct, tu, cu, payload in items:
         base_off = len(all_eps)
-        eps, trs = parse_native_report_timing(
-            txt,
-            scenario=sc,
-            time_unit=tu,
-            cap_unit=cu,
-            default_check_type=ct,
-            max_traces=max_traces_per_file,
-        )
+        with _open_sta_report_lines(payload, max_bytes=eff_limit) as lines:
+            eps, trs = _parse_native_report_timing_lines(
+                lines,
+                scenario=sc,
+                time_unit=tu,
+                cap_unit=cu,
+                default_check_type=ct,
+                max_traces=max_traces_per_file,
+            )
         all_eps.extend(eps)
         for t in trs:
             all_trs.append(TimingPathTrace.model_construct(endpoint_index=base_off + t.endpoint_index, stages=t.stages))
@@ -857,6 +1020,7 @@ def load_atlas_sta_directory(
     default_time_unit: str = "ns",
     max_traces_per_file: int = 50000,
     workers: int | None = None,
+    max_report_bytes: int = DEFAULT_MAX_STA_REPORT_BYTES,
 ) -> dict[str, Any]:
     """Auto-discover and parse an `ATLAS_STA_V1` directory tree (e.g. 5 modes x 10 corners).
 
@@ -872,7 +1036,7 @@ def load_atlas_sta_directory(
     qor_rows: list[TimingPathGroupQor] = []
     drv_rows: list[TimingDrvSummary] = []
     scenario_meta: dict[str, dict[str, str]] = {}
-    batch_items: list[tuple[str, str, str, str, bytes]] = []
+    batch_items: list[tuple[str, str, str, str, str]] = []
     detected_tool_version: str | None = None
 
     meta_files = sorted(root.rglob("meta.json"))
@@ -923,7 +1087,7 @@ def load_atlas_sta_directory(
             ):
                 fn = str(mobj.get(key) or "").strip()
                 if fn and (sc_dir / fn).is_file():
-                    batch_items.append((sc, ct_hint, tu, cu, (sc_dir / fn).read_bytes()))
+                    batch_items.append((sc, ct_hint, tu, cu, str(sc_dir / fn)))
     else:
         # Fallback: scan `<root>/<mode>/<corner>/` or `<root>/<scenario>/`
         cand_dirs = sorted({p.parent for p in root.rglob("*") if p.is_file() and p.suffix in (".rpt", ".gz", ".tsv", ".csv")})
@@ -965,12 +1129,13 @@ def load_atlas_sta_directory(
             ):
                 if (sc_dir / fname).is_file():
                     cu = "pF" if default_time_unit == "ns" else "fF"
-                    batch_items.append((sc, ct_hint, default_time_unit, cu, (sc_dir / fname).read_bytes()))
+                    batch_items.append((sc, ct_hint, default_time_unit, cu, str(sc_dir / fname)))
 
     endpoints, traces = parse_atlas_sta_batch(
         batch_items,
         max_traces_per_file=max_traces_per_file,
         workers=workers,
+        max_report_bytes=max_report_bytes,
     )
     if not qor_rows and endpoints:
         qor_rows = build_qor_from_endpoints(endpoints)

@@ -38,9 +38,9 @@ from common.timing import (
     encode_timing_pack_v2,
     infer_mode_corner_from_scenario,
     load_atlas_sta_directory,
+    parse_atlas_sta_batch,
     parse_endpoints_csv,
     parse_native_report_qor,
-    parse_native_report_timing,
     parse_paths_jsonl,
     parse_qor_csv,
 )
@@ -141,15 +141,14 @@ def main(argv: list[str] | None = None) -> int:
     for item in args.timing_report:
         sc, path = _split_scenario_arg(item)
         base_ep_offset = len(endpoints)
-        eps, trs = parse_native_report_timing(
-            path.read_text(encoding="utf-8-sig", errors="replace"),
-            scenario=sc,
-            time_unit=args.time_unit,
-            max_traces=max(0, args.max_traces - len(traces)),
+        eps, trs = parse_atlas_sta_batch(
+            [(sc, "", args.time_unit, "", path)],
+            max_traces_per_file=max(0, args.max_traces - len(traces)),
+            workers=args.workers,
         )
         endpoints.extend(eps)
         for t in trs:
-            traces.append(TimingPathTrace(endpoint_index=base_ep_offset + t.endpoint_index, stages=t.stages))
+            traces.append(TimingPathTrace.model_construct(endpoint_index=base_ep_offset + t.endpoint_index, stages=t.stages))
 
     if not qor_rows and endpoints:
         qor_rows = build_qor_from_endpoints(endpoints)
