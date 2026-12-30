@@ -19,3 +19,6 @@ html body[data-scroll-locked] { margin-right: 0 !important; padding-right: 0 !im
 .app-toast button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .app-toast button:hover { background: var(--surface-soft); color: var(--ink); }
 :root[data-theme='dark'] .app-toast { box-shadow: 0 14px 36px rgb(0 0 0 / 56%); }
+
+/* Floorplan panel buttons that keep their place while there is nothing for them to do yet. */
+:is(.fp-cts-target-fit-btn, .fp-chip-toggle, .fp-chk-cap-btn, .fp-icon-btn, .fp-cts-reset-btn, .fp-pt-clear-sel, .fp-drive-opt-chip, .fp-dc-btn, .fp-scan-reset):disabled { opacity: .45; cursor: default; }

@@ -447,15 +447,14 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
             <div className="fp-pt-panel-summary">
               <span>도면 매칭 <b>{ptResolvedCount}/{resolvedPtPaths.length}</b></span>
               {ptViolatedCount > 0 && <span className="is-viol">위반 <b>{ptViolatedCount}</b></span>}
-              {selectedPtPathId && (
-                <button
-                  type="button"
-                  className="fp-pt-clear-sel"
-                  onClick={() => setSelectedPtPathId('')}
-                >
-                  전체 보기
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!selectedPtPathId}
+                className="fp-pt-clear-sel"
+                onClick={() => setSelectedPtPathId('')}
+              >
+                전체 보기
+              </button>
             </div>
 
             <div className="fp-pt-path-list">

@@ -1,3 +1,4 @@
+import { StableLabel } from '@/components/ui/stable-label'
 import { useMemo, useState } from 'react'
 import {
   SCAN_ELEMENT_META,
@@ -233,7 +234,7 @@ export function ScanAnalyzerDock({
           }}
           onClick={() => onChangeScanView({ enabled: !scanView.enabled })}
         >
-          {scanView.enabled ? '오버레이 ON' : '오버레이 OFF'}
+          <StableLabel reserve="오버레이 OFF">{scanView.enabled ? '오버레이 ON' : '오버레이 OFF'}</StableLabel>
         </button>
       </div>
 
@@ -532,15 +533,15 @@ export function ScanAnalyzerDock({
                 >
                   상위 12개 Flyline
                 </button>
-                {scanView.selectedChainIds.length > 0 && (
-                  <button
-                    type="button"
-                    style={chipStyle(false)}
-                    onClick={() => onChangeScanView({ selectedChainIds: [], highlightedHop: null })}
-                  >
-                    선택 초기화 ({scanView.selectedChainIds.length})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={scanView.selectedChainIds.length === 0}
+                  className="fp-scan-reset"
+                  style={chipStyle(false)}
+                  onClick={() => onChangeScanView({ selectedChainIds: [], highlightedHop: null })}
+                >
+                  <StableLabel reserve="선택 초기화 (99)">선택 초기화 ({scanView.selectedChainIds.length})</StableLabel>
+                </button>
               </div>
 
               {/* Chain Table */}

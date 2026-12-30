@@ -810,9 +810,10 @@ export function DataChainStepWorkbench({
               <Layers size={12} aria-hidden="true" />전체 색칠
             </button>
           )}
-          {canWrite && (hasAnyColored || flowEdges.length > 0) && (
+          {canWrite && (
             <button
               type="button"
+              disabled={!hasAnyColored && flowEdges.length === 0}
               className="fp-dc-btn is-ghost"
               onClick={() => {
                 clearAll()

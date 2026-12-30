@@ -1,3 +1,4 @@
+import { StableLabel } from '@/components/ui/stable-label'
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import { X } from 'lucide-react'
 import {
@@ -526,26 +527,25 @@ export function DensityHudOverlay({
                       onClick={() => setDriveExcludeClock(v => !v)}
                     >
                       Clock 제외
-                      {!driveExcludeClock && drv.clockD4ImpactPct !== null && drv.clockD4ImpactPct >= 1 && (
-                        <em> -{drv.clockD4ImpactPct}%p</em>
+                      {drv.clockD4ImpactPct !== null && drv.clockD4ImpactPct >= 1 && (
+                        <em style={driveExcludeClock ? { visibility: 'hidden' } : undefined}> -{drv.clockD4ImpactPct}%p</em>
                       )}
                     </button>
                   )}
-                  {drv.focusBucket !== 'delta' && (
-                    <button
-                      type="button"
-                      className={`fp-drive-opt-chip${!driveRelativeScale ? ' is-active' : ''}`}
-                      aria-pressed={!driveRelativeScale}
-                      title={
-                        driveRelativeScale
-                          ? '현재 블록 분포 기준 자동 스케일(최소 기준선 보호 포함) — 클릭 시 절대 기준(%)으로 전환'
-                          : '현재 절대 기준(%) 표시 중 — 클릭 시 블록 평균·P95 대비 스케일로 전환'
-                      }
-                      onClick={() => setDriveRelativeScale(v => !v)}
-                    >
-                      {driveRelativeScale ? '자동 스케일' : '절대 기준'}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={drv.focusBucket === 'delta'}
+                    className={`fp-drive-opt-chip${!driveRelativeScale ? ' is-active' : ''}`}
+                    aria-pressed={!driveRelativeScale}
+                    title={
+                      driveRelativeScale
+                        ? '현재 블록 분포 기준 자동 스케일(최소 기준선 보호 포함) — 클릭 시 절대 기준(%)으로 전환'
+                        : '현재 절대 기준(%) 표시 중 — 클릭 시 블록 평균·P95 대비 스케일로 전환'
+                    }
+                    onClick={() => setDriveRelativeScale(v => !v)}
+                  >
+                    <StableLabel reserve="자동 스케일">{driveRelativeScale ? '자동 스케일' : '절대 기준'}</StableLabel>
+                  </button>
                   <button
                     type="button"
                     className={`fp-drive-opt-chip${driveShowHotspots ? ' is-active' : ''}`}

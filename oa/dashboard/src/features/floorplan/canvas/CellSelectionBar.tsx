@@ -1120,16 +1120,15 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 )}
               </>
             )}
-            {selModCount > 0 && (
-              <button
-                type="button"
-                className="fp-cell-bar-btn"
-                style={{ marginLeft: 'auto' }}
-                onClick={() => onSelectModules([])}
-              >
-                선택 해제
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={selModCount === 0}
+              className="fp-cell-bar-btn"
+              style={{ marginLeft: 'auto' }}
+              onClick={() => onSelectModules([])}
+            >
+              선택 해제
+            </button>
           </div>
           <div className="fp-mod-picker-list">
             {matchedPickerModules !== null ? (

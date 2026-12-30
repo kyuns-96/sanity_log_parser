@@ -649,11 +649,9 @@ export function InspectorCtsTab({
           <section className="fp-card">
             <div className="fp-card-head">
               <h4>Floorplan Bounds ({ctsPackStore.index.bounds.length})</h4>
-              {ctsView.selectedBoundId !== null && (
-                <button type="button" className="fp-link-btn" onClick={() => onCtsViewChange({ ...ctsView, selectedBoundId: null })}>
-                  전체 Bound
-                </button>
-              )}
+              <button type="button" disabled={ctsView.selectedBoundId === null} className="fp-link-btn" onClick={() => onCtsViewChange({ ...ctsView, selectedBoundId: null })}>
+                전체 Bound
+              </button>
             </div>
             {ctsPackStore.index.bounds.length === 0 ? (
               <small className="fp-muted-note">등록된 Floorplan Bound(REGIONS/GROUPS · movebound)가 없습니다.</small>
