@@ -32,4 +32,4 @@
 
 012를 적용한 DB는 **012 호환 reader를 계속 유지**한다. 011의 `--restore-plain`만으로 이전 reader 호환성이 복구되지 않으므로 도구는 `PAGE_STORAGE_RESTORE_REQUIRED`로 거부한다. 묶음을 개별 행으로 되돌리거나 012 DDL을 제거하는 자동 도구는 제공하지 않는다. 다른 기능을 되돌릴 때도 저장 reader는 유지한다. 012가 없는 011 DB의 기존 평문 복구 기능은 그대로다.
 
-기존 011 재작성 SQL을 별도로 사용하는 경우에도 묶음 byte와 EXTERNAL 속성이 보존되는지 검사한다. 신규 묶음 저장의 목표 충족에는 전체 테이블 재작성이 필요하지 않다. 기존 MVCC 공간 회수의 잠금·여유 공간·백업 조건은 별도 DBA 책임이다.
+기존 011 재작성 SQL을 별도로 사용하는 경우에도 묶음 byte와 EXTERNAL 속성이 보존되는지 검사한다. 신규 묶음 저장의 목표 충족에는 전체 테이블 재작성이 필요하지 않다. 기존 MVCC 공간 회수의 잠금·여유 공간·백업 조건은 별도 DBA 책임이다. 참고로 [014_compressed_raw_chunks.sql](014_compressed_raw_chunks.sql)까지 함께 적용한 DB에서는 `db/maintenance/repack_payload_storage.sql`이 014 이전 제약명 `sanity_vwp_payload_storage_v1`만 검사한다는 점([PAYLOAD_STORAGE.md](PAYLOAD_STORAGE.md#기존-데이터-변환과-물리-공간-회수))을 먼저 확인한다.

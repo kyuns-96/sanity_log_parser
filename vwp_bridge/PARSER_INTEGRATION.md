@@ -14,7 +14,7 @@
 
 2026-10-30 [AI 입력 필드 선택](../oa/AI_INPUT_FIELDS.md)은 plan unit의 `ai_fields`·`include_raw`·`include_details`를 모델 요청에 적용한다. 파서는 선택 설정과 관계없이 전체 fields/raw/span을 추출하고, source 전달·DB 보관도 전체를 유지한다. parser registry 계약이나 허용된 회사 구현 범위는 변경하지 않는다.
 
-**비-unit 보존 근거(plan 3):** full.rpt/SDC의 명시 보존은 별도 [plan 3 계약](../vwp/PRESERVED_SOURCES.md)을 따른다. 보존 선언만으로 이 parser가 호출되거나 본문이 OA AI에 전달되지는 않는다. 이번 연결은 전체 byte RAW 보관과 귀속·hash 메타데이터까지이며, 본문 추출/마스킹/AI 인용 연결은 후속 공통 작업이다. 기존 허용 회사 parser/등록 범위는 그대로다.
+**비-unit 보존 근거(plan 3 / plan 4):** full.rpt/SDC의 명시 보존은 [plan 3 계약](../vwp/PRESERVED_SOURCES.md)(메타데이터·RAW 보관 전용)과 [plan 4 계약](../vwp/PRESERVED_TEXT.md)(공통 UTF-8 본문 추출·마스킹·OA 열람·AI `preserved_citations` 구현 완료)을 따른다. 어느 경우에도 보존 선언만으로 회사 전용 `ReportParser`가 자동 호출되거나 SDC/Tcl이 실행되지는 않으며, 회사 형식별 별도 구조화 파서가 필요하면 후속 계약으로 문의한다. 기존 허용 회사 parser/등록 범위는 그대로다.
 
 ## 1. 제공 파일과 수정 책임
 
@@ -196,22 +196,28 @@ return registry
 이는 sample profile에서만 완성되는 고정 예제이며 실제 회사 registry에 자동 등록되지 않습니다.
 회사 구현은 확인한 native 버전/종료 계약과 전용 parser ID로 허용 지점에 작성합니다.
 
-공통 합성 테스트는 DB/실제 report/AI 접속 없이 실행한다.
+사내 VWP-bridge 담당자의 기본 역할 검증 명령(공개 계약 + 자기 `company_*` 테스트 일괄 실행, DB 불필요):
+
+```bash
+.venv/bin/python run_tests.py --role vwp-bridge
+```
+
+공통 파서 계약만 좁게 실행할 때는 DB/실제 report/AI 접속 없이 아래 명령을 사용한다.
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_parsers.py -v
 ```
 
-사내 어댑터 전용 테스트 디렉터리를 작성한 뒤 별도로 수집한다. 기존 runner는 회사 디렉터리를 자동 수집하지 않는다.
+사내 어댑터 전용 테스트 디렉터리만 좁게 실행할 수도 있다. 기존 역할 없는 통합 runner는 회사 디렉터리를 자동 수집하지 않는다.
 
 ```bash
 .venv/bin/python -m unittest discover -s vwp_bridge/integration/company_parsers -p 'test_*.py' -v
 ```
 
-기존 지원 형식은 종전 `vwp_bridge/main.py analyze`를 사용한다. 회사 파서는 같은 명령에 아래 진입점을 사용한다. 먼저 `vwp/main.py collect`로 완료된 실행의 원문 snapshot을 만든다. 운영 DB 변경/분석 실행은 기존 사용자 검토·적용 절차를 따른다.
+기존 지원 형식은 종전 `vwp_bridge/main.py analyze`를 사용한다. 회사 파서는 같은 명령(`--workers <N>` 병렬 unit 파싱 옵션 포함)에 아래 진입점을 사용한다. 먼저 `vwp/main.py collect`로 완료된 실행의 원문 snapshot을 만든다. 운영 DB 변경/분석 실행은 기존 사용자 검토·적용 절차를 따른다.
 
 ```bash
-.venv/bin/python vwp_bridge/corporate_analyze.py analyze --input /path/to/private/run.json
+.venv/bin/python vwp_bridge/corporate_analyze.py analyze --input /path/to/private/run.json --workers 4
 ```
 
 일반 `main.py`는 회사 코드를 자동 import하지 않는다. 기존 내장 형식은 회사 진입점에서도 종전대로 동작한다. 의존성·새 env 키·새 실행 방식이 필요하면 외부 설계 AI에게 문의한다.

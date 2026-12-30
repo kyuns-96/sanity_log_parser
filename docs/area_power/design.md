@@ -1,6 +1,6 @@
 # Design Atlas 프로젝트 비교 설계
 
-목표는 블록별 비교 기준·instance 매핑·Design info를 미리 지정해 두고, 새 CSV가 도착하면 설명이 필요한 변화를 찾아 담당자와 TOP에 알리는 것이다. 2단계의 첫 화면은 **NET_VER 현황**이며 기존 Area/Power 비교 표는 블록 결과와 수동 비교에서 사용한다. 필수 corner, Full-chip 식별, Typical 전력과 목표, 수정본 및 메일 마감 규칙은 [NET_VER별 자동 추적 설계](../superpowers/specs/2026-11-23-area-power-net-ver-tracking-design.md)에 정의한다.
+목표는 블록별 비교 기준·instance 매핑·Design info를 미리 지정해 두고, 새 CSV가 도착하면 설명이 필요한 변화를 찾아 담당자와 TOP에 알리는 것이다. 화면은 **`프로젝트 현황`**, **`직접 비교`**, **`여러 버전 비교`**, **`발송 리포트`**, **`비교 이력`** 5개 탭으로 구성되며 **`추적 설정`**은 관리자 화면에서 관리한다. 필수 corner, Full-chip 식별, Typical 전력과 목표, 수정본 및 메일 마감 규칙은 [NET_VER별 자동 추적 설계](../superpowers/specs/2026-11-23-area-power-net-ver-tracking-design.md)에 정의한다.
 
 ## 요구사항과 설계 제안
 
@@ -21,18 +21,18 @@
 | 입력 확인 | [CSV 컬럼 구조](csv_structure)는 hierarchy별 집계다. `hier_name`은 전체 경로이며 부모 수치에는 자식이 포함된다. |
 | 입력 확인 | `level=0`은 design 이름이 들어가는 루트이고 `level=1`부터 자식 노드다. |
 | 입력 확인 | `*_pct`의 scale은 0~100이고 logic cell을 기준으로 한다. LLP는 일반 Vth와 별도 범주다. |
-| 입력 대기 | Area 단위, 실제 값의 정밀도와 결측 표현, 일부 집계의 포함 관계 및 실행 메타데이터는 확인 후 확정한다. |
-| 입력 확인 | CSV에 `process_label`, `voltage_v`, `temp_c`, `pex`가 있으며 파일 하나에는 단일 corner만 포함한다. |
-| 저장 설계 | 현재 통합 CSV 원본은 한 번 저장하고 동일 구현의 구조 snapshot과 조건별 power 실행을 DB 안에서 분리한다. Exporter에 파일 분리를 요구하지 않는다. |
-| 운영 제약·설계 확정 | 업무 테이블은 `di_area_power_csv`, `di_area_power_tracking_record` 두 개다. 두 테이블 생성 신청은 완료했으며 초기 컬럼 정의와 생성 후 제약·인덱스 적용을 분리한다. Power 없는 cell usage 단독 업로드는 제외한다. |
+| 입력 확인 | Area 단위는 `FIXED_AREA_UNIT = 'um2'`로 고정하며, Gate Count(`GE`) 모드에서는 프로젝트 공정에 등록한 NAND2_D1 단위 면적(µm²)으로 환산한다. 실제 값의 정밀도·일부 집계 포함 관계는 사내 리포트로 확인한다. |
+| 입력 확인 | CSV에 `process_label`, `voltage_v`, `temp_c`, `pex`가 있으며 파일 하나에는 단일 corner만 포함한다. 85컬럼 통합 CSV(81컬럼 레거시 호환) 외에 61/57컬럼 Area-only CSV 및 동일 버전 Area Base 위에 적재하는 26컬럼 Power-only 레이어 CSV도 수용한다. |
+| 저장 설계 | 통합 CSV 또는 Area-only 원본으로 버전별 Area Base를 한 번 저장하고, 동일 구조의 추가 코너는 26컬럼 `power_layer`(`base_upload_id` 참조)로 분리 저장한다. `di_area_power_csv.csv_gzip`에는 기존 gzip 외에 무손실 컬럼형 바이너리 팩 `DAAP1`(Mode 1/2, Zero-DDL)을 저장한다. |
+| 운영 제약·설계 확정 | 업무 테이블은 `di_area_power_csv`, `di_area_power_tracking_record` 두 개다. 두 테이블 생성 신청은 완료했으며 초기 컬럼 정의와 생성 후 제약·인덱스 적용을 분리한다. |
 
 제품명은 유지하되 추적 대상은 area에 한정하지 않는다. 추가 지표는 원본에서 계산할 수 있고 단위·집계 범위·비교 의미가 정의될 때 포함한다.
 
 ## 현재 구현
 
-현재 비교 화면은 상단 범위와 독립적으로 양쪽 Block·NET_VER·REVISION·corner·CSV 실행을 선택한다. instance별 AI 분석과 요약 메일은 사용자가 요청한다. NET_VER 현황, 업로드에 따른 자동 분석, 블록 완료 메일과 TOP 마감 요약은 2단계 구현 대상이다.
+2단계 NET_VER별 자동 추적·예상 변화 제안·블록/TOP 마감 메일과 발송 리포트 조회까지 구현 완료되었다. 화면은 **`프로젝트 현황`**, **`직접 비교`**, **`여러 버전 비교`**, **`발송 리포트`**, **`비교 이력`** 5개 탭을 제공하며, `추적 설정`은 관리자 화면으로 통합되었다. 직접 비교 화면은 상단 범위와 독립적으로 양쪽 Block·NET_VER·REVISION·corner·CSV 실행을 선택하고, 기본 `단일 표`(`single`, 좌우 비교 전환 가능)에서 `Effective Δ%` 표시·정렬, 합산 Vth/Drive 그룹, Floorplan 연계 STD Util, 클립보드 복사/CSV/Excel(`.xlsx`) 내보내기와 업로드 삭제, AI 이상치 사람 피드백을 제공한다.
 
-Design Atlas 저장소의 `vwp.area_power` CLI, `vwp_bridge.area_power` 업로드 API·분석/AI worker, `oa.area_power` DB API·추상 메일 worker와 호스트 Dashboard의 프로젝트 비교를 제공한다. 기준은 기존 project payload의 `baseline_project_id` 하나로 저장하며 새 DDL·테이블·migration을 추가하지 않는다. 회사 메일 전송은 [MailSender Protocol](../../oa/MAIL_INTEGRATION.md)의 사내 어댑터 경계이고, 비교 자체에는 AI·메일 설정이 필요하지 않다. 경로 대응은 프로젝트 비교의 선택/입력 컨트롤로 기존 불변 mapping 계약을 사용한다. 실행·API 계약은 [README](README.md)를 따른다.
+Design Atlas 저장소의 `vwp.area_power` CLI, `vwp_bridge.area_power` 업로드 API·분석/AI worker(Floorplan·Circuit·Timing ingest 공용 호스팅), `oa.area_power` DB API·추상 메일 worker와 호스트 Dashboard의 프로젝트 비교를 제공한다. 기준은 기존 project payload의 `baseline_project_id` 하나로 저장하며 새 DDL·테이블·migration을 추가하지 않는다. 회사 메일 전송은 [MailSender Protocol](../../oa/MAIL_INTEGRATION.md)의 사내 어댑터 경계이고, 비교 자체에는 AI·메일 설정이 필요하지 않다. 경로 대응은 프로젝트 비교의 선택/입력 컨트롤로 기존 불변 mapping 계약을 사용한다. 실행·API 계약은 [README](README.md)를 따른다.
 
 로컬 PostgreSQL 18.6에서 실제 API·worker·화면과 이전 SMTP 구현의 수락을 확인한 기록이 있다. 현재 SMTP 구현은 제거됐으며 실제 사내 메일 연결 검증은 아니다. AI 미설정은 수치 결과를 보존한 채 needs_review로 남긴다. 실제 사내 DB·report_export·AI 제공자·메일 서비스·실데이터 연결을 완료했다고 간주하지 않는다. Area/Power API는 호스트의 인증 세션·서버 측 프로젝트 권한을 사용한다. 사내 SSO 어댑터 미설정 보호는 유지하며, 명시적인 local_token 개발 모드는 운영 SSO의 대체 경로가 아니다.
 
@@ -42,7 +42,7 @@ Design Atlas 저장소의 `vwp.area_power` CLI, `vwp_bridge.area_power` 업로�
 
 사용자 PC의 vwp는 report_export로 통합 CSV를 생성해 vwp_server에 업로드한다. vwp_server가 검증·적재·수치 비교·AI 호출을 수행하고 oa_server가 Dashboard와 메일 발송을 담당한다. 두 서버는 PostgreSQL 18.6 DBaaS를 직접 사용하며 **oa_server ↔ vwp_server는 DB를 통한 요청·조회·결과 전달만 가능**하다. 서버 간 API를 전제로 하지 않는다. 주소·계정·연결 옵션과 스키마는 사내 환경에서 지정한다.
 
-2026-11-13 사용자 결정으로 **Area PC→VWP 업로드/상태 조회의 추가 인증은 제거**했다. 사내 도달성을 신뢰하고 수동 토큰·actor·신원 헤더를 요구/신뢰하지 않는다. 원본과 snapshot의 작성 출처는 고정 기술 서비스 `vwp_server`이며 인증된 사람으로 표시하지 않는다. 별도 인증 SDK/Protocol·새 테이블·DDL을 추가하지 않고 기존 OA 로그인·SSO·프로젝트 권한은 그대로 유지한다. 입력 scope·81컬럼·단일 corner·원본/gzip 검증은 계속 수행한다.
+2026-11-13 사용자 결정으로 **Area PC→VWP 업로드/상태 조회의 추가 인증은 제거**했다. 사내 도달성을 신뢰하고 수동 토큰·actor·신원 헤더를 요구/신뢰하지 않는다. 원본과 snapshot의 작성 출처는 고정 기술 서비스 `vwp_server`이며 인증된 사람으로 표시하지 않는다. 별도 인증 SDK/Protocol·새 테이블·DDL을 추가하지 않고 기존 OA 로그인·SSO·프로젝트 권한은 그대로 유지한다. 입력 scope·필수 `eco_num`·85/81/61/57/26컬럼 스키마·단일 corner·원본/gzip/`DAAP1` 검증은 계속 수행한다.
 
 DB 드라이버는 Psycopg 3을 사용한다. 로컬 PostgreSQL 18.6에서 Psycopg 3.3.8의 `bytea` 저장·복원과 트랜잭션을 확인했다. 사내 네트워크·인증서·계정 연결은 별도 확인이 필요하다. 의존 범위는 [requirements.txt](../../requirements.txt)을 따른다. [Psycopg 지원 범위](https://www.psycopg.org/psycopg3/docs/basic/install.html#supported-systems)
 
@@ -72,15 +72,15 @@ OA가 설정·분석 요청을 DB에 등록하면 vwp_server가 자기 대상의
 
 ## CSV 입력과 내부 저장 분리
 
-입력은 [현재 컬럼 목록](csv_structure)의 구조·corner·power 통합 CSV다. 이전의 구조/power 파일 분리 제안 대신 현재 exporter의 파일을 그대로 수용한다. 파일 하나에는 단일 corner만 들어가며 파일 내 `hier_name` 중복은 적재 오류다. `process_label`, `voltage_v`, `temp_c`, `pex`는 모든 행에서 동일한 조건인지 검증한다.
+입력은 [현재 컬럼 목록](csv_structure)의 **85컬럼 통합 Area+Power CSV**(`drv_D0P5`, `drv_D0P7` 포함; 기존 **81컬럼** 레거시 형식 완전 호환)를 기본으로 하며, **61/57컬럼 Area-only CSV**(corner/power 제외) 및 동일 버전의 Area Base 위에 코너별 Power만 경량 적재하는 **26컬럼 Power-only 레이어 CSV**(`hier_name`, `level`, corner 4열, power 20열, `storage_mode="power_layer"`, `base_upload_id` 참조)도 지원한다. 파일 하나에는 단일 corner만 들어가며 파일 내 `hier_name` 중복은 적재 오류다. `process_label`, `voltage_v`, `temp_c`, `pex`는 모든 행에서 동일한 조건인지 검증한다.
 
 | 저장 단위 | 내용 |
 | --- | --- |
-| 원본 `di_area_power_csv` | 통합 CSV gzip, checksum, 프로젝트·버전·block·snapshot, 조건·검증 결과를 업로드별 한 행에 보관 |
-| 구조 snapshot | `di_area_power_tracking_record`의 snapshot 레코드로 구현 기준·구조 원본을 연결. Corner는 구조 키가 아님 |
-| Power 분석 실행 | `di_area_power_csv.id`로 구분하며 동일 snapshot의 다른 corner·같은 조건 재실행은 별도 행 |
+| 원본 `di_area_power_csv` | 통합/Area-only 원본 또는 26컬럼 `power_layer`를 기존 `csv_gzip` 컬럼에 무손실 컬럼형 바이너리 팩 `DAAP1`(Mode 1 독립 CSV / Mode 2 base-indexed Power 레이어, Rust `area_power_rs` + Python 폴백, Zero-DDL) 또는 gzip으로 보관. Checksum, 프로젝트·버전·block·snapshot, 조건·검증 결과를 업로드별 한 행에 저장 |
+| 구조 snapshot | `di_area_power_tracking_record`의 snapshot 레코드로 구현 기준·구조 원본(`source_upload_id`)을 연결. Corner는 구조 키가 아님 |
+| Power 분석 실행 | `di_area_power_csv.id`로 구분하며 동일 snapshot의 다른 corner·같은 조건 재실행은 별도 행. 85/81컬럼 통합 CSV가 동일 버전의 기존 Area Base와 구조가 일치하면 자동 snapshot 재사용 + 85→26 자동 stripping으로 `power_layer` 저장. 동일 파일/조건 재업로드는 idempotent 중복 감지(`deduplicated: True`)로 기존 행 반환 |
 
-같은 netlist·cell 구성과 area 기준의 다른 corner 파일은 기존 snapshot을 명시적으로 선택해 연결한다. 원본의 전체 구조 행과 조건을 확인하고, 구조가 다르면 별도 snapshot으로 등록한다. 같은 버전·이름이거나 루트·target 수치가 같다는 이유로 자동 병합하지 않는다. 같은 조건의 power 재실행도 별도 분석 실행이다.
+같은 netlist·cell 구성과 area 기준의 다른 corner 파일은 명시적 `snapshot_id` 지정뿐 아니라 동일 버전의 최신 `ready` snapshot과 `structure_digest`·전체 구조 행이 일치할 때 자동으로 기존 snapshot을 재사용한다. 구조가 다르면 별도 snapshot으로 등록한다. 같은 버전·이름이거나 루트·target 수치가 같다는 이유로 구조 검증 없이 병합하지 않는다. 같은 조건의 다른 수정본은 별도 분석 실행이다.
 
 파일명과 scenario 이름은 표시용이며 조건 추정에 사용하지 않는다. PVT·PEX는 CSV에서 읽고 같은 내용을 사용자에게 다시 입력하게 하지 않는다. 나머지 분석 조건은 적재 요청에 한 번 연결한다.
 
@@ -95,7 +95,7 @@ OA가 설정·분석 요청을 DB에 등록하면 vwp_server가 자기 대상의
 | 도구·분석 방식 | 도구·버전과 결과의 의미에 영향을 주는 조건 |
 | 전압 영역 | 여러 영역이 있으면 영역별로 연결. 단일 `voltage_v`가 전체를 대표한다고 추정하지 않음 |
 
-Power는 `logic_cells`로 나누지 않는 mW 절대값이다. 모든 corner를 모아야 적재 가능한 구조로 만들지 않는다. Power 없는 cell usage 단독 입력은 이번 범위에서 제외한다. 다만 비교할 이전 조건·실행이 없는 경우에는 해당 power 비교를 `unavailable`로 남긴다. [DB 설계](database.md)에 두 테이블의 파일·snapshot·작업 연결을 정의했다. 원본 컬럼 목록은 변경하지 않는다.
+Power는 `logic_cells`로 나누지 않는 mW 절대값이다. 모든 corner를 모아야 적재 가능한 구조로 만들지 않는다. Area-only(61/57컬럼)로 구조를 먼저 적재한 뒤 코너별 26컬럼 Power-only CSV를 추가 적재할 수 있으며, 비교할 이전 조건·실행이나 power가 없는 경우에는 해당 power 비교를 `unavailable`로 남긴다. [DB 설계](database.md)에 두 테이블의 파일·snapshot·작업 연결을 정의했다. 원본 컬럼 목록은 [csv_structure](csv_structure)를 따른다.
 
 ## 데이터 수집과 압축 저장
 
@@ -126,7 +126,7 @@ Power 분석 결과는 snapshot에 연결한 별도 실행 결과다. 각 결과
 
 ### 원본과 집계의 역할
 
-애플리케이션은 원본 CSV bytes를 gzip level 6으로 압축해 binary 컬럼에 저장한다. CSV.gz 입력은 압축 해제와 CSV 내용 검증을 거쳐 전달받은 gzip bytes를 보관한다. 검증용 파싱과 별개로 원본 CSV의 bytes를 유지한다. 업로드와 압축 해제에는 각각 크기 제한을 적용한다. 제한값은 실제 입력 규모와 실행 환경에 맞춰 정한다.
+애플리케이션은 원본 CSV bytes를 무손실 컬럼형 바이너리 팩 `DAAP1`(Mode 1: 독립 CSV, Mode 2: base-indexed 26컬럼 Power 레이어, Rust `area_power_rs` + Python 폴백) 또는 gzip level 6으로 인코딩해 기존 `csv_gzip` (`bytea`) 컬럼에 저장한다(Zero-DDL). CSV.gz/`DAAP1` 입력도 압축 해제와 전체 CSV 내용 검증을 거치며 원본 CSV bytes로 bit-exact 복원 가능함을 보장한다. 업로드와 압축 해제에는 각각 크기 제한을 적용한다. 제한값은 실제 입력 규모와 실행 환경에 맞춰 정한다.
 
 압축 원본은 PostgreSQL 18.6의 `bytea`에 저장한다. gzip을 저장하는 컬럼의 `STORAGE EXTERNAL`은 소유자 또는 권한 있는 운영자가 적용할 선택 설정이다. 이 설정은 큰 값을 행 밖에 저장하면서 PostgreSQL의 추가 압축은 수행하지 않는다. 기본 저장 설정에서도 gzip bytes를 적재할 수 있으며, EXTERNAL 적용 여부와 데이터 적재 가능 여부를 구분한다. 목록과 요약 조회에서는 binary 컬럼을 선택하지 않는다. [PostgreSQL 18 TOAST](https://www.postgresql.org/docs/18/storage-toast.html)
 
@@ -156,7 +156,7 @@ Power 분석 결과는 snapshot에 연결한 별도 실행 결과다. 각 결과
 | `others_cells`, `others_area` | 원본에서 others로 분류한 cell 수와 area |
 | `vt_{slvt,lvt,rvt,hvt}_{cnt,pct}` | 일반 Vth 네 범주의 count와 logic area 대비 면적 비율 |
 | `vt_{slvt,lvt,rvt,hvt}_llp_{cnt,pct}` | LLP 네 범주의 count와 logic area 대비 면적 비율 |
-| `drv_D1`~`drv_D8`, `drv_D10`, `drv_D12`, `drv_D14`, `drv_D16`의 `_cnt`, `_pct` | 제공된 drive 범주별 count와 logic area 대비 면적 비율 |
+| `drv_D0P5`, `drv_D0P7`, `drv_D1`~`drv_D8`, `drv_D10`, `drv_D12`, `drv_D14`, `drv_D16`의 `_cnt`, `_pct` | 제공된 drive 범주별 count와 logic area 대비 면적 비율 (`drv_D0P5`·`drv_D0P7`은 85/61컬럼 형식에 포함되며 81/57컬럼 레거시도 호환) |
 | `drv_other_cnt`, `drv_other_pct` | 원본의 other drive 범주. 분류 누락과 구분해 유지 |
 | `pwr_all_{internal,switching,leakage,total}_mw` | 해당 hierarchy 전체의 성분별 전력과 총전력 |
 | `pwr_logic_{internal,switching,leakage,total}_mw` | CTS를 포함한 logic 분류의 성분별 전력과 총전력 |
@@ -218,7 +218,7 @@ Vth 면적 비율은 CSV 값을 사용한다. 서로 겹치지 않는 hierarchy�
 
 ### Drive strength
 
-`D1`~`D8`, `D10`, `D12`, `D14`, `D16`, `other`의 count와 구성비를 비교한다. `drv_other_cnt`는 제공된 범주이며, count 합에서 확인한 분류 누락 수와 구분한다.
+`D0P5`, `D0P7`, `D1`~`D8`, `D10`, `D12`, `D14`, `D16`, `other`의 count와 구성비를 비교한다(81/57컬럼 레거시는 `D0P5`/`D0P7` 없이 호환). `drv_other_cnt`는 제공된 범주이며, count 합에서 확인한 분류 누락 수와 구분한다.
 
 ```text
 Drive 비율(d, %) = CSV의 drv_*_pct (logic area 기준)
@@ -256,6 +256,19 @@ Design 전체 전력은 구조 snapshot의 `level=0` 경로에 대응하는 `pwr
 Area가 비슷해도 Vth나 drive 구성이 바뀌면 독립적으로 이상 후보가 될 수 있다. 현재 CSV에는 두 분포가 별도로 있으므로 같은 hierarchy에서 함께 변했는지까지 설명한다. Vth×drive 교차 분포, 기능 계열별 drive 분포, 개별 cell 교체는 복원할 수 없다.
 
 Area 증가, LVT 비중 증가, 강한 drive 비중 증가와 power 변화가 같은 hierarchy에 나타나면 하나의 관련 변화로 묶어 설명한다. Leakage 증가량은 제공된 `pwr_*_leakage_mw`의 보고값 차이로 제시하되 LVT 변화가 유일한 원인이라고 단정하지 않는다. Timing 지표는 현재 CSV에 없으므로 timing 개선을 관측 사실로 제시하지 않는다.
+
+### 파생·연계 지표 (합산 Vth/Drive 그룹 · Floorplan 연계 STD Util)
+
+- **합산 Vth 그룹 지표 (`%`, `logic_area` 가중):** `vt_slvt_all_pct`(`SLVT+SLVT_LLP`), `vt_lvt_all_pct`(`LVT+LVT_LLP`), `vt_rvt_all_pct`(`RVT+RVT_LLP`), `vt_hvt_all_pct`(`HVT+HVT_LLP`)를 비교 표 컬럼 선택기에서 바로 조회할 수 있다.
+- **합산 Drive 그룹 지표 (`%`, `logic_area` 가중):** `drv_sub1x_pct`(`<D1`: `D0P5`+`D0P7`), `drv_d1_d3_pct`(`D1`~`D3`), `drv_d4_plus_pct`(`D4`~`D16`)를 제공한다.
+- **Floorplan 연계 STD Util (`%`):** 동일 버전의 Floorplan(`fp_version`) 배치 가능 면적(`placeable_area_um2`)과 Area CSV의 표준 셀 면적을 연계해 `std_util_pct`(`STD Util (전체)`)와 `std_self_util_pct`(`STD Util (자체)`)를 계산·비교한다. Floorplan이 없는 버전은 `unavailable`로 표시하며 0으로 채우지 않는다.
+
+### 비교 UI·다중 버전 비교·내보내기·피드백·업로드 관리
+
+- **기본 `단일 표`(`single`)와 내보내기:** 직접 비교 표는 `단일 표`(`single`)를 기본 보기로 사용하며(`좌우 비교` 전환 유지), 컬럼 선택기에서 UI 최대 14개(서버 최대 16개) 지표를 고른다. `Effective Δ%` 기본 정렬·수식 힌트 팝업과 함께 클립보드 복사(HTML/TSV)·CSV·Excel(`.xlsx`, 메타 요약 시트 포함) 내보내기를 제공한다.
+- **여러 버전 비교 (`GET /api/area-power/multi-compare`):** 같은 블록의 2~12개 업로드를 선택해 추이 차트(`MultiVersionTrendChart`), 호버 상세 팝오버(`VersionCardPopover`), 인라인 버전 표시명 편집(rename), 계층 비교표로 변화 추이를 확인한다.
+- **AI 이상치 사람 피드백:** `POST /api/area-power/triage/{run_id}/judgements/{judgement_id}/feedback`으로 개별 판정의 사람 확정·재분류(`verdict_override`), 메일 제외(`excluded_from_mail`), 검토 메모를 `judgement.payload.human_review`에 영속 저장한다.
+- **업로드 삭제:** `GET /api/area-power/uploads/{id}/delete-preview`로 의존 `power_layer`·스냅샷 형제·참조 건수를 미리 확인한 뒤 `POST /api/area-power/uploads/{id}/delete`로 단건 또는 연쇄 삭제한다(프로젝트 쓰기 권한 + DB DELETE 권한 필요).
 
 ## 비교 기준과 대상 연결
 
@@ -466,9 +479,11 @@ Power는 corner·mode·activity 등 조건과 분석 실행을 선택해 추이�
 
 vwp_server가 알림·mail job을 DB에 저장하고 OA가 읽어 `MailSender`로 사내 메일을 요청한다. OA는 접수 상태를 DB에 남기며 판정 완료·서비스 접수·수신/열람을 구분한다. Protocol과 명시적 주입만 제공하며 실제 SDK/인증/발신 계정은 OA 회사 어댑터에 연결한다. 메일 서비스와 DB는 단일 트랜잭션이 아니므로 정확히 한 번 전달을 보장하지 않는다. 일부 거부·응답 불명·접수 후 DB 기록 실패를 숨기거나 자동 재발송하지 않는다. 미연결은 job 점유 전 실패한다.
 
-## instance 단위 AI 이상치 분석 (2026-11-17)
+## instance 단위 AI 이상치 분석 · Effective Δ% 및 2단계 자동 추적
 
-1단계는 버튼으로 실행하며 **instance 단위**로 진단한다. 코드는 수치를 계산하고 AI는 메모와 관측 변화의 연관성을 판단한다. 후보 선별·조상 묶기·조건별 진단·수동 요약 메일은 [1단계 AI 이상치 분석 설계](../superpowers/specs/2026-11-17-area-power-ai-triage-design.md)에 있다. 2단계 자동 추적에서는 담당자가 승인한 예상 범위를 코드가 대조하며, 목표 미달을 독립적으로 표시한다.
+1단계는 버튼으로 실행하며 **instance 단위**로 진단한다. 코드는 수치를 계산하고 AI는 메모와 관측 변화의 연관성을 판단한다. 후보 선별·조상 묶기·조건별 진단·수동 요약 메일은 [1단계 AI 이상치 분석 설계](../superpowers/specs/2026-11-17-area-power-ai-triage-design.md)에 있다.
+
+후속 개편([Effective Δ%·이중 Top-10 설계](../superpowers/specs/2026-11-25-area-power-scale-coupled-triage-and-ranking-design.md))으로 모든 양적 지표(Area·Gate Count·Power·Cells)에 루트 규모 완충 **`Effective Δ%`**(기본 노이즈 턱 `s = 0.10%`, 완충 쿠션 `ε = 루트의 1.0%`)를 적용해 미소 인스턴스 변화율 폭발을 제거하고, **1단계(Depth-1) 직속 Dominant Sub-block 기여도 분해**, **집중도 기반 스마트 Roll-up**(상위 1~2개 자식 ≥ 75%면 드릴다운, 3개 이상 분산 시 상위 블록 유지 + 하위 기여 Top 3 병기), **지표별 대칭 이중 Top-10**(절대 증가량 Top 10 + 중복 제외 `Effective Δ%` Top 10)을 화면 요약과 메일에 반영했다. 2단계 자동 추적([2단계 설계](../superpowers/specs/2026-11-23-area-power-net-ver-tracking-design.md))에서는 담당자가 승인한 예상 범위를 코드가 대조하고 목표 미달을 독립적으로 표시하며, 블록/TOP 마감 메일과 `발송 리포트` 고정 스냅샷 조회까지 구현 완료되었다.
 
 ## 남은 입력 계약과 실행 조건
 

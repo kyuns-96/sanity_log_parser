@@ -12,7 +12,7 @@ VWP 수집 코드는 `vwp/`, 회사 구현은 `vwp/integration/`에 있다. Git 
 
 ## 1. 먼저 읽을 문서
 
-[AGENTS.md](../AGENTS.md) → [INTERNAL_AI_GUIDE.md](../INTERNAL_AI_GUIDE.md) 전체 → [통합 인계 명세](../INTERNAL_AI_HANDOFF.md) → 이 문서 → [PLAN_INTEGRATION.md](PLAN_INTEGRATION.md)를 읽는다. 입력 형식은 [PROTOCOL.md](../PROTOCOL.md), 원천 식별/버전은 [요구사항](../requirement.md)의 4·15·18절을 따른다.
+[AGENTS.md](../AGENTS.md) → [INTERNAL_AI_GUIDE.md](../INTERNAL_AI_GUIDE.md) 전체 → [통합 인계 명세](../INTERNAL_AI_HANDOFF.md) → 이 문서 → [PLAN_INTEGRATION.md](PLAN_INTEGRATION.md)를 읽는다. 입력 형식은 [PROTOCOL.md](../PROTOCOL.md), 원천 식별/버전은 [요구사항](../requirement.md)의 4·15·18절을 따른다. Floorplan 어댑터 연동 시 [FLOORPLAN_INTEGRATION.md](FLOORPLAN_INTEGRATION.md)도 읽는다.
 
 Q1 이후에는 [분산 수집·PRE/POST 설계](SOURCE_COLLECTION_DESIGN.md)도 읽는다. 기존 schema 1과 별도 V2 제출 경로를 구분한다. 코드 제공이 실제 회사 연동·배포 완료를 뜻하지 않는다.
 
@@ -27,15 +27,17 @@ Q1 이후에는 [분산 수집·PRE/POST 설계](SOURCE_COLLECTION_DESIGN.md)도
 | `vwp/integration/corporate_plan.py` | `CorporatePlanProvider.get_plan` 본문, 필요한 import, 승인된 원천 client 주입용 생성자 |
 | `vwp/integration/corporate_submission.py` | `CorporateSubmissionInput.prepare`, `CorporateSubmissionAuthority.current/inbox_owner/authorize/approval_valid` 본문·필요 import/승인 SDK 주입 생성자, `create_submission_adapters`의 명시적 주입 |
 | `vwp/integration/company_plan/` | 회사 원천 조회/범위 선언 입력 wrapper, 기존 plan 작성·VWP 내부 report export·collector 호출용 별도 launcher, 전용 합성/모의 테스트와 원천 대응표 |
+| `vwp/integration/corporate_floorplan.py` | [FLOORPLAN_INTEGRATION.md](FLOORPLAN_INTEGRATION.md) 및 [가이드 3·3.18절](../INTERNAL_AI_GUIDE.md#318-floorplan-bist-매핑-및-create-only-confluence-연동--2026-11-27)의 `create_macro_classifier`, `create_cell_classifier`, `create_cts_extractor`, `create_via_layer_resolver`, `create_default_top_bus_resolver`, `register_project_top_bus_resolvers`, `create_top_bus_resolver`, `create_block_bus_resolver`, `create_scan_resolver`, `extract_bist_groups` 본문과 필요한 import 구현 |
+| `vwp/integration/company_floorplan/` | 위 Floorplan 어댑터 하위 클래스와 로컬 읽기 helper wrapper(DB/네트워크 접근, 원본 DEF/LEF 반출, **새 테스트/fixture/mock/검증 스크립트 파일 추가 금지**) |
 | 비공개 `artifacts/internal-handoff/vwp/` 또는 승인된 사내 폴더 | 실행/형식 계약, 정답 비교, 비식별 인계 기록 |
 
-위 목록은 [공통 허용 목록](../INTERNAL_AI_GUIDE.md)의 부분집합이다. `vwp/main.py`도 읽기 전용이다. 다른 담당자의 parser·AI SDK·SSO·DB 설정 파일을 수정하지 않는다. 다른 서버나 공통 디렉터리에 회사 구현을 추가하지 않는다.
+위 목록은 [공통 허용 목록](../INTERNAL_AI_GUIDE.md)의 부분집합이다. `vwp/main.py`, `vwp/submission_cli.py`, `vwp/submission_https.py`, `vwp/floorplan/`, `vwp/timing/`, `vwp/circuit/`, `vwp/area_power/`, `common/floorplan/_floorplan_rs.abi3.so`, `rust/`는 읽기 전용이다. 다른 담당자의 parser·AI SDK·SSO·DB 설정 파일을 수정하지 않는다. 다른 서버나 공통 디렉터리에 회사 구현을 추가하지 않는다.
 
 ## 3. 실행 순서
 
 1. `git status --short`로 시작 상태를 기록하고, 수정할 자기 허용 파일/메서드를 제시한다.
 2. 생성된 report 목록과 별개인 **확인된 예상 sanity 목록 또는 담당자가 승인한 범위 선언서**, 원천 개정과 승인 근거, 실제 완료된 실행 정보를 확인한다. 중앙 목록이 없으면 디렉터리 후보와 프로필로 범위 초안을 준비할 수 있지만 report 존재 수를 예상 수로 삼거나 자동 승인하지 않는다. 필요한 정보가 없으면 `FACTS_REQUIRED`로 기록한다.
-3. 새 제출용 `prepare(target) → SubmissionInput(plan, reports)`를 구현한다. 토큰 없는 모드의 신원/권한 어댑터는 구현하지 않는다. `inventory.confirmed=false`, `approval=null`인 범위 초안을 준비하고 OA OWNER가 정확한 범위를 확정하게 한다. 전체 예상 목록과 실제 발견 파일을 분리하며 누락 report, `FAILED/UNKNOWN/NOT_RUN`, 적용 제외/승인 근거·예상 밖 report를 보존한다. provider는 원본 경로를 읽어 반환할 뿐 파일/DB 쓰기·sanity 실행을 하지 않는다. **2026-12-10 결정: PRE와 POST는 각각 독립 제출이 기본이며, POST 제출 시 base PRE를 강제 첨부하지 않고 `collection.pre_revision=None` + 대상 POST unit만으로 구성한다.**(선언된 대상 범위의 누락 report를 파일 존재 여부에 맞춰 축소하지 않는 원칙은 유지한다.)
+3. 새 제출용 `prepare(target) → SubmissionInput(plan, reports)`를 구현한다. 토큰 없는 모드의 신원/권한 어댑터는 구현하지 않는다. `inventory.confirmed=false`, `approval=null`인 범위 초안을 준비하고 OA OWNER가 정확한 범위를 확정하게 한다. 전체 예상 목록과 실제 발견 파일을 분리하며 누락 report, `FAILED/UNKNOWN/NOT_RUN`, 적용 제외/승인 근거·예상 밖 report를 보존한다. provider는 원본 경로를 읽어 반환할 뿐 파일/DB 쓰기·sanity 실행을 하지 않는다. **2026-12-10 결정: PRE와 POST는 각각 독립 제출이 기본이며, POST 제출 시 base PRE를 강제 첨부하지 않고 `collection.pre_revision=None` + 대상 POST unit만으로 구성한다. `layout=PRE`에서는 `target_eco`를 선택(`None` 또는 명시 문자열)으로 허용하며 `pre_revision=None`을 유지한다.**(선언된 대상 범위의 누락 report를 파일 존재 여부에 맞춰 축소하지 않는 원칙은 유지한다.)
 4. V2는 `common.sanity_submission.validate_plan`으로 검증하고 공통 CLI에 전달한다. CLI가 byte 동일 snapshot/해시·명시적 전송 확인·HTTPS 업로드를 수행한다. OA가 범위를 확정하기 전까지 입력의 confirmed/approval은 승인으로 사용하지 않는다. 기존 현장 launcher를 유지할 때의 `get_plan()`은 schema 1과 기존 `vwp.main.validate_plan`/collector를 그대로 사용한다. 두 wire schema를 혼합하지 않는다.
 5. project/block 안정 키, NET_VER·전체 REVISION·PRE/POST·ECO, PRE 연결, **실제 재검사를 구별하고 다른 PC 재전달에도 보존하는 실행 ID와 권위 있는 정수 순서**를 확인한다. 실제 source별 tool/version·stage를 V2 필드에 대응한다. GCA 공통 stage는 `sanity`이며 버전 메타데이터를 condition에 숨기지 않는다. 불명확한 의미/순서는 `FACTS_REQUIRED`다.
 6. VWP-bridge 담당자에게 item별 실제 형식/도구 버전, 종료·건수·명시적 0건 의미, 수치 평가 대상 여부·원문 PASS/FAIL 유무, 비교 방향·단위·임계값·identity 출처와 비공개 정답 사례를 현장 승인 절차로 인계한다. 실제 parser 코드는 VWP-bridge 담당자가 작성한다.

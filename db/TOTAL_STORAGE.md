@@ -39,3 +39,8 @@ OA는 종전과 같이 전체 명세·조각·commit·건수/ID/hash·현재 권
 빈 초기 포털은 `prepare --shared-source-packets`와 `shared-plan.json`으로 010~013을 선택한다. 기존 55/59/60/62단계 계획은 보존하며 **013은 63~66번의 네 문장**이다. 012 완료·0행·쓰기 중지 snapshot이면 네 문장만 준비한다. 데이터가 있는 DB에는 포털의 0행 조건을 풀지 않고 DBA의 원본 SQL을 사용한다. [포털 안내](portal/README.md)
 
 기존 EVIDENCE/OUTBOX/OA inline 본문은 그대로 읽으며 자동 합치거나 제거하지 않는다. 따라서 기존 대용량 DB가 migration만으로 20MB로 줄어들지는 않는다. 기존 데이터의 011 변환은 새 참조 OUTBOX를 건너뛴다. 012 이후의 `--restore-plain` 차단도 유지한다. **이전 reader 복귀나 기존 inline→참조 변환 도구는 이번 범위에 없다.** 다른 기능을 되돌릴 때도 이 저장 reader를 유지한다.
+
+## 후속 선택형 최적화 (`014` · `015`)
+
+- **[014_compressed_raw_chunks.sql](014_compressed_raw_chunks.sql) (013 이후 선택형 · DBA 전용):** `common/sanity_raw_sources.py`의 줄 경계 CDC 청킹과 함께 신규 `RAW_CHUNK` 행을 기존 `payload_bytes`(`STORAGE EXTERNAL`)에 `zlib-raw-chunk-v1`으로 압축 저장해 VWP private 원본 저장량을 추가로 줄인다. VWP 호환 코드를 선배포한 뒤 적용하며 OA 서버/브라우저에는 영향이 없다.
+- **[015_sanity_read_performance.sql](015_sanity_read_performance.sql) (009 이후 선택형 · 포털 단일 문장 실행 가능):** OA `sanity_oa_data`의 읽기 성능 전용 부분/표현식/GIN 인덱스 7종을 추가한다. 테이블 재작성이나 권한 변경이 없으며 미적용 상태에서도 앱은 동일하게 동작한다.

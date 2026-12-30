@@ -175,7 +175,8 @@
 <p class="lede">설계 원본이 있는 VWP 터미널에서 아래 명령으로 올립니다. 명령은 검증을 통과한 결과만 보내고, 사용자에게 DB 계정을 요구하지 않습니다.</p>
 <div class="step" id="dag-p1-dag-up-1"><h3><span class="no">2-1</span>자료별 업로드 명령</h3>
 <p class="when"><b class="ui">Timing · STA 분석</b>처럼 화면 오른쪽 위에 <b class="ui">업로드 / CLI</b>가 있으면 그 화면에 맞는 명령과 옵션을 바로 복사할 수 있습니다.</p>
-<table><tr><th>자료</th><th>VWP에서 실행할 명령</th><th>올라가는 내용</th></tr><tr><td>Sanity 보고서</td><td><code>sanity submit</code> · <code>sanity status</code> · <code>sanity retry</code></td><td>완료된 Sanity 보고서 (검증 후 원본 보관 · 파싱)</td></tr><tr><td>GCA 회로도</td><td><code>python -m vwp.circuit</code></td><td>위반 로그 추적용 게이트 레벨 회로도 · SDC 색인</td></tr><tr><td>Area · Power</td><td><code>bin/area-power --config upload.json</code></td><td>Area CSV · Power CSV (형식 검증 · 중복 방지)</td></tr><tr><td>Timing (STA)</td><td><code>bin/timing</code></td><td>PrimeTime · Tempus · Innovus의 QoR와 위반 경로 요약</td></tr><tr><td>Floorplan</td><td><code>python -m vwp.floorplan</code></td><td>도면 표시용 매크로 · 셀 · 핀 · 배선 · CTS 요약 (원본 DEF/LEF는 올리지 않음)</td></tr></table>
+<table><tr><th>자료</th><th>VWP에서 실행할 명령</th><th>올라가는 내용</th></tr><tr><td>Sanity 보고서</td><td><code>sanity submit</code> · <code>sanity status</code> · <code>sanity retry</code></td><td>완료된 Sanity 보고서 (검증 후 원본 보관 · 파싱)</td></tr><tr><td>GCA 회로도</td><td><code>python -m vwp.circuit</code></td><td>위반 로그 추적용 게이트 레벨 회로도 · SDC 색인</td></tr><tr><td>Area · Power</td><td><code>bin/area-power --config upload.json</code></td><td>Area CSV · Power CSV (형식 검증 · 중복 방지)</td></tr><tr><td>Timing (STA)</td><td><code>bin/timing</code> (또는 <code>python -m vwp.timing</code>)</td><td>PrimeTime · Tempus · Innovus의 MCMM QoR와 위반 경로(<code>DATIM2</code>)</td></tr><tr><td>Floorplan</td><td><code>python -m vwp.floorplan</code></td><td>도면 표시용 매크로 · 셀 · 핀 · PMK · 배선 · CTS · Scan · Netlist 요약 (원본 DEF/LEF는 올리지 않음)</td></tr></table>
+<p class="tip"><strong>최신 기능 업데이트 (2026-12 하반기) </strong><code>python -m vwp.timing</code>은 5 Mode × 10 Corner MCMM STA 및 Launch/Capture 클록 · CRPR 분해를 담은 <code>DATIM2</code> 팩을 지원하며, <code>python -m vwp.floorplan</code>과 <code>vwp.timing</code>은 기본 활성화된 <code>--reverse-delta</code>(<code>DAFPDLT1</code>)로 ECO 간 CAS 중복 제거 및 역방향 델타 압축 업로드를 자동 수행합니다.</p>
 </div>
 <div class="step" id="dag-p1-dag-up-2"><h3><span class="no">2-2</span>예시 — Sanity 보고서 제출</h3>
 <p class="when">제출은 <strong>미리보기 → 확인 → 상태 조회</strong> 순서입니다. 같은 버전을 다시 <code>submit</code>하면 새 실행으로 쌓이고, <code>retry</code>는 이전 제출을 그대로 다시 보냅니다.</p>
@@ -335,6 +336,7 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 <p class="res"><strong>결과</strong>단계별 추이와 함께, 기준 대비 <strong>새로 생긴 위반</strong>과 <strong>해소된 위반</strong> 엔드포인트가 구분되어 표시됩니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-04-04-timing-trend.gif" alt="단계 · ECO 추이" loading="lazy" /><figcaption>그림 2-2 · 단계 · ECO 추이 (동작)</figcaption></figure>
 </div>
+<p class="tip"><strong>최신 기능 업데이트 (2026-12 하반기) </strong>MCMM STA(5 Mode × 10 Corner) <code>DATIM2</code> 팩 연동으로 <code>report_timing -path_type full_clock_expanded</code>의 Launch Clock · Data · Capture Clock 3구간과 CRPR Common Point를 On-Demand CAS로 빠르게 조회합니다. 또한 위반 경로에서 바로 <label class="dag-jump" for="dag-tab-5">Floorplan 리뷰</label> 도면으로 이동하는 <strong>Timing ↔ Floorplan 양방향 딥링크</strong>가 지원되어 WNS/TNS/NVP 공간 히트맵과 물리 궤적을 즉시 대조할 수 있습니다.</p>
 </section>
 <div class="pager"><label class="dag-pg" for="dag-tab-3"><small>이전</small>Area · Power</label><label class="dag-pg nx" for="dag-tab-5"><small>다음</small>Floorplan 리뷰</label></div>
 <a class="top" href="#dag-top">맨 위로 ↑</a>
@@ -374,7 +376,7 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 <div class="step" id="dag-p5-dag-s1-3"><h3><span class="no">1-3</span>확대하면 개별 셀이 보입니다</h3>
 <p class="when">전체 보기에서 회색 덩어리로 보이는 영역은 표준 셀이 모인 곳입니다.</p>
 <ol class="do"><li>관심 영역에 마우스를 두고 휠을 위로 굴려 확대합니다.</li></ol>
-<p class="res"><strong>결과</strong>셀 하나하나의 윤곽이 보이고, 마우스를 올리면 셀 이름 · Master · 좌표 · 방향을 볼 수 있습니다. <kbd>F</kbd>로 전체 보기에 돌아옵니다.</p>
+<p class="res"><strong>결과</strong>셀 하나하나의 윤곽이 보이고, 마우스를 올리면 인스턴스 이름 · 기능 구분(STD/FF/LAT) · 익명 Vth/Drive 배지 · 좌표 · 크기 · 방향(핀 팩 연동 시)을 볼 수 있습니다(보안 정책상 Std-cell의 파운드리 Master 이름은 저장 · 표시하지 않으며, Master는 Hard Macro / Sub-block에서만 표시됩니다). <kbd>F</kbd>로 전체 보기에 돌아옵니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-01-03-zoom-cells.gif" alt="확대해서 셀 보기" loading="lazy" /><figcaption>그림 1-3 · 확대해서 셀 보기 (동작)</figcaption></figure>
 </div>
 </section>
@@ -623,6 +625,14 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 <p class="when">면적 합계 · 평균 간격 · 목표 Util처럼 계산이 필요한 질문을 하면 서버의 격리된 계산 환경에서 정확히 계산하고, 결과와 함께 <b class="ui">실행 코드 보기</b>로 계산식을 보여 줍니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-11-05-python-calc.png" alt="계산 결과와 실행 코드" loading="lazy" /><figcaption>그림 10-4 · 계산 결과와 실행 코드 (화면)</figcaption></figure>
 </div>
+<div class="tip"><strong>최신 기능 업데이트 (2026-12 하반기 · 2026-12-14 캡처 이후 추가 기능)</strong>
+<ul class="plain">
+<li><strong>Floorplan 홈 &amp; 기본 버전</strong> — 블록 미지정 진입 시 프로젝트별 블록 목록 · 즐겨찾기 · 최근 본 블록을 보여 주는 홈 화면이 먼저 열리며, PoR 우선(없으면 최신 NET_VER · REV · LAYOUT)으로 버전이 자동 선택됩니다. 도면 상단 <b class="ui">홈</b> 버튼으로 언제든 돌아옵니다.</li>
+<li><strong>툴바 <b class="ui">영역</b> · <b class="ui">캡처</b> &amp; 자 확장</strong> — <b class="ui">영역</b>(<kbd>U</kbd>)으로 임의 사각형 · 90° 직교 다각형 영역의 Effective STD Util을 측정하고, <b class="ui">캡처</b>(<kbd>S</kbd> / 전체 <kbd>Shift</kbd>+<kbd>S</kbd>)로 영역 PNG를 클립보드에 즉시 복사합니다. 자(<kbd>K</kbd>)는 확대 시 표준 셀 · 물리 핀에도 스냅되며, <kbd>Ctrl</kbd>+클릭으로 셀/매크로 2개를 고르면 최단 거리 · Δx · Δy가 임시 점선으로 표시됩니다.</li>
+<li><strong><b class="ui">Scan</b> 탭 · 무제한 계층 · <b class="ui">Schematic</b> 분할 · 신규 오버레이</strong> — 오른쪽 패널에 <b class="ui">Scan</b> 탭(<code>DAFPSCAN</code> OCC 군집 · Scan Chain Detour/Macro 횡단)이 추가되었고, <b class="ui">Hard Macro</b> 탭은 <code>HTR1</code> 무제한 깊이 계층 트리 · Select-to-Paint · 우클릭 경로 복사를 지원합니다. Data Flyline(<code>DAFPNETL</code> v2) · PMK(<code>DAFPPMK1</code>) · DB MCMM STA(<code>DATIM2</code>, WNS/TNS/NVP 히트맵 · 3색 클록 경로 · Timing 딥링크) 및 분할 창 <b class="ui">Schematic</b> Trace를 함께 사용할 수 있습니다.</li>
+<li><strong>체크리스트 #1 Mermaid Data-path &amp; Macro 자동 배치</strong> — 항목 1에서 Mermaid <code>flowchart</code> 붙여넣기/Netlist 추출로 도면 아래 흐름도 독과 단계별 순차 보기(<kbd>[</kbd>/<kbd>]</kbd>)를 연동합니다. 매크로 편집에서는 브라우저 간이 DRC 오버레이 · 대형 다각형 Analog IP 오목 포켓 정밀 배치 · 다중 후보 자동 배치 · Golden-10 VLM B2B(Playbook/LOO) · Clean-Slate Tcl 내보내기를 지원합니다.</li>
+</ul>
+</div>
 </section>
 <section id="dag-p5-dag-faq"><h2><span class="no">부록</span>용어와 자주 묻는 질문</h2>
 <table><tr><th>용어</th><th>뜻</th></tr><tr><td>Channel</td><td>매크로 사이의 배선 통로</td></tr><tr><td>Vth (LVT · RVT · HVT)</td><td>셀의 문턱전압 등급. LVT는 빠르지만 누설전력이 큼</td></tr><tr><td>Drive (D1 · D4+)</td><td>셀이 낼 수 있는 구동 전류의 세기</td></tr><tr><td>Latency / Skew</td><td>클럭이 도착하는 데 걸린 시간 / 도착 시간 차이</td></tr><tr><td>Sink</td><td>클럭을 받는 플립플롭 핀</td></tr><tr><td>BIST</td><td>메모리 자체 테스트 묶음 — 같은 그룹 메모리는 가까이 둬야 함</td></tr><tr><td>CMU · Async Bridge</td><td>클럭 관리 블록 · 서로 다른 클럭 도메인을 잇는 버스 브리지</td></tr></table><table><tr><th>질문</th><th>답</th></tr><tr><td>메뉴 항목이 회색 <code>(없음)</code>이에요.</td><td>그 단계에 해당 자료가 아직 없습니다. 배선은 ROUTE 이후, 클럭은 CTS 이후, Power는 Power CSV가 올라와야 켜집니다.</td></tr><tr><td>매크로를 옮기면 원본 설계가 바뀌나요?</td><td>아니요. 브라우저 안의 연습 공간입니다. 실제 적용은 내려받은 Tcl을 툴에서 실행하세요.</td></tr><tr><td>원본 DEF/LEF는 어디 있나요?</td><td>보안상 원본은 올리지 않습니다. VWP에서 화면 표시에 필요한 요약 자료만 추출해 올립니다.</td></tr><tr><td>도면이 너무 느려요.</td><td><kbd>F</kbd>로 전체 보기에 돌아간 뒤 필요한 오버레이만 켜세요. 셀은 확대해야 개별로 그려집니다.</td></tr></table>
@@ -684,6 +694,7 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 <p class="res"><strong>결과</strong>내려받은 Tcl을 툴에서 실행하면 블록 외곽과 배치 좌표가 적용됩니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-08-save.gif" alt="계획 저장과 내보내기" loading="lazy" /><figcaption>그림 2-5 · 계획 저장과 내보내기 (동작)</figcaption></figure>
 </div>
+<p class="tip"><strong>최신 기능 업데이트 (2026-12 하반기) </strong><strong>Microsoft Visio(<code>.vsdx</code>) 양방향 내보내기 · 가져오기</strong>(8개 레이어 분리 · 직교 폴리곤 · 버스 커넥터 Round-trip 복원)와 <strong>비정형 수기 Visio 도면 정리 화면</strong>(Die 크기 · Macro/Pad/블록 역할 분류, 미지정 도형은 원본 배경 유지), 그리고 목표 Util · 채널 간격 기반 Sub-block 분할 · L자 Shaping 후보안을 생성하는 <strong>TOP 자동 파티셔닝</strong>이 추가되었습니다.</p>
 </section>
 <section id="dag-p6-dag-s3"><h2><span class="no">3</span>TOP AI 커맨드</h2>
 <div class="step" id="dag-p6-dag-s3-1"><h3><span class="no">3-1</span>한국어로 버스 걸러 보기 · 진단하기</h3>

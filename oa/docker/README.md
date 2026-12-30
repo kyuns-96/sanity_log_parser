@@ -41,7 +41,7 @@ common/
 
 Dockerfile의 COPY 원본은 `OA_DOCKER_DIR`에서 선택하며, **이미지 내부에는 `/opt/work/oa/docker/`로 복사**한다. 실행 명령은 `python -m oa.docker.start`를 유지한다. `oa/`는 `sanity_hosts.py`를 포함해 같은 버전의 전체 소스를 사용한다.
 
-저장소 루트를 build context로 사용한다. `Dockerfile-prod`는 프런트엔드를 **Node 20.18** 단계에서 빌드하고, OA Python 의존성과 Nginx를 실행 이미지에 준비한다. 실행 시 Nginx가 **8080**, SSO 앱이 컨테이너 내부 **127.0.0.1:8000**을 수신한다. 외부에 매핑하는 포트는 8080 하나다.
+저장소 루트를 build context로 사용한다. `Dockerfile-prod`는 프런트엔드를 **Node 20.18** 단계에서 빌드하고, OA Python 의존성·`common/`·`oa/*.py`·서브패키지(`oa/area_power/`, `oa/circuit/`, `oa/floorplan/`, `oa/integration/`, `oa/timing/`)와 Nginx를 실행 이미지에 준비한다(기본 환경변수 `SANITY_AUTH_MODE=sso`, `OA_AI_WORKER=auto`). 실행 시 Nginx가 **8080**, 단일 프로세스 `oa.sso_app`이 컨테이너 내부 **127.0.0.1:8000**을 수신한다(멀티 워커 `OA_WEB_WORKERS` 구성은 루트 `docker/Dockerfile-prod`와 `oa.serve`가 제공한다). 외부에 매핑하는 포트는 8080 하나다.
 
 ## 1. 이미지와 설정 준비
 
@@ -79,13 +79,18 @@ curl --fail http://127.0.0.1:8080/api/health
 
 화면은 `http://127.0.0.1:8080/` 또는 허용한 배포 환경 진입 주소로 접속한다. Compose는 `8080:8080`을 매핑한다. 플랫폼이 컨테이너 포트만 지정받는 경우에도 **8080**을 사용한다. 8000은 공개하지 않는다. 실행 계정은 UID/GID `10001:10001`이며, 쓰기 위치는 `/tmp`다.
 
-Nginx는 기존 OA 앱으로 `/`, `/api/*`, `/auth/*`를 전달한다. `proxy_set_header Host $http_host;`로 공개 Host와 명시된 포트를 보존하고 Origin도 원본 그대로 전달한다. Nginx와 OA의 `TrustedHostMiddleware`는 같은 `OA_ALLOWED_HOSTS`의 정확한 호스트 허용 목록을 각각 적용한다. `$host`로 포트를 생략하거나 Host를 내부 주소로 바꾸지 않는다. Origin을 소거하거나 검사를 비활성화하는 옵션은 추가하지 않는다.
+Nginx는 기존 OA 앱으로 `/`, `/api/*`, `/auth/*`를 전달하며 경로별로 요청 본문 크기(`client_max_body_size`)와 프록시 타임아웃을 차등 적용한다(`nginx-main.conf` 및 `nginx.conf`):
+- `/api/floorplan/`: `client_max_body_size 48m`, `proxy_read_timeout`·`proxy_send_timeout` **120s** (Confluence 미리보기/발행, Visio/첨부 업로드 대응)
+- `/api/workbench/`: `client_max_body_size 16m`, `proxy_read_timeout`·`proxy_send_timeout` **120s** (대용량 분류 편집·AI/회로 분석 대응)
+- 그 외 `/`: 기본 `client_max_body_size 64k`, `proxy_read_timeout`·`proxy_send_timeout` **65s**
+
+`proxy_set_header Host $http_host;`로 공개 Host와 명시된 포트를 보존하고 Origin도 원본 그대로 전달한다. Nginx와 OA의 `TrustedHostMiddleware`는 같은 `OA_ALLOWED_HOSTS`의 정확한 호스트 허용 목록을 각각 적용한다. `$host`로 포트를 생략하거나 Host를 내부 주소로 바꾸지 않는다. Origin을 소거하거나 검사를 비활성화하는 옵션은 추가하지 않는다.
 
 백엔드 접속 주소는 loopback을 유지한다. 전달된 신원/proxy 헤더로 사용자를 인증하지 않으며 `Forwarded`/`X-Forwarded-*` 소거와 OA의 `proxy_headers=False`도 유지한다. Host 보존은 TLS scheme 신뢰를 추가하지 않는다. 실제 SSO의 외부 callback URL·Secure cookie·CSRF·TLS ingress 계약은 인증 어댑터 연동 시 별도로 확인해야 한다. 이 HTTP 8080 예제가 TLS 종료나 SSO 운영 연결을 구현한 것은 아니다.
 
 SSO 변경 API는 JSON·`X-Sanity-Request: 1`을 요구하며, 제공된 Origin의 호스트·포트와 공개 Host를 비교한다. Fetch Metadata와 쿠키 SameSite는 추가 방어로 유지한다. `/auth/logout`의 Origin/Referer 검증도 유지하며 전역 헤더 삭제로 우회하지 않는다. 반영 후 정상 공개 Host·Origin의 POST, 다른 Origin·미허용 Host·잘못된 포트의 거부와 loopback health를 합성 입력으로 확인한다. 원본 설정·테스트·문서 수정은 외부 설계 AI 담당이며 배포 환경 AI는 승인된 Host 설정과 현장 검증만 수행한다.
 
-`start.py`는 Nginx와 OA 앱 두 필수 프로세스를 함께 관리하며, 조건이 충족되면 선택형 백그라운드 워커를 각 1개 프로세스씩 함께 감독한다: (1) `AREA_POWER_ENABLED=true`와 Area DB DSN/스키마가 설정된 경우(`OA_MAIL_WORKER` 기본값 `auto`, 또는 `true`) `python -m oa.mail_app` 메일 워커, (2) `SANITY_ADMIN_USER_ID`와 OA DB 설정이 있는 경우(`OA_AI_WORKER` 기본값 `auto`, 또는 `true`) OA 모델용 `python -m oa.ai_worker --site oa` 워커. 필수 프로세스(Nginx/OA 앱) 중 하나가 종료되면 다른 프로세스도 정리하고 컨테이너를 실패로 종료한다. 선택형 워커는 미연결·미설정(종료 코드 2) 시 웹 서버에 영향을 주지 않고 해당 워커만 중단되며, 일시 오류 시 지수 백오프로 재시작한다. 별도 컨테이너(`--profile mail`의 `oa-mail-worker`, `--profile ai`의 `oa-ai-worker`)로 분리 실행할 때는 `oa`에 각각 `OA_MAIL_WORKER=false`, `OA_AI_WORKER=false`를 지정한다. Docker 종료 신호는 실행 중인 모든 프로세스 그룹에 전달되며 제한 시간 후 강제 정리한다. 요청 URL/토큰이 로그로 남지 않도록 Nginx/uvicorn access log를 끈다.
+`start.py`는 Nginx와 단일 프로세스 `oa.sso_app`(멀티 워커 `OA_WEB_WORKERS`는 루트 `docker/Dockerfile-prod`의 `oa.serve` 구성에서 사용) 두 필수 프로세스를 함께 관리하며, 조건이 충족되면 선택형 백그라운드 워커를 각 1개 프로세스씩 함께 감독한다: (1) `AREA_POWER_ENABLED=true`와 Area DB DSN/스키마가 설정된 경우(`OA_MAIL_WORKER` 기본값 `auto`, 또는 `true`) `python -m oa.mail_app` 메일 워커, (2) `SANITY_ADMIN_USER_ID`와 OA DB 설정이 있는 경우(`OA_AI_WORKER` 기본값 `auto`, 또는 `true`) OA 모델용 `python -m oa.ai_worker --site oa` 워커(유휴 폴링 주기는 `OA_AI_WORKER_INTERVAL`로 1..300초 지정 가능, 기본 2초). 필수 프로세스(Nginx/OA 앱) 중 하나가 종료되면 다른 프로세스도 정리하고 컨테이너를 실패로 종료한다. 선택형 워커는 미연결·미설정(종료 코드 2) 시 웹 서버에 영향을 주지 않고 해당 워커만 중단되며, 일시 오류 시 지수 백오프로 재시작한다. 별도 컨테이너(`--profile mail`의 `oa-mail-worker`, `--profile ai`의 `oa-ai-worker`)로 분리 실행할 때는 `oa`에 각각 `OA_MAIL_WORKER=false`, `OA_AI_WORKER=false`를 지정한다. Docker 종료 신호는 실행 중인 모든 프로세스 그룹에 전달되며 제한 시간 후 강제 정리한다. 요청 URL/토큰이 로그로 남지 않도록 Nginx/uvicorn access log를 끈다.
 
 상태 확인은 Nginx→OA의 `/api/health` 경로만 검사한다. **DB·SSO·업무 권한 검증 성공을 의미하지 않는다.** 인증 어댑터 미구현 시 `/api/session`의 `AUTH_SSO_NOT_CONFIGURED`, SSO 업무 범위 미연결 시 `AUTHORIZATION_NOT_IMPLEMENTED`가 유지된다. 데모·로컬 토큰으로 자동 전환하지 않는다.
 
@@ -105,16 +110,30 @@ docker compose --env-file docker/.env \
 
 `SANITY_OA_DSN`이 설정되어 있으면 필드별 DB/TLS 설정보다 우선한다. 상세 계약은 원본 저장소의 `db/CONNECTION_HANDOFF.md`를 따른다. 이미지 빌드/시작 과정에서 DB 접속·DDL·migration·queue 수신을 자동 실행하지 않는다.
 
-## 4. 선택형 기존 분류 결과 수신 worker
+## 4. 선택형 백그라운드 워커·수신 서비스
 
-`oa-receiver`는 기본 실행에서 제외된다. DB 점검과 사용자 운영 승인 후 기존 VWP 분류 결과를 수신할 때 명시적으로 시작한다. 번들 전체 수신이나 새 workspace `CORPORATE` 작업 연결을 대신하지 않는다.
+아래 서비스들은 Compose 프로필로 분리되어 기본 `up -d oa`에서는 실행되지 않는다. DB 점검과 사용자 운영 승인 후 필요한 프로필만 명시적으로 시작한다.
+
+| 서비스 | 프로필 | 실행 명령 및 용도 |
+|---|---|---|
+| `oa-submission-receiver` | `submission`, `receiver` | `python -m oa.submission_receiver --interval 2` — V2 source 제출(`SOURCE_MANIFEST`/`SOURCE_PART`/`SOURCE_COMMIT`) 수신·검증·반영 |
+| `oa-receiver` | `receiver` | `python -m oa.main work --interval 2` — 기존 legacy VWP 분류 결과 수신 (번들 전체 수신이나 새 workspace `CORPORATE` 작업 연결 대체 아님) |
+| `oa-mail-worker` | `mail` | `python -m oa.mail_app` — 전용 OA 메일 워커 (분리 실행 시 `oa`에 `OA_MAIL_WORKER=false` 지정) |
+| `oa-ai-worker` | `ai` | `python -m oa.ai_worker --site oa --interval 2` — 전용 OA 모델 AI 워커 (분리 실행 시 `oa`에 `OA_AI_WORKER=false` 지정) |
 
 ```bash
+# V2 제출 수신기만 추가 실행
 docker compose --env-file docker/.env -f docker/compose.yaml \
-  --profile receiver up -d oa oa-receiver
+  --profile submission up -d oa oa-submission-receiver
+# V2 제출 + legacy 분류 수신기 함께 실행
+docker compose --env-file docker/.env -f docker/compose.yaml \
+  --profile receiver up -d oa oa-submission-receiver oa-receiver
+# 전용 메일 / OA AI 워커 컨테이너 분리 실행
+docker compose --env-file docker/.env -f docker/compose.yaml \
+  --profile mail --profile ai up -d oa oa-mail-worker oa-ai-worker
 ```
 
-이 서비스는 DB에 쓰므로 health 확인을 위한 테스트로 실행하지 않는다. CA가 필요하면 위와 같이 CA override도 함께 지정한다.
+이 서비스들은 DB에 쓰므로 health 확인을 위한 테스트로 실행하지 않는다. 참고로 현재 `oa/docker/compose.ca.yaml`은 `/run/sanity-ca` 바인드 마운트를 **`oa`와 `oa-receiver` 서비스에만** 정의하고 있으므로, 별도 CA가 필요한 환경에서 `oa-submission-receiver`·`oa-mail-worker`·`oa-ai-worker`를 분리 컨테이너로 실행할 때는 해당 서비스에도 CA 마운트가 적용되는지 별도 확인한다.
 
 ## 5. Compose 없이 빌드·실행
 

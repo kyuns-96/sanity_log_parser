@@ -1,6 +1,6 @@
 # Floorplan 통합 CTS · Web Clock Tree Analyzer (`DAFPCTS1` v1) 설계 및 연동 안내
 
-- 작성일: 2026-11-30 / 상태: **구현 완료** (`115`)
+- 개정: 2026-12-30 (최초 작성: 2026-11-30) / 상태: **구현 완료** (Rust 네이티브 엔진 필수 · `DAFPDLT1` CAS/Reverse Delta 지원)
 - 지원 EDA 툴: **Synopsys ICC2 / Fusion Compiler** 및 **Cadence Innovus (CCOpt)** + **DEF `+ USE CLOCK` 단독 모드**
 - 기본 Routing 저장 모드: **FULL** (Trunk/Branch + Leaf 전체 클럭 배선, `<= 3.5 MiB/part` `zlib` 컬럼형 압축)
 
@@ -10,26 +10,48 @@
 
 ```mermaid
 flowchart LR
-  subgraph VWP["VWP 로컬 전용"]
-    DEF["DEF/LEF (REGIONS+GROUPS + USE CLOCK)"] --> EX["cts_extractor.py\n(+ corporate create_cts_extractor)"]
-    EDA["ICC2/FC · Innovus CTS 덤프\n(--cts-dump / --cts-bounds)"] --> EX
-    EX --> PK["DAFPCTS1 v1\n(index + part N개, <=3.5 MiB)"]
+  subgraph VWP["VWP 로컬 전용 (Rust 네이티브 필수)"]
+    DEF["DEF/LEF (REGIONS+GROUPS + USE CLOCK)"] --> EX["cts_extractor.py · cts_merge.py\n+ _floorplan_rs (src/cts/*.rs)\n(+ corporate create_cts_extractor)"]
+    EDA["ICC2/FC · Innovus CTS 덤프\n(--cts-dump / --cts-bounds)"] --> DP["cts_dump_parser.py\n(JSON + Rust TSV)"]
+    DP --> EX
+    EX --> PK["cts_pack.py → DAFPCTS1 v1\n(index + CAS parts <=3.5 MiB\n+ DAFPDLT1 --reverse-delta)"]
   end
   subgraph Bridge["VWP-bridge"]
-    PK --> EP["POST /api/area-power/floorplans/cts-pack"]
+    PK --> EP["POST /api/area-power/floorplans/cts-pack\n(FLOORPLAN_CTS_PACK=0 토글)"]
     EP --> DB["di_design_artifact (artifact_kind='clock_tree')\n또는 임시 fp_artifact_tmp"]
   end
   subgraph OA["OA & 브라우저"]
-    DB --> API["GET /versions/{id} (cts_pack)\nGET /artifacts/{id}/content"]
+    DB --> API["GET /versions/{id} (cts_pack)\nGET /artifacts/{id}/content (Range 206)\nPOST /artifacts/slices"]
     API --> WEB["ctsPack.ts → ctsGl.ts (WebGL2)\nFloorplanCanvas + CtsAnalyzerDock + 체크리스트/Confluence"]
   end
 ```
+
+- **필수 Rust 네이티브 엔진 (`require_rust_accel()`)**: `rust/floorplan_rs/src/cts/` (`classify.rs`, `def_scan.rs`, `graph_bfs.rs`, `pack_builder.rs`, `pin_spatial.rs`, `tsv_dump.rs` → `common/floorplan/_floorplan_rs.abi3.so`)가 DEF `+ USE CLOCK` 스캔·LEF 핀 공간 매칭·클럭 트리 BFS·TSV 덤프 파싱·`DAFPCTS1` SoA 블록 인코딩을 수행합니다.
+- **모듈화된 Python 코어 (`common/floorplan/`)**:
+  - `cts_models.py`: `RawCts*` 데이터 모델, `CtsClockPolicy` / `CtsRoutingMode` 상수, `FloorplanCtsExtractor` 사내 어댑터 ABC
+  - `cts_dump_parser.py`: JSON 및 Rust TSV 덤프 파서(`parse_cts_dump_file`), Bounds 파서(`parse_cts_bounds_file`)
+  - `cts_extractor.py`: DEF/SDC 클럭 추출 파사드 및 클럭 정책(`auto` / `sdc_strict` / `include_inferred`) 처리
+  - `cts_merge.py`: EDA 덤프·사내 추출기·DEF 결과 융합 및 셀 원점→LEF 핀 좌표 보정
+  - `cts_pack.py`: `DAFPCTS1` v1 바이너리 코덱 및 Pydantic `extra="forbid"` 엄격 검증기
+- **CAS 및 Reverse Delta (`DAFPDLT1`)**: `vwp.floorplan`의 `--reverse-delta`(기본 활성)를 통해 이전 버전/ECO와 동일한 CAS 파트는 중복 전송을 생략하고, 변경된 파트·인덱스는 `DAFPDLT1` 역방향 델타로 압축 저장합니다.
+- **서버 비활성화 토글**: VWP-bridge 환경변수 `FLOORPLAN_CTS_PACK=0`(또는 `false`/`off`/`no`/`disabled`)으로 CTS 팩 수신 엔드포인트를 비활성화(HTTP 503)할 수 있습니다.
 
 ---
 
 ## 2. 데이터 및 보안 경계 (강제)
 
-- **저장 허용**: 양자화 좌표(`u16`), Depth(`u8`), 셀 역할 코드(`ROOT/BUF/INV/ICG/MUX/DIV`), Arrival/Skew/Slew(`0.1 ps` 정수), Fanout, Clock명·Skew Group명, Floorplan Bound명/타입/폴리곤, Hard Macro CLK 핀명·좌표, **Sink FF/Latch 인스턴스명**(`sink_names` front-coded 블록, 2026-12-09 승인 — `DAFPNAME` v1과 동일 경계; `sink_names`가 없는 기존 레거시 CTS 팩은 브라우저에서 `cell_name_pack` + `cell_pack` 박스 힌트로 온디맨드 자동 폴백), 클럭 넷(`+ USE CLOCK`) 배선 선분 좌표·메탈 레이어·Trunk/Leaf·NDR/Shield 플래그.
+- **저장 허용**:
+  - 양자화 좌표(`u16`), Depth(`u8`), **7종 셀 역할 코드(`u8`)**: `ROOT=0 / BUF=1 / INV=2 / ICG=3 / MUX=4 / DIV=5 / LOGIC=6`(`CTS_ROLE_LOGIC = 6`).
+  - 노드 플래그(`u8`): `reconvergent`(재수렴 분기, bit 0), `out_of_bound`(bit 1), `slew_violation`(Slew 위반, bit 2).
+  - Arrival/Skew/Slew(`0.1 ps` 정수), Fanout, Clock명·Skew Group명, Floorplan Bound명/타입/폴리곤, Hard Macro CLK 핀명·좌표.
+  - **Sink FF/Latch 인스턴스명**(`sink_names` front-coded 블록, 2026-12-09 승인 — `DAFPNAME` v1과 동일 경계; `sink_names`가 없는 기존 레거시 CTS 팩은 브라우저에서 `cell_name_pack` + `cell_pack` 박스 힌트로 온디맨드 자동 폴백).
+  - 클럭 넷(`+ USE CLOCK`) 배선 선분 좌표·메탈 레이어·Trunk/Leaf·NDR/Shield 플래그.
+  - **인덱스 메타 확장 (`CtsPackIndex`)**:
+    - `design_stage`: 단계 메타데이터(`syn`/`place`/`cts`/`route`/`eco*` 등).
+    - `clocks[]` 확장: `parent_clock_ids`(다중 부모 클럭 ID 목록), `clock_origin`(`"sdc"` | `"def"` | `"inferred_port"` | `"inferred_macro"` | `"inferred_pll"` | `"inferred_divider"` | `"inferred_source"`).
+    - `clock_sets` (`CtsClockSet`): 공유 MUX/reconvergent 서브트리의 다중 클럭 소유 그룹(`id`, `clock_ids`, `primary_clock_id`, `depth_offsets`). SoA 행을 중복 저장하지 않고 멤버 클럭별 정확한 깊이 오프셋(`depth(v, c) = base_depth(v) + offset`)을 0바이트 오버헤드로 보존합니다.
+    - `clock_policy` (`"sdc_strict"` | `"include_inferred"` | `"def_infer"`): SDC 클럭 정의가 있을 때 미선언 `+ USE CLOCK` 넷 처리 정책 기록.
+    - `unmatched_clock_nets` (`CtsUnmatchedClockSummary`): SDC에 미선언된 물리 `+ USE CLOCK` 넷의 진단 요약(TOP 포트명·Hard Macro `inst/pin`·익명 라벨 `inferred_div_#N` / `inferred_src_#N`만 허용; std-cell 리프명이나 임의 시그널 넷명은 저장 금지).
 - **절대 미저장**: 라이브러리 셀 마스터명(Vth/Drive), 일반 시그널 넷명, PG(`SPECIALNETS`), 원본 DEF/LEF/리포트 원문.
 
 ---
@@ -47,37 +69,55 @@ flowchart LR
 
 ## 4. 표준 경량 TSV/JSON 덤프 형식 (`--cts-dump`) 및 참고 EDA TCL
 
-`vwp/integration/corporate_floorplan.py:create_cts_extractor()`를 직접 구현하거나, PnR/CTS 런 종료 시 아래 표준 TSV(`.tsv` 또는 `.tsv.gz`) / JSON(`.json` 또는 `.json.gz`) 1개를 출력해 `--cts-dump`로 전달하면 **시나리오/모드(`set_case_analysis`·Clock MUX) 기준의 활성 트리·타이밍과 DEF의 FULL 클럭 배선(`+ USE CLOCK`) 및 `REGIONS`/`GROUPS`를 자동 융합·가지치기**합니다.
+`vwp/integration/corporate_floorplan.py:create_cts_extractor()`를 직접 구현하거나, PnR/CTS 런 종료 시 아래 표준 TSV(`.tsv` 또는 `.tsv.gz`, Rust `parse_cts_tsv_dump_rs` 파싱) / JSON(`.json` 또는 `.json.gz`) 1개를 출력해 `--cts-dump`로 전달하면 **시나리오/모드(`set_case_analysis`·Clock MUX) 기준의 활성 트리·타이밍과 DEF의 FULL 클럭 배선(`+ USE CLOCK`) 및 `REGIONS`/`GROUPS`를 자동 융합·가지치기**합니다.
 
 ```text
 # TOOL=fc          (icc2 | fc | innovus)
 # CORNER=ss_0p75v_125c   (또는 # SCENARIO=func_ss_0p75v_125c)
 CLOCK   <name>  <root_pin>  <root_x_um> <root_y_um> [parent_clock] [is_generated:0|1] [gen_rule:/2|mux|icg] [period_ns] [extra_sources]
-BOUND   <name>  <fence|guide|exclusive|soft|movebound>  <x0,y0,x1,y1>   [pat1,pat2]
-NODE    <id>    <parent_id> <clock> <depth> <root|buf|inv|icg|mux|div>  <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint] [slew_viol:0|1]
+BOUND   <name>  <fence|guide|exclusive|soft|movebound|region>  <x0,y0,x1,y1>   [pat1,pat2]
+NODE    <id>    <parent_id> <clock> <depth> <root|buf|inv|icg|mux|div|logic>  <x> <y> <arrival_ps> <slew_ps> <fanout> [skew_group] [bound] [inst_hint] [slew_viol:0|1]
 SINK    <parent_id> <clock> <depth> <x> <y> <arrival_ps> <slew_ps> <is_macro:0|1> [macro_inst] [pin] [skew_group] [bound] [inst_hint] [skew_ps] [is_latch:0|1] [slew_viol:0|1]
 ROUTE   <clock> <metal_layer> <depth> <x0> <y0> <x1> <y1> <width_um> <trunk:0|1> <leaf:0|1> [ndr:0|1] [shield:0|1]
 ```
 
 > - 빈 선택 컬럼은 `-` 또는 `NA`로 자리맞춤하면 자동 무시됩니다. `SINK`의 `[skew_ps]`를 생략(`-`)하면 `arrival_ps - clock_median`으로 자동 계산됩니다.
-> - `CLOCK` 행의 선택 컬럼 `[parent_clock] [is_generated] [gen_rule] [period_ns]`로 **Root Master (`M`) → Generated (`G`) → Generated (`G`)** 다단 클럭 계층을 표현합니다(ICC2/FC `get_attribute $clk master_clock` / `is_generated` / `divide_by` · Innovus `get_db clocks .master_clock`).
+> - `CLOCK` 행의 선택 컬럼 `[parent_clock] [is_generated] [gen_rule] [period_ns] [extra_sources]`(JSON에서는 다중 부모 `parent_clocks` / `master_clocks`도 지원)로 **Root Master (`M`) → Generated (`G`) → Generated (`G`)** 다단·다중 부모 클럭 계층을 표현합니다(ICC2/FC `get_attribute $clk master_clock` / `is_generated` / `divide_by` · Innovus `get_db clocks .master_clock`).
+> - `NODE` 역할은 `root`/`buf`/`inv`/`icg`/`mux`/`div` 외에 클럭 경로 상의 조합/비표준 로직 셀을 위한 **`logic`**(`CTS_ROLE_LOGIC = 6`)을 지원하며, 재수렴(`reconvergent`) 플래그는 그래프 BFS/융합 단계에서 자동 산출되고 `[slew_viol:0|1]`은 `slew_violation` 플래그로 기록됩니다.
 > - `NODE`·`SINK`의 좌표를 `0 0`으로 두어도 `inst_hint` + `pin`(또는 `inst/pin`)이 있으면 VWP가 DEF/LEF에서 정확한 물리 핀 좌표를 자동 보정합니다.
 > - **자동 융합 & Scan/DFT 브랜치 가지치기 (2가지 모드 모두 지원)**:
 >   1. **풀 덤프 모드 (`CLOCK` + `NODE` + `SINK`, `ROUTE` 생략)**: FC의 `NODE`/`SINK`(노드·싱크 `arrival_ps`·`skew_ps`·`slew_ps` 포함)를 그대로 사용하고, DEF `+ USE CLOCK` 배선 중 FC 활성 노드/싱크에 도달하는 넷만 남겨 Scan/DFT·차단된 MUX 브랜치 배선을 자동 제거합니다.
->   2. **경량 싱크 타이밍 모드 (`CLOCK` + `SINK`만 출력, `NODE`/`ROUTE` 생략)**: DEF BFS로 클럭 트리 `NODE`(`BUF`/`INV`/`ICG`/`MUX`/`DIV`)·`parent_node_id`·`ROUTE`를 복원한 뒤, FC `SINK` 목록에 있는 핀만 남기고 FC의 `arrival_ps`·`skew_ps`·`slew_ps`·`skew_group`·`is_latch`를 주입하며, Scan/DFT 전용 브랜치의 `NODE`와 `ROUTE`를 루트 방향 역추적으로 자동 제거합니다.
+>   2. **경량 싱크 타이밍 모드 (`CLOCK` + `SINK`만 출력, `NODE`/`ROUTE` 생략)**: DEF BFS로 클럭 트리 `NODE`(`BUF`/`INV`/`ICG`/`MUX`/`DIV`/`LOGIC`)·`parent_node_id`·`ROUTE`를 복원한 뒤, FC `SINK` 목록에 있는 핀만 남기고 FC의 `arrival_ps`·`skew_ps`·`slew_ps`·`skew_group`·`is_latch`를 주입하며, Scan/DFT 전용 브랜치의 `NODE`와 `ROUTE`를 루트 방향 역추적으로 자동 제거합니다.
 > - `NODE` 행의 `inst_hint`는 VWP 로컬에서 Bound 소속 대조·DEF 배선 가지치기에만 사용되고 `DAFPCTS1` 바이너리 생성 시 제거됩니다. `SINK` 행의 `inst_hint`는 `sink_names` 블록에 압축 저장되어 CTS 리뷰 UI에서 FF/Latch 인스턴스명으로 표시됩니다.
 
-### 4.1 VWP CLI 실행 예시
+### 4.1 VWP CLI 실행 예시 및 주요 옵션
+
+`vwp.floorplan`은 Area/Power · Sanity와 동일한 카탈로그 버전 식별자(`--net-ver`, `--revision`, `--layout`, `--eco-num` + `--register-version`, 또는 기등록 버전 조회용 `--version`)를 사용합니다.
 
 ```bash
 python -m vwp.floorplan \
-  --project ProjA --block GPU_SHADER --fp-ver FP_v1.2 \
+  --project ProjA --block GPU_SHADER \
+  --net-ver NET_04 --revision rev2 --layout POST --eco-num cts --register-version \
+  --tool fc \
   --def ./pnr/GPU_SHADER.post_cts.def.gz \
   --lef ./lef/tech.lef ./lef/macros.lef \
   --cts-dump ./cts/cts_export.tsv.gz \
   --cts-routing full \
+  --cts-clock-policy auto \
   --url https://vwp-bridge.internal:8081
 ```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `--cts-pack` / `--no-cts-pack` | 활성 | `DAFPCTS1` CTS 클럭 트리 팩 추출·업로드 켜기/끄기 |
+| `--cts-dump PATH` | 없음 | 로컬 EDA CTS 덤프(`JSON`/`TSV`/`.gz`) 경로 |
+| `--cts-bounds PATH` | 없음 | 추가 Floorplan Bounds(`JSON`/`TSV`/`.gz`) 경로 |
+| `--cts-routing full\|trunk\|none` | `full` | 클럭 배선 저장 범위 |
+| `--cts-clock-policy auto\|sdc_strict\|include_inferred` | `auto` | SDC 클럭 정의 존재 시 미선언 `+ USE CLOCK` 넷 처리 정책(`sdc_strict`: 미선언 넷을 `unmatched_clock_nets` 진단으로만 분리, `include_inferred`: 추론 클럭으로 승격 포함, `auto`: 정책 자동 결정) |
+| `--use-corporate-cts-extractor` | 비활성 | 사내 `vwp.integration.corporate_floorplan.create_cts_extractor()` 사용 필수화 |
+| `--dry-run-cts-pack DIR` | 없음 | 추출한 `DAFPCTS1` 인덱스/파트를 로컬 `DIR`에만 기록하고 업로드 생략 |
+| `--upload-cts-pack DIR` | 없음 | LSF 등에서 사전 생성한 `DIR`의 `DAFPCTS1` 팩을 DEF 재파싱 없이 업로드 |
+| `--reverse-delta` / `--no-reverse-delta` | 활성 | 이전 버전 대비 CAS + `DAFPDLT1` 역방향 델타 병렬 계산·업로드 |
 
 ### 4.2 참고: Synopsys ICC2 / Fusion Compiler 시나리오 기반 Export 요점 및 참고 TCL
 

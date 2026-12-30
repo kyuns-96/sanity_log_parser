@@ -8,7 +8,7 @@
 
 | 대상 | 저장 방식 | 읽기·검증 |
 |---|---|---|
-| 원본 `RAW_CHUNK` | 기존 SHA256 기반 원본 byte 조각. `raw_bytes`는 EXTENDED로 압축 허용 | 기존 전체 파일/조각 크기·SHA256 검증과 byte 동일 복원 유지 |
+| 원본 `RAW_CHUNK` | 기본(010~013): SHA256 기반 원본 byte 조각을 `raw_bytes`(EXTENDED)에 보관. 선택형 [014_compressed_raw_chunks.sql](014_compressed_raw_chunks.sql) 적용 후 신규 조각은 `payload_bytes`에 `zlib-raw-chunk-v1` 압축 보관(`raw_bytes IS NULL`, `raw_sha256 IS NULL`, `sanity_vwp_payload_storage_v2`) | 기존 전체 파일/조각 크기·SHA256 검증과 byte 동일 복원 유지(010 평문과 014 압축형 모두 호환 읽기) |
 | V2 `EVIDENCE` | 충분히 줄어드는 경우 전체 payload와 UTF-8 근거 원문을 함께 gzip 저장. JSONB에는 조회 키·codec·압축 hash·확장 크기·DB 내부 참조 보존 | payload·근거 byte를 복원하고 기존 `raw_sha256`와 대조. ID·위치·전체 fields·판정·이유 유지 |
 | `SOURCE_OUTBOX` | 정확한 전체 패킷을 gzip 저장. JSONB에는 제출·순서·message ID·collection ID·codec/hash/크기 보존 | 기존 패킷·message ID·내용 충돌 검사와 재전송 그대로 |
 | 기존 평문·작은/압축 이득 없는 payload·legacy 근거 | 기존 저장 형식 유지 | 같은 공통 reader가 평문과 압축형을 함께 읽음 |
@@ -45,12 +45,12 @@ JSONB `payload`만 직접 조회하면 압축형의 본문 전체를 얻을 수 
 ```
 
 - 실제 변환은 테이블 소유자 역할/승인 DBA만 가능하다. 제한 앱 계정은 읽기 전용 확인만 가능하고 `--apply`는 `COMPACTION_OWNER_REQUIRED`로 거부된다.
-- 후보는 봉인된 V2 source 근거와 불변 OUTBOX다. legacy 분류 근거·원본 조각·판정·개정·진행 상태는 변환하지 않는다. 원문도 압축 본문에 보존한다.
+- 후보는 봉인된 V2 source 근거와 불변 OUTBOX다. legacy 분류 근거·원본 조각(`RAW_CHUNK`)·판정·개정·진행 상태는 변환하지 않고 건너뛴다. `vwp_bridge.payload_compaction`은 `sanity_vwp_payload_storage_v1`과 014의 `sanity_vwp_payload_storage_v2`를 모두 수용하며 원문도 압축 본문에 보존한다.
 - 한 번에 한 본문을 복원하며 batch마다 ACCESS EXCLUSIVE 잠금과 별도 트랜잭션을 사용한다. 모든 논리 컬럼·ID·원문/해시·state·version·시각의 동일성을 확인한다. 실패한 현재 batch는 rollback하고 이전에 커밋된 batch는 보존한다. 재실행은 이미 변환한 행을 건너뛴다.
 - `rows_would_change`는 후보 수, `rows_changed`는 실제 변환 수다. `column_bytes_*`는 JSON 표현·압축 byte·별도 raw byte의 합이며 테이블 물리 크기가 아니다. 부분 제한은 `scan_scope=limited`로 표시한다.
 - UPDATE는 MVCC의 이전 행·인덱스 사본을 남기므로 변환 직후 디스크 사용량이 **증가할 수 있다**. 도구는 DDL·VACUUM·DELETE·TRUNCATE를 실행하지 않으며 `physical_space_reclaimed=false`를 반환한다.
 
-기존 공간을 즉시 줄이려면 DBA가 백업 복구 가능성, 쓰기 중지, 잠금 시간, 기존/새 테이블·인덱스·WAL을 수용할 여유 공간을 확인한 뒤 [별도 재작성 SQL](maintenance/repack_payload_storage.sql)을 검토한다. SQL은 전체 테이블을 다시 쓰고 인덱스를 재구성하며 커밋까지 ACCESS EXCLUSIVE를 유지한다. 원래 논리 값·hash·ID·시각은 바꾸지 않으며 컬럼 저장 속성도 유지한다. 실제 실행 시간과 추가 공간은 자료량·인프라에 따라 다르다.
+기존 공간을 즉시 줄이려면 DBA가 백업 복구 가능성, 쓰기 중지, 잠금 시간, 기존/새 테이블·인덱스·WAL을 수용할 여유 공간을 확인한 뒤 [별도 재작성 SQL](maintenance/repack_payload_storage.sql)을 검토한다. SQL은 전체 테이블을 다시 쓰고 인덱스를 재구성하며 커밋까지 ACCESS EXCLUSIVE를 유지한다. 원래 논리 값·hash·ID·시각은 바꾸지 않으며 컬럼 저장 속성도 유지한다. 실제 실행 시간과 추가 공간은 자료량·인프라에 따라 다르다. **주의:** 현재 `db/maintenance/repack_payload_storage.sql`의 사전 가드는 `sanity_vwp_payload_storage_v1`만 검사하므로(014 적용 이전 기준), `014_compressed_raw_chunks.sql`을 이미 적용해 `sanity_vwp_payload_storage_v2`로 전환된 DB에서는 그대로 실행 시 사전 가드에서 중단된다.
 
 이후 DBA가 통계를 갱신하고 실제 `pg_total_relation_size`와 main/TOAST/index, 제출 재시도·원본 복원·OA 전체 로그를 확인한다.
 

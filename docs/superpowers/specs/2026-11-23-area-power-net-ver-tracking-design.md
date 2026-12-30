@@ -1,10 +1,15 @@
 # 프로젝트 비교 2단계 — NET_VER별 자동 추적과 결과 메일
 
-2026-11-23 · 합의한 제품 동작 · 구현 대기
+2026-11-23 · 합의한 제품 동작 · **구현 완료** (역사적 2단계 설계 기록)
+
+> [!NOTE]
+> **구현 완료 및 현행 경로/정책 매핑:** 이 문서의 2단계 NET_VER 자동 추적·예상 변화 제안·블록/TOP 메일과 발송 리포트는 구현 완료되었습니다. 아래 본문은 2026-11-23 합의 원문을 보존하며, 후속 리팩터링과 정책 변경 사항은 다음과 같습니다(최신 안내: [docs/area_power/README.md](../../area_power/README.md)).
+> - **모듈 경로:** `area_power/common/` → `common/area_power/` (`common/area_power/triage/{__init__.py,selection.py,cards.py}`, `common/area_power/tracking/`), `area_power/oa/` → `oa/area_power/`, `area_power/vwp_server/` → `vwp_bridge/area_power/`
+> - **현행 UI·권한:** 비교 화면은 5개 탭(`프로젝트 현황`·`직접 비교`·`여러 버전 비교`·`발송 리포트`·`비교 이력`)으로 개편되었고 `추적 설정`은 관리자 화면으로 이동했습니다. 비교 표 기본 보기는 `단일 표`(`single`)이며, 2026-12-10 Read RBAC 정책에 따라 조회·수정 모두 배정된 프로젝트(`MEMBER`) 권한이 필요합니다.
 
 프로젝트 관리자는 비교 기준을 한 번 정하고, 블록 담당자는 평소처럼 CSV를 올린다. 필수 corner마다 검증된 데이터가 들어오면 서버가 분석한다. 블록 담당자는 자기 블록의 결과를 받고, 프로젝트 관리자와 TOP 관계자는 해당 NET_VER의 Full-chip과 모든 대상 블록을 한 통에서 본다.
 
-현재 제공하는 기능은 수동 비교, instance 매핑 승인, AI 분석 요청, 요약 메일 요청이다. 이 문서는 다음 단계의 화면과 실행 규칙을 정의한다. [현재 제품 사용법](../../../area_power/README.md) · [1단계 AI 분석 설계](2026-11-17-area-power-ai-triage-design.md)
+현재 제공하는 기능은 수동 비교, instance 매핑 승인, AI 분석 요청, 요약 메일 요청이다. 이 문서는 다음 단계의 화면과 실행 규칙을 정의한다. [현재 제품 사용법](../../area_power/README.md) · [1단계 AI 분석 설계](2026-11-17-area-power-ai-triage-design.md)
 
 ## 1. 프로젝트 비교를 열면 보이는 것
 
@@ -45,7 +50,7 @@ CSV가 없어도 블록 간 연결을 먼저 저장한다. 양쪽 데이터가 �
 
 ## 4. 무엇을 이상으로 볼 것인가
 
-2단계 자동 후보 선별의 기본 지표는 **Logic Area(`logic_area`)와 Total Power(`pwr_all_total_mw`)**다. 현재 1단계 엔진은 Total Area로 증가 후보를 찾는다. 2단계에서는 면적의 증감률과 최소 면적 조건 모두에 Logic Area를 사용한다. 주요 instance는 변화가 작아도 분석한다. 비교 표의 Area ↔ Gate Count 스위치를 바꿔도 자동 판정은 같은 Logic Area 기준을 사용한다. [현재 후보 선별 코드](../../../area_power/common/triage.py)
+2단계 자동 후보 선별의 기본 지표는 **Logic Area(`logic_area`)와 Total Power(`pwr_all_total_mw`)**다. 현재 1단계 엔진은 Total Area로 증가 후보를 찾는다. 2단계에서는 면적의 증감률과 최소 면적 조건 모두에 Logic Area를 사용한다. 주요 instance는 변화가 작아도 분석한다. 비교 표의 Area ↔ Gate Count 스위치를 바꿔도 자동 판정은 같은 Logic Area 기준을 사용한다. [현재 후보 선별 코드](../../../common/area_power/triage/selection.py)
 
 **Typical 조건과 목표 전력(mW)은 독립적으로 버전 관리한다.** 프로젝트가 대표로 쓰는 실제 corner와 mode·클록·activity 등 분석 조건을 지정한다. 대표 조건 또는 목표가 바뀌면 적용 시작 NET_VER를 기록한다.
 

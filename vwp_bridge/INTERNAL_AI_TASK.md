@@ -31,7 +31,7 @@ VWP-bridge 코드는 `vwp_bridge/`, 회사 구현은 `vwp_bridge/integration/`�
 | 해당 서버의 비공개 root `.env`/실행 환경 | 사용자가 허용한 VWP 측 기존 설정 키와 실제 값 |
 | 비공개 `artifacts/internal-handoff/vwp_bridge/` 또는 승인된 사내 폴더 | parser/SDK/접속 확인 기록 |
 
-위 목록은 [공통 허용 목록](../INTERNAL_AI_GUIDE.md)의 부분집합이다. plan provider는 VWP 담당자, SSO는 OA 담당자가 소유한다. `vwp_bridge/main.py`, `corporate_analyze.py`, `sanity_*.py`, SQL·기존 테스트는 읽기 전용이다. 공통 parser registry/검증 엔진을 교체하지 않는다.
+위 목록은 [공통 허용 목록](../INTERNAL_AI_GUIDE.md)의 부분집합이다. plan provider는 VWP 담당자, SSO는 OA 담당자가 소유한다. `vwp_bridge/main.py`, `vwp_bridge/corporate_analyze.py`, `vwp_bridge/sanity_*.py`, `vwp_bridge/area_power/`, `vwp_bridge/submission_*.py`, `vwp_bridge/concurrency.py`, `vwp_bridge/payload_compaction.py`, `common/floorplan/_floorplan_rs.abi3.so`, `rust/`, SQL·기존 테스트는 읽기 전용이다. 공통 parser registry/검증 엔진을 교체하지 않는다.
 
 **2026-10-28 수집 전용 구현:** [parser 4.1절](PARSER_INTEGRATION.md#collection-only-parser)의 `evaluation="none"`을 지원한다. 양쪽 공통 수정본을 전달받은 뒤 기존 `create_parser_registry`에서 명시적으로 등록한다. 원문 판정 유무·추출 필드·완료/건수·0건을 확인하고 원문에 있는 PASS/FAIL은 `reported`로 보존할 수 있다. `none`도 필드·원문·전체 건수 검증을 통과해야 하며 수치 정책과 함께 사용할 수 없다. 공통 상태·집계·전송·OA 준비/화면·기존 테스트는 외부 설계 AI의 COMMON-02F 구현을 사용한다. 수집 전용은 OA AI 제안·사람 확정을 생략하거나 최종 PASS를 생성하는 설정이 아니다. 예상 밖 오류는 기존 중단 규칙대로 `WAITING_FOR_EXTERNAL_AI`로 문의한다.
 
@@ -41,8 +41,8 @@ VWP-bridge 코드는 `vwp_bridge/`, 회사 구현은 `vwp_bridge/integration/`�
 2. VWP 담당자로부터 승인된 plan/snapshot과 item별 형식·의미·정답 사례를 받는다. 자료가 없으면 `FACTS_REQUIRED`다. 공개 GCA·VC LP·SpyGlass 초기 파서를 실제 회사 형식의 정답으로 간주하지 않는다.
 3. 확인된 item 한 개부터 추출 parser를 구현·등록한다. 원본 span, 끝까지 읽기, 종료/전체 건수, PASS/FAIL/UNKNOWN과 명시적 0건을 보존한다. 수치 판정은 공통 엔진에 맡긴다. parser에서 DB·모델·네트워크·shell·다른 report를 호출하지 않는다.
 4. **기존 VWP 모델 경로를 사용할 경우에만** 승인된 SDK의 입출력·timeout·한도에 맞춰 1단계 `propose(context, cases, identity_fields)`를 구현한다. 응답은 `groups`, `reason`, `reference_ids`, `group_rationales` 네 키다. 사례 0건의 초기 그룹과 사람 정정의 참고, 전체 ID 단일 배정과 `require_rationales=True` 검증을 지킨다. OA 기본 실행의 선행 조건으로 VWP SDK 완성을 요구하지 않는다.
-5. 같은 VWP 경로의 현재 2단계 `propose(context, cases)`는 선택 그룹 전체의 `conclusion`, `reason`, `reference_ids`를 반환한다. 현재 PASS/FAIL은 사람 사례 참조가 필요하지만 **목표는 사례 없는 최초 직접 근거 판정도 포함**한다. 이 차이는 COMMON-04 공통 확장으로 해결하며 가짜 참조·검사 삭제로 우회하지 않는다.
-6. SDK의 실제 입력/출력 한도, 토큰·동시성·timeout/결과 불명·요청 조회/취소 기능을 확인해 COMMON-03~05 설계 자료로 제출한다. 평균 10,000건·100,000건 이상을 wrapper 안에서 임의 절단/요약하고 전체 처리로 표시하거나 자체 worker/DB/운영 재시도 루프를 만들지 않는다.
+5. 같은 VWP 경로의 현재 2단계 `propose(context, cases)`는 선택 그룹 전체의 `conclusion`, `reason`, `reference_ids`를 반환한다. 이 legacy VWP 3필드 계약에서는 PASS/FAIL에 사람 사례 참조가 필요하며, 사례 없는 최초 직접 근거 판정은 이미 COMMON-04(`common/sanity_ai_contracts.py:validate_review_v2`)로 운영 OA 경로에 공통 구현되었다. 기존 VWP 계약을 가짜 참조·검사 삭제로 우회하지 않는다.
+6. SDK의 실제 입력/출력 한도, 토큰·동시성·timeout/결과 불명·요청 조회/취소 기능을 확인해 비식별 자료로 인계한다. OA의 대량 로그·확정 그룹·보존 본문 분할/통합 배치 실행(COMMON-05)은 [oa/BATCHED_CLUSTERING.md](../oa/BATCHED_CLUSTERING.md)로 이미 공통 구현되었다. 기존 VWP 어댑터 유지 시에도 평균 10,000건·100,000건 이상을 wrapper 안에서 임의 절단/요약하고 전체 처리로 표시하거나 자체 worker/DB/운영 재시도 루프를 만들지 않는다.
 7. 현재 토큰 없는 배포는 정확한 HTTPS Host·TLS·허용 출발 IP와 010 DB 설정·파싱 임시 용량을 확인한다. source 접수용 회사 authority는 legacy 경로를 유지할 때만 인증된 mount 계정/UID와 inbox 소유자의 안정 신원·블록 담당·승인을 연결한다. 디렉터리명이나 사용자 작성 `actor`로 인증을 대체하지 않는다. 실제 storage ID·UID·ACL/상속·rename/flush·영속 volume 조건을 현장 확인해 배포 담당자에게 인계한다.
 
 현재 두 SDK 파일은 VWP 실행 위치의 어댑터다. OA 모델용 코드는 외부 설계 AI가 OA 지점에 제공할 예정이며 VWP 어댑터를 복사하거나 망 간 OA API 호출로 바꾸지 않는다. OA 사용은 새 목표이며 기존 파일의 위치·보호 검사를 우회하는 지시가 아니다. SDK 작성 완료와 새 AI 판단/사례 검색·운영 연결 완료를 구분하고 `CORPORATE` 차단은 공통 구현 전까지 유지한다.
@@ -59,7 +59,7 @@ Q1의 [분산 수집 설계](../vwp/SOURCE_COLLECTION_DESIGN.md)는 제출 묶�
 .venv/bin/python -m common.sanity_db check --side vwp
 ```
 
-모델 URL/token/승인 SDK 설정은 VWP 서버의 승인된 비공개 환경에서만 관리한다. 기존 legacy API/CLI 키는 [VWP-bridge 설정 예제](.env.example)과 [README 6절](../README.md#6-vwp-ai-분류-루프)을 참고한다. 새 SDK 키/의존성/주입 계약이 필요하면 외부 설계 AI에게 문의한다. 실제 값이나 원문을 외부 모델 합성 mock 경로에 넣지 않는다.
+모델 URL/token/승인 SDK 설정은 VWP 서버의 승인된 비공개 환경에서만 관리한다. 기존 legacy API/CLI 키는 [VWP-bridge 설정 예제](.env.example)과 [README 실행 안내](../README.md#3-화면과-작업자-실행)를 참고한다. 새 SDK 키/의존성/주입 계약이 필요하면 외부 설계 AI에게 문의한다. 실제 값이나 원문을 외부 모델 합성 mock 경로에 넣지 않는다.
 
 ## 5. 검증과 완료 조건
 

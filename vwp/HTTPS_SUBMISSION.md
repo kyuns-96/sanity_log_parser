@@ -53,7 +53,7 @@ TLS 1.2 이상과 서버 인증서/호스트명 검증을 유지한다. API는 �
 
 TLS 재암호화가 필요하면 CLI→인그레스의 인증서/호스트 검증과 인그레스→bridge의 **서버 인증서/CA·호스트 검증**을 모두 확인한다. bridge는 이 경우 인그레스의 소켓 IP를 보므로 전용 출발 경로·허용 VWP 범위·backend 직접 접속 차단을 함께 검토한다. 원래 사용자 IP를 forwarded 헤더에서 복원해 권한으로 사용하지 않는다.
 
-또한 Host와 `/v1/submissions/...` 경로, 정확한 Content-Length, 원본 bytes/해시, 업로드 크기·timeout이 보존되는지 확인한다. 인그레스의 chunked 전환·자동 압축/해제·redirect·인증 Cookie/Authorization 주입이 현재 요청 계약과 충돌할 수 있다. 제품명이 아니라 실제 frontend/backend protocol·인증서 검증·SNAT 동작을 기준으로 판단한다. HTTP backend만 제공하는 플랫폼에는 현재 API를 그대로 배치할 수 없으며 L4 패스스루/직접 HTTPS 경로를 확보하거나 별도 공통 설계 검토가 필요하다. 이 문서가 HTTP backend나 헤더 신뢰를 새로 허용하지 않는다.
+또한 Host와 `/v1/submissions/...` 경로, 정확한 Content-Length, `PUT /files/<index>` 전송 시 `Content-Encoding: gzip` 헤더, 원본 bytes/해시, 업로드 크기·timeout이 보존되는지 확인한다. 인그레스의 chunked 전환·임의 압축 해제/재압축(`Content-Encoding: gzip` 손실)·redirect·인증 Cookie/Authorization 주입이 현재 요청 계약과 충돌할 수 있다. 제품명이 아니라 실제 frontend/backend protocol·인증서 검증·SNAT 동작을 기준으로 판단한다. HTTP backend만 제공하는 플랫폼에는 현재 API를 그대로 배치할 수 없으며 L4 패스스루/직접 HTTPS 경로를 확보하거나 별도 공통 설계 검토가 필요하다. 이 문서가 HTTP backend나 헤더 신뢰를 새로 허용하지 않는다.
 
 ### 2.2. 배포 전 peer IP/CIDR 확정
 
@@ -79,7 +79,11 @@ OA의 업데이트된 source receiver/API/UI를 먼저 배포하고 기존 SSO/O
   --tls-cert /private/tls/server.crt --tls-key /private/tls/server.key
 .venv/bin/python -m vwp_bridge.submission_worker \
   --config /etc/sanity/vwp-bridge-submit.json --interval 2
+```
 
+`vwp_bridge.submission_worker`는 `--workers`(또는 `VWP_SUBMISSION_WORKERS`)와 `--parse-workers`(또는 `VWP_PARSE_WORKERS`)로 병렬 처리 수를 조정할 수 있으며, 접수 시 `normalize_catalog_scope`로 카탈로그 scope를 정규화한다.
+
+```bash
 # VWP: 제출용 토큰 설정 없음
 sanity submit --project PROJECT_A --block CPU --net-ver NET_01 \
   --revision preA_postB-BE --layout post --eco eco02
@@ -94,7 +98,7 @@ sanity retry 11111111-1111-4111-8111-111111111111
 | 요청 | 내용 |
 |---|---|
 | `POST /v1/submissions/<UUID>` | 미확인 actor와 미확정 plan/manifest 등록. 같은 UUID의 다른 내용은 충돌 |
-| `PUT /v1/submissions/<UUID>/files/<index>` | 정확한 Content-Length의 원본 bytes. 전체 크기/SHA256가 맞아야 파일 완료 |
+| `PUT /v1/submissions/<UUID>/files/<index>` | 정확한 Content-Length의 원본 bytes(또는 비압축 원본 `>= 4,096` bytes일 때 CLI가 자동 적용하는 `Content-Encoding: gzip` 스트림). 서버가 스트리밍 해제하며 정확한 비압축 전체 크기/SHA-256이 맞아야 파일 완료 |
 | `POST /v1/submissions/<UUID>/commit` | 전체 명세/파일 검증 후 DB 원본 저장 완료 |
 | `GET /v1/submissions/<UUID>` | 수신 순번·처리 상태·OA 확인 링크. 원본 다운로드/목록 검색은 제공하지 않음 |
 
@@ -106,7 +110,7 @@ sanity retry 11111111-1111-4111-8111-111111111111
 
 ## 5. Docker
 
-`compose.yaml`에 `compose.https.yaml`을 합치고 https/submission profile을 사용한다. UID/GID 10001, 읽기 전용 root/설정/TLS, 원본용 영속 volume 없음, worker 기본 512MiB tmpfs를 유지한다. 실제 제출 전체 크기에 맞춰 `VWP_SUBMISSION_TMP_SIZE` 또는 승인된 임시 디스크를 준비한다.
+`compose.yaml`에 `compose.https.yaml`을 합치고 https/submission profile을 사용한다. UID/GID 10001, 읽기 전용 root/설정/TLS, 원본용 영속 volume 없음, worker 기본 **1024MiB (`1024m`) tmpfs**(`VWP_SUBMISSION_TMP_SIZE:-1024m`)를 유지한다. 실제 제출 전체 크기에 맞춰 `VWP_SUBMISSION_TMP_SIZE` 또는 승인된 임시 디스크를 준비한다.
 
 ```bash
 docker compose --env-file vwp_bridge/docker/.env \
@@ -114,4 +118,4 @@ docker compose --env-file vwp_bridge/docker/.env \
   --profile https --profile submission config --quiet
 ```
 
-환경변수는 `VWP_SUBMISSION_CONFIG_FILE`, `VWP_SUBMISSION_TLS_DIR`, `VWP_SUBMISSION_BIND_IP`와 기존 DB 설정이다. 기본 포트는 8443, 인증서 파일명은 server.crt/server.key다. 운영 DB/네트워크/실제 report 검증은 사내 담당자가 수행한다.
+환경변수는 `VWP_SUBMISSION_CONFIG_FILE`, `VWP_SUBMISSION_TLS_DIR`, `VWP_SUBMISSION_BIND_IP`, `VWP_SUBMISSION_HTTPS_PORT`(기본 `8443`), `VWP_SUBMISSION_TMP_SIZE`(기본 `1024m`)와 기존 DB 설정이다. 인증서 파일명은 server.crt/server.key다. 운영 DB/네트워크/실제 report 검증은 사내 담당자가 수행한다.

@@ -1,6 +1,6 @@
 # OA 담당 사내 AI 작업 지시문
 
-**2026-10-27 제출 경로:** VWP는 토큰 없이 내부 HTTPS로 접수하고, OA가 전체 source 자료를 `AWAITING_CONFIRMATION`으로 보관한다. 제공된 workbench의 **VWP 제출 확인**에서 현재 SSO OWNER가 범위를 확정해야 보고서가 공개된다. 기존 SSO·현재 블록 권한 연결을 검증하며 VWP 제출 토큰 발급기나 새 인증 SDK를 만들지 않는다. `CorporateSourceIdentity.resolve`는 기존 trusted/legacy source 경로에만 사용한다. 세부 배포 순서는 [HTTPS 안내](../vwp/HTTPS_SUBMISSION.md)를 따른다.
+**2026-10-27 제출 경로:** VWP는 토큰 없이 내부 HTTPS로 접수하고, OA가 전체 source 자료를 `AWAITING_CONFIRMATION`으로 보관한다. 제공된 workbench의 **VWP 제출 확인**에서 해당 프로젝트에 배정된 통합 **`MEMBER`**(2026-12-10 엄격 Read RBAC 기준; 기존 TOP/OWNER 배정 호환)가 범위를 확정해야 보고서가 공개된다. 기존 SSO·현재 프로젝트 멤버 권한 연결을 검증하며 VWP 제출 토큰 발급기나 새 인증 SDK를 만들지 않는다. `CorporateSourceIdentity.resolve`는 기존 trusted/legacy source 경로에만 사용한다. 세부 배포 순서는 [HTTPS 안내](../vwp/HTTPS_SUBMISSION.md)를 따른다.
 
 너는 **OA 회사 연동 담당 개발 AI**다. 이번 핵심 작업은 사내 OA의 OpenAI 호환 AI API와 판단 정답/반례를 확인해 **AI 최초 분류·그룹 판정 → 사람 정정·확정 → 다음 판단의 사례 활용**을 제공된 공통 경로에 연결하고 사내에서 검증하는 것이다. 기존 SSO·source 사용자 연결의 코드 소유권도 유지한다. 운영 추론 모델과 사내 코드를 작성하는 개발 AI는 다른 역할이다.
 
@@ -28,12 +28,14 @@ OA API·화면은 `oa/`, 회사 구현은 `oa/integration/`에 있다. Git 저�
 | `oa/integration/company_sso/` | 위 어댑터용 SDK wrapper·인증 router·전용 모의 테스트, 사용자/담당 원천 대응표 |
 | `oa/integration/corporate_mail.py` | `create_mail_sender` 본문·필요 import에서 승인된 사내 메일 client/어댑터를 명시적으로 생성 |
 | `oa/integration/company_mail/` | [메일 Protocol 계약](MAIL_INTEGRATION.md)의 회사 SDK wrapper·응답 대응. 새 테스트/fixture/mock/검증 스크립트 파일은 추가하지 않음 |
+| `oa/integration/corporate_confluence.py` | `create_confluence_publisher` 본문·필요 import에서 Create-Only(`POST` 전용) Confluence 어댑터 생성. 서명/`ConfluencePublisher` Protocol 변경·`GET`/`PUT`/`DELETE` 호출·개인 PAT 로그 기록 금지 |
+| `oa/integration/company_confluence/` | [Confluence 연동 계약](CONFLUENCE_INTEGRATION.md)의 승인된 사내 Confluence REST(`POST` 전용)·CA/TLS wrapper 구현. DB 직접 쓰기·공용 PAT 공유/대체·비밀 하드코딩·새 테스트/fixture/mock/검증 스크립트 파일 추가 금지 |
 | `oa/requirements.txt` | [가이드 3.1절](../INTERNAL_AI_GUIDE.md#31-oa-sso-고정-의존성-추가-승인--2026-10-20)에 승인된 `signxml==5.2.0`, `lxml==6.1.3`, `cryptography==50.0.2`만 없을 때 추가. 기존 다른 pin·설치 충돌은 변경하지 않고 문의 |
 | 해당 서버의 비공개 root `.env`/실행 환경 | 사용자가 허용한 OA 설정 키와 실제 값. [AI 실행 계약](AI_RUNTIME.md)의 `SANITY_OA_AI_*` 포함 |
 | `SANITY_OA_AI_CRITERIA_FILE`의 승인된 비공개 파일 | [고정 schema](AI_RUNTIME.md#3-최초-판정을-위한-확인된-점검-기준)로 담당자가 확인한 기준·개정·scope 작성. 실제 기준/정답은 사내 보관 |
 | 비공개 `artifacts/internal-handoff/oa/` 또는 승인된 사내 폴더 | OA 모델 API·한도·점검 기준·관련/무관 사례·정답/반례와 SSO/접속 확인 기록 |
 
-위 목록은 [공통 허용 목록](../INTERNAL_AI_GUIDE.md)의 부분집합이다. VWP의 plan/parser/모델 SDK 파일을 수정하지 않는다. `oa/sanity_auth.py`, workspace/업무 API·UI·DB SQL·기존 테스트·지침은 읽기 전용이다. OA 담당이라는 이유로 공통 API/store 전체를 변경할 수 없다.
+위 목록은 [공통 허용 목록](../INTERNAL_AI_GUIDE.md)의 부분집합이다. VWP의 plan/parser/모델 SDK 파일을 수정하지 않는다. `oa/sanity_auth.py`, `oa/confluence_pat_store.py`, `oa/floorplan/`, `oa/area_power/`, `oa/timing/`, `oa/circuit/`, `common/floorplan/`, workspace/업무 API·UI·DB SQL·기존 테스트·지침은 읽기 전용이다. OA 담당이라는 이유로 공통 API/store 전체를 변경할 수 없다.
 
 2026-10-20 승인된 세 SSO 의존성은 공개 공통 수정본에 포함됐다. 사내에 누락된 pin만 위 범위로 추가할 수 있으며 파일 전체의 보호 해제는 아니다. 설치·`pip check`·합성/실환경 검증은 [SSO 인계 10절](SSO_INTEGRATION.md#10-승인된-sso-의존성)을 따른다. 루트 개발용 requirements와 다른 서버의 의존성은 수정하지 않는다.
 
@@ -54,8 +56,8 @@ OA API·화면은 `oa/`, 회사 구현은 `oa/integration/`에 있다. Git 저�
 2. 실제 SSO 방식·승인 SDK/버전, 신원 검증/폐기 정책, `(issuer, subject) → user_id` 영속 매핑 저장소, 활성/비활성 기준을 확인한다. 승인된 저장소가 없으면 `FACTS_REQUIRED`로 자료를 정리하고 저장 설계를 외부 설계 AI에게 문의한다. 임의 테이블·메모리 매핑·자동 사용자 생성을 추가하지 않는다.
 3. SDK가 실제 검증한 신원으로 `VerifiedIdentity`를 반환하고 승인된 원천 조회로 `LocalUser | None`을 반환한다. 토큰 decode나 신뢰되지 않은 헤더만으로 인증 성공을 만들지 않는다. 동명이인/표시 이름 변경/다른 issuer/미연결/비활성을 구분한다.
 4. 회사 방식에서 필요한 경우에만 `company_sso/`에 로그인·콜백·로그아웃 router를 작성하고 기존 `sso_app.py` 주입 지점을 사용한다. 실제 쿠키·CSRF·redirect·TLS 조건을 확인한다. API/보안 middleware·Host·proxy 정책을 자체 변경하지 않는다.
-5. 관리자·TOP·블록 담당 배정의 권위 있는 출처, 안정 사용자/프로젝트/블록 ID, 부여·해제·비활성 반영 시점의 대응표를 준비한다. 이는 **공통 RBAC 구현을 위한 사실 자료**다. 역할을 자동 부여하거나 PoR·기존 검토를 직접 저장하지 않는다.
-6. OA DB 설정과 현장 점검 결과를 준비하고 COMMON-01·02의 운영 SSO→workbench/원천 연결 검증 자료를 외부 설계 AI에게 인계한다. 운영 workbench는 기존 `/api/session`·`/api/workbench/*`를 사용하며 합성 workspace의 `/workspace/api/session`은 별도다.
+5. 관리자·프로젝트 멤버 배정의 권위 있는 출처, 안정 사용자/프로젝트/블록 ID, 부여·해제·비활성 반영 시점의 대응표를 준비한다. 공통 RBAC(`MEMBER`, `oa/sanity_access.py`)과 운영 `/api/workbench/*` 연결은 이미 공통 코드에 구현되어 있으며, 실제 사내 SDK·배정 원천·배포 검증은 별도다. 역할을 자동 부여하거나 PoR·기존 검토를 직접 저장하지 않는다.
+6. OA DB 설정과 현장 점검 결과를 준비하고, 구현된 운영 SSO→`/api/workbench/*`·원천 연결의 실제 회사 SDK/배포 검증 자료를 외부 설계 AI에게 인계한다. 운영 workbench는 기존 `/api/session`·`/api/workbench/*`를 사용하며 합성 workspace의 `/workspace/api/session`은 별도다.
 7. source importer의 `resolve(actor)`는 신뢰한 VWP assertion의 `(issuer, subject)`를 SSO와 같은 안정 `user_id`로 조회한다. 입력 user_id만 신뢰하거나 사용자/담당을 자동 생성하지 않는다. importer가 OA의 최신 활성/블록 담당을 다시 대조하므로 실제 관리 데이터 준비를 사용자/외부 설계 AI에게 인계한다.
 
 `AUTHORIZATION_NOT_IMPLEMENTED`, `authorization_ready`·`writable` 검사를 유지한다. 회사 SDK 구현 완료로 현 테스트 계정이 회사 사용자로 전환되거나 업무 권한 연결이 완료되지 않는다. 인증 실패를 로컬 토큰/데모 사용자로 대체하지 않는다.
@@ -68,7 +70,11 @@ Q1의 [분산 수집 설계](../vwp/SOURCE_COLLECTION_DESIGN.md)에 필요한 �
 
 Area/Power 알림은 SMTP가 아닌 회사 메일 서비스에 연결한다. [MAIL_INTEGRATION.md](MAIL_INTEGRATION.md)를 읽고 `MailSender.send(MailMessage) -> MailReceipt`를 자기 회사 wrapper로 구현해 `create_mail_sender()`에서 반환한다. 실제 API·인증·발신 계정·접수/거부/불명 의미는 사내에서 확인한다. 기본 factory는 미연결 오류를 내며 공통 worker는 DB 접속·job 점유 전에 중단한다.
 
-실행 진입점은 `python -m oa.mail_app`이다. `AREA_POWER_MAIL_RECIPIENTS`와 Area DB 설정을 실행 환경에 export하며 기존 `AREA_POWER_SMTP_*`는 제거됐다. 공통 Protocol·worker·composition root·SSO·SQL·UI·의존성을 수정하지 않는다. 접수 성공은 수신/열람 보장이 아니며 결과 불명·접수 후 DB 기록 실패를 자동 재전송하지 않는다. 실제 발송·배포는 별도 사용자 승인 범위에서만 수행한다.
+실행 진입점은 `python -m oa.mail_app`이며, Docker 컨테이너(`oa.serve` 및 `oa.docker.start`)에서는 `AREA_POWER_ENABLED=true`와 Area DB 설정이 있으면 기본값 `OA_MAIL_WORKER=auto`로 `oa.mail_app`을 자동 감독 실행한다. `AREA_POWER_MAIL_RECIPIENTS`, 선택형 `AREA_POWER_DASHBOARD_URL`(결과 보기 CTA 절대 링크), 선택형 `ACCESS_MAIL_USER_DOMAIN`(권한 승인/거절 신청자 안내 메일 도메인)과 Area DB 설정을 실행 환경에 export하며 기존 `AREA_POWER_SMTP_*`는 제거됐다. 공통 Protocol·worker·composition root·SSO·SQL·UI·의존성을 수정하지 않는다. 접수 성공은 수신/열람 보장이 아니며 결과 불명·접수 후 DB 기록 실패를 자동 재전송하지 않는다. 실제 발송·배포는 별도 사용자 승인 범위에서만 수행한다.
+
+### 사내 Confluence Create-Only 연동
+
+Floorplan 리뷰의 사내 Confluence 발행은 토큰 권한 정책상 **`POST` 전용(Create-Only)**으로 동작한다. [CONFLUENCE_INTEGRATION.md](CONFLUENCE_INTEGRATION.md)를 읽고 `oa/integration/corporate_confluence.py:create_confluence_publisher()` 본문·필요 import와 `oa/integration/company_confluence/`의 승인 REST(`POST` 전용)·CA/TLS wrapper만 구현한다. `GET`/`PUT`/`DELETE` 호출, 개인 PAT 로그 출력, 공용 계정 PAT 대체, DB 직접 쓰기, `oa/confluence_pat_store.py`·`oa/floorplan/`·공통 계약 수정 및 새 테스트/fixture/mock/검증 스크립트 파일 추가는 금지한다.
 
 
 ## 4. DB 연결
@@ -92,7 +98,7 @@ Area/Power 알림은 SMTP가 아닌 회사 메일 서비스에 연결한다. [MA
 
 회사 검사 수가 0이면 어댑터 검증 미실시로 기록한다. 수정한 회사 모듈만 좁게 확인할 때는 기존 `python -m unittest discover -s oa/integration/company_sso -p 'test_*.py' -v`도 사용할 수 있다. 회사 전용 테스트와 공개 검사 결과를 구분하며 기존 시험은 수정하지 않는다. `git status --short`·`git diff --check`로 변경을 확인한다.
 
-연결/인증 개정·암호화·기본 모델·OWNER 확정의 DB 동작을 확인해야 할 때만 독립 개발 머신에서 `.venv/bin/python db/tests/run_mock.py --role oa`를 추가한다. 이 mock은 회사 구현/비공개 fixture를 제외한 공개 대표 검사이며 통합 demo·scale probe를 실행하지 않는다. VWP 원천/parser/worker·포털·통합 regression/full은 매번 반복하지 않는다.
+연결/인증 개정·암호화·기본 모델·MEMBER(기존 OWNER) 확정의 DB 동작을 확인해야 할 때만 독립 개발 머신에서 `.venv/bin/python db/tests/run_mock.py --role oa`를 추가한다. 이 mock은 회사 구현/비공개 fixture를 제외한 공개 대표 검사이며 통합 demo·scale probe를 실행하지 않는다. VWP 원천/parser/worker·포털·통합 regression/full은 매번 반복하지 않는다.
 
 - 정상·위조·만료·잘못된 issuer/audience·SDK 장애와 동명이인·이름 변경·미연결·비활성·동시 요청을 명시적 모의 client로 검증한다. 기존 시험을 수정하지 않는다.
 - 모의 검증과 사내 실제 SSO/계정 조회 검증을 나눠 보고한다. 세션 성공을 업무 API 공개·사용자 범위 검증 완료로 표시하지 않는다.
