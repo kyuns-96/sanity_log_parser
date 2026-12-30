@@ -138,16 +138,15 @@ export function CtsTargetClockPickerBody({
             Generated만 ({generatedClockIds.length})
           </button>
         )}
-        {selectedIds.length > 0 && (
-          <button
-            type="button"
-            className="fp-cts-target-qbtn is-clear"
-            onClick={() => updateSelectedIds([])}
-          >
-            <X size={11} aria-hidden="true" />
-            초기화
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={selectedIds.length === 0}
+          className="fp-cts-target-qbtn is-clear"
+          onClick={() => updateSelectedIds([])}
+        >
+          <X size={11} aria-hidden="true" />
+          초기화
+        </button>
       </div>
 
       <label className="fp-tpl-check fp-cts-target-gen-toggle">
@@ -323,20 +322,19 @@ export function CtsTargetClockMenu({
                 여러 클럭 선택 시 최장 경로 배선 &amp; Generated Point 표시
               </span>
             </div>
-            {selectedCount > 0 && (
-              <button
-                type="button"
-                className="fp-cts-target-fit-btn"
-                title="선택된 Longest Path 전체 보기"
-                onClick={() => {
-                  onFitAllPaths()
-                  setOpen(false)
-                }}
-              >
-                <Crosshair size={11} aria-hidden="true" />
-                전체 맞춤
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={selectedCount === 0}
+              className="fp-cts-target-fit-btn"
+              title="선택된 Longest Path 전체 보기"
+              onClick={() => {
+                onFitAllPaths()
+                setOpen(false)
+              }}
+            >
+              <Crosshair size={11} aria-hidden="true" />
+              전체 맞춤
+            </button>
           </div>
 
           <CtsTargetClockPickerBody

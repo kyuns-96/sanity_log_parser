@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { GitCompareArrows, LoaderCircle, RefreshCw } from 'lucide-react'
+import { ChevronDown, ChevronUp, GitCompareArrows, LoaderCircle, RefreshCw } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import type { z } from 'zod'
 import { comparisonCreatedSchema, cornerKey, format, isAreaOnlyUpload, object, request, text, uploadName, type AreaAccess, type Auth, type TrackingRecord, type TriageItem, type Upload } from './api'
-import { Badge, Button, Empty, Field, useAction } from './components/workspace'
+import { Badge, Button, Empty, useAction } from './components/workspace'
 import { Uploads } from './UploadViews'
 import { formatProjectOptionLabel, useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
@@ -18,8 +19,10 @@ import { ReportsView } from './TrackingReportsView'
 import { TrackingOverview } from './TrackingOverview'
 import { trackingOverviewSchema, type TrackingOverviewData } from './trackingApi'
 import { TriagePanel } from './TriagePanel'
+import { ActionNote } from './comparison/ActionNote'
 import { CorrespondencePanel } from './comparison/CorrespondencePanel'
 import { baselineSchema, emptySelection, groupedResults, mergeHierarchy, referenceRows, useHierarchy, type Selection, type TreeRow } from './comparison/hierarchyUtils'
+import { ResultSearchBar } from './comparison/ResultSearchBar'
 import { RunSelector } from './comparison/RunSelector'
 import { useComparisonDetail } from './comparison/useComparisonDetail'
 import { MultiVersionCompareView } from './multi/MultiVersionCompareView'
@@ -196,6 +199,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   const triageLabels = { current: runLabel(currentOwner, displayedCurrent, sideLabels.current), baseline: runLabel(beforeOwner, displayedBefore, sideLabels.baseline) }
   const marks = useMemo(() => new Map(triageItems.map(item => [item.group_id, item.verdict])), [triageItems])
   const ready = mode === 'version' ? !!selectedBefore && selectedBefore.version_id !== selectedCurrent?.version_id : !!baseline?.baseline_project_id && (!before.upload || !!selectedBefore)
+  const setupShown = setupOpen || (!comparisonId && !selectedCurrent)
   const canCompare = project.can_write && !!selectedCurrent && ready && !mappingDraft.length && (!mappingId || mappings.some(row => row.id === mappingId))
 
   function resetCorrespondence() {
@@ -496,7 +500,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
     <section className="panel comparison-workspace">
       <div className="compare-mode-bar">
         <div className="view-switch" role="group" aria-label="비교 대상">{([['project', '기준 프로젝트와 비교'], ['version', '같은 프로젝트의 다른 버전과 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={!!comparisonId} onClick={() => chooseMode(value)}>{label}</button>)}</div>
-        <small>{mode === 'version' ? '같은 블록의 다른 NET_VER·버전과 비교합니다.' : `기준 프로젝트(${baselineName})의 실행과 비교합니다.`}</small>
+        <small>{mode === 'version' ? '같은 블록의 다른 버전과 비교합니다. 계보상 이전 버전이 아니면 AI 분석에는 현재 NET_VER 메모만 적용합니다.' : `기준 프로젝트(${baselineName})의 실행과 비교합니다.`}</small>
         {currentAreaId && (
           <Button
             variant="ghost"
@@ -510,18 +514,24 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
             같은 블록 여러 버전 한 번에 비교 →
           </Button>
         )}
+        <Button variant="ghost" size="xs" aria-expanded={setupShown} disabled={!comparisonId && !selectedCurrent} onClick={() => setSetupOpen(value => !value)}>
+          {setupShown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}<StableLabel reserve="실행 선택 펼치기">{setupShown ? '실행 선택 접기' : '실행 선택 펼치기'}</StableLabel>
+        </Button>
       </div>
-      {setupOpen || (!comparisonId && !selectedCurrent) ? <div className="compare-sides">
+      {setupShown ? <div className="compare-sides">
         <RunSelector label="현재" project={project} selection={current} onChange={chooseCurrent} uploads={currentUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
-        {mode === 'version' ? <RunSelector label="기준" project={project} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} lockedBlock hint="현재와 다른 버전을 고르세요. 계보상 이전 버전이 아니면 AI 분석에는 현재 NET_VER 메모만 적용합니다." onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
+        {mode === 'version' ? <RunSelector label="기준" project={project} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} lockedBlock onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
           : savedProject && baseline?.status === 'available' ? <RunSelector label="기준" project={savedProject} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(savedProject, selection, previous))} /> : <Empty title={baseline?.status === 'unavailable' ? '기준 프로젝트 조회 불가' : '비교 기준을 저장하세요'}>현재 실행의 관측값은 기준이 없어도 볼 수 있습니다. 기준·대응이 없는 Δ/%는 unavailable입니다.</Empty>}
       </div> : !comparisonId && <p className="setup-summary">현재 {selectedCurrent ? uploadName(selectedCurrent) : '실행 미선택'} <span aria-hidden="true">↔</span> 기준 {selectedBefore ? uploadName(selectedBefore) : '실행 없음'}</p>}
-      {selectedCurrent && selectedBefore && (isAreaOnlyUpload(selectedCurrent) || isAreaOnlyUpload(selectedBefore))
-        ? <div className="notice">Area 전용 실행이 포함되어 있어 Area·Vth·Drive 지표만 비교하며 Power는 제외됩니다.</div>
-        : selectedCurrent && selectedBefore && cornerKey(selectedCurrent) !== cornerKey(selectedBefore) && <div className="notice warning">양쪽 corner가 다릅니다. Power의 비교 가능성과 조건 차이 사유를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.</div>}
-      <div className="comparison-actions" ref={resultTop}><div><h2 title="부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다.">Instance {props.gateCount ? 'Gate Count' : 'Area'} · Power</h2></div>{props.unitSwitch}{(comparisonId || selectedCurrent) && <Button variant="ghost" size="sm" aria-expanded={setupOpen} onClick={() => setSetupOpen(value => !value)}>{setupOpen ? '실행 선택 접기' : '실행 선택 펼치기'}</Button>}{comparisonId ? <><Badge value={referenceComparison && detail?.comparison.state === 'completed' ? '조회 준비 완료' : detail?.comparison.state || 'loading'} /><Button variant="outline" onClick={() => { closeComparison(); setSetupOpen(true); setTriageItems([]) }}>현재 선택으로 돌아가기</Button><Button variant="outline" disabled={detailLoading} onClick={() => setDetailRefresh(value => value + 1)}><RefreshCw size={15} />결과 갱신</Button></> : <Button disabled={action.busy || !canCompare} onClick={() => action.run(compare)}><GitCompareArrows size={16} />비교 실행</Button>}</div>
-      {!comparisonId && selectedCurrent && !selectedBefore && baseline?.status === 'available' && <p className="notice">기준 실행을 선택하지 않으면 현재 관측만 보존하고 비교 값은 unavailable로 남깁니다.</p>}
-      {!comparisonId && mappingDraft.length > 0 && <p className="notice">작성 중인 대응 {mappingDraft.length.toLocaleString()}개를 저장한 뒤 비교를 실행하세요.</p>}
+      <div className="comparison-actions" ref={resultTop}><h2 title="부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다."><StableLabel align="start" reserve="Instance Gate Count · Power">Instance {props.gateCount ? 'Gate Count' : 'Area'} · Power</StableLabel></h2>{props.unitSwitch}<div className="action-notes">
+        {(currentHierarchy.loading || beforeHierarchy.loading) && <ActionNote><LoaderCircle size={14} className="spin" />경로 조회 중…</ActionNote>}
+        {detailLoading && !referenceComparison && <ActionNote><LoaderCircle size={14} className="spin" />비교 수치 조회 중…</ActionNote>}
+        {selectedCurrent && selectedBefore && (isAreaOnlyUpload(selectedCurrent) || isAreaOnlyUpload(selectedBefore))
+          ? <ActionNote title="Area 전용 실행이 포함되어 있어 Area·Vth·Drive 지표만 비교하며 Power는 제외됩니다.">Area 전용 실행 포함 · Power 제외</ActionNote>
+          : selectedCurrent && selectedBefore && cornerKey(selectedCurrent) !== cornerKey(selectedBefore) && <ActionNote tone="warn" title="Power의 비교 가능성과 조건 차이 사유를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.">양쪽 corner가 다릅니다</ActionNote>}
+        {!comparisonId && mappingDraft.length > 0 && <ActionNote tone="warn" title="작성 중인 대응을 저장한 뒤 비교를 실행하세요.">저장하지 않은 대응 {mappingDraft.length.toLocaleString()}개</ActionNote>}
+        {!comparisonId && selectedCurrent && !selectedBefore && baseline?.status === 'available' && <ActionNote title="기준 실행을 선택하지 않으면 현재 관측만 보존하고 비교 값은 unavailable로 남깁니다.">기준 실행 미선택 · 현재 값만 저장</ActionNote>}
+      </div>{comparisonId ? <><Badge value={referenceComparison && detail?.comparison.state === 'completed' ? '조회 준비 완료' : detail?.comparison.state || 'loading'} /><Button variant="outline" onClick={() => { closeComparison(); setSetupOpen(true); setTriageItems([]) }}>현재 선택으로 돌아가기</Button><Button variant="outline" disabled={detailLoading} onClick={() => setDetailRefresh(value => value + 1)}><RefreshCw size={15} />결과 갱신</Button></> : <Button disabled={action.busy || !canCompare} onClick={() => action.run(compare)}><GitCompareArrows size={16} />비교 실행</Button>}</div>
       {comparisonId && <p className="frozen-inputs">고정 입력 · 현재 {displayedCurrent ? uploadName(displayedCurrent) : displayedCurrentId ? '선택 당시 실행' : '조회 중'} ↔ 기준 {displayedBefore ? uploadName(displayedBefore) : displayedBaselineId ? '선택 당시 실행' : '실행 없음'} · 경로 대응 {savedInput.mapping_id ? '고정 revision' : '미선택'}</p>}
       {referenceComparison && detail?.comparison.state === 'completed' && <p className="notice">비교 조회 준비 완료 · 수치는 조회할 때 계산합니다. 전체 지표의 분석이나 AI 판정이 완료된 상태가 아닙니다.</p>}
       {pending && <p className="notice"><LoaderCircle size={15} className="spin" />수치 작업 {detail.comparison.state} · 완료까지 자동 갱신합니다.</p>}
@@ -529,7 +539,6 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
       {detail?.comparison.state === 'failed' && <p className="notice error">수치 작업이 실패했습니다. 작업 상태와 입력을 확인하세요. 없는 결과를 0으로 대체하지 않습니다.</p>}
       {detailError && <div className="notice error" role="alert">{detailError}</div>}
       {[['현재', currentHierarchy.error], ['기준', beforeHierarchy.error]].filter(([, error]) => error).map(([side, error]) => <div className="notice error" role="alert" key={side}>{side} 경로 조회 실패 · {error}<Button variant="outline" onClick={() => setDetailRefresh(value => value + 1)}>경로 다시 조회</Button></div>)}
-      {(currentHierarchy.loading || beforeHierarchy.loading) && <p role="status"><LoaderCircle size={16} className="spin" />선택한 실행의 hierarchy 조회 중…</p>}
       {comparisonId && detail?.comparison.state === 'completed' && !!displayedBaselineId && referenceComparison && <TriagePanel auth={props.auth} comparisonId={comparisonId} canWrite={project.can_write} labels={triageLabels} onItems={setTriageItems} onLocate={locateItem} onOpenFloorplan={hier => {
         const params = new URLSearchParams({ page: 'floorplan', project: project.id })
         const blkId = currentBlock?.id || project.blocks.find(b => b.area_id === displayedCurrent?.block_id)?.id
@@ -540,9 +549,10 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         if (hier) params.set('hier', hier)
         void navigateDashboard(appUrl(`/?${params.toString()}`))
       }} />}
-      {referenceComparison && <form className="comparison-result-search" onSubmit={event => { event.preventDefault(); setResultQuery({ offset: 0, search: resultSearch.trim() }) }}><Field label="비교 경로 검색"><input type="search" value={resultSearch} onChange={event => setResultSearch(event.target.value)} placeholder="기준 또는 현재 instance 경로 검색" autoComplete="off" spellCheck={false} /></Field><Button type="submit" disabled={detailLoading}>검색</Button></form>}
-      {detailLoading && <p role="status"><LoaderCircle size={16} className="spin" />비교 수치 조회 중…</p>}
-      {resultPage && (flatResults || resultPage.total_groups > resultPage.limit) && <div className="comparison-result-pages"><p role="status">{resultPage.total_groups ? `${(resultPage.offset + 1).toLocaleString()}–${Math.min(resultPage.offset + resultPage.limit, resultPage.total_groups).toLocaleString()} / ${resultPage.total_groups.toLocaleString()}그룹` : '검색 조건에 맞는 경로가 없습니다.'}</p><Button variant="outline" disabled={detailLoading || resultPage.offset === 0} onClick={() => setResultQuery({ offset: Math.max(0, resultPage.offset - resultPage.limit), search: resultPage.search })}>이전</Button><Button variant="outline" disabled={detailLoading || resultPage.offset + resultPage.limit >= resultPage.total_groups} onClick={() => setResultQuery({ offset: resultPage.offset + resultPage.limit, search: resultPage.search })}>다음</Button></div>}
+      {referenceComparison && <ResultSearchBar label="비교 경로 검색" placeholder="기준 또는 현재 instance 경로 검색" value={resultSearch} onChange={setResultSearch} applied={resultQuery.search}
+        onSearch={search => setResultQuery({ offset: 0, search })} loading={detailLoading}
+        page={resultPage ? { offset: resultPage.offset, limit: resultPage.limit, total: resultPage.total_groups, unit: '그룹' } : null}
+        onPage={offset => setResultQuery({ offset, search: resultQuery.search })} />}
       {!comparisonId && selectedCurrent && selectedBefore && (
         <CorrespondencePanel
           open={correspondenceOpen}

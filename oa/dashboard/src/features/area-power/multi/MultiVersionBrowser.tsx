@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, Columns3
 import { format, formatPercent } from '../api'
 import { Button } from '../components/workspace'
 import { TableExportActions } from '../components/TableExportActions'
+import { StableLabel } from '@/components/ui/stable-label'
 import { EffectiveFormulaHint, type LiveEpsItem } from '../EffectiveFormulaHint'
 import { INSTANCE_MIN, valueWidth } from '../comparison/columnWidths'
 import { add, compare as compareFraction, display as displayFraction, divide, fraction, magnitude as absFraction, multiply, parseDecimal, subtract, type Fraction } from '../fraction'
@@ -824,7 +825,7 @@ export function MultiVersionBrowser({
               </button>
             ))}
           </div>
-          {changeMode === 'eff' && <EffectiveFormulaHint compact liveEps={liveEps} />}
+          <EffectiveFormulaHint compact liveEps={liveEps} />
         </div>
         <Button
           variant={choosing ? 'default' : 'outline'}
@@ -834,10 +835,10 @@ export function MultiVersionBrowser({
           aria-pressed={choosing}
           onClick={() => setChoosing(v => !v)}
         >
-          <Columns3 size={13} />열 선택 · {metrics.length}
+          <Columns3 size={13} /><StableLabel reserve={`열 선택 · ${MAX_COLUMNS}`}>열 선택 · {metrics.length}</StableLabel>
         </Button>
         <label className="browser-threshold" title="선택된 버전 중 최댓값 total area가 이 값보다 작은 하위 instance를 숨깁니다. 루트는 항상 표시합니다.">
-          {gateBases ? '원본 Area' : 'Area'} ≥
+          <StableLabel align="end" reserve="원본 Area ≥">{gateBases ? '원본 Area' : 'Area'} ≥</StableLabel>
           <input
             type="text"
             inputMode="decimal"
@@ -854,38 +855,32 @@ export function MultiVersionBrowser({
         </label>
         <label className="browser-check">
           <input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />
-          변화·출입만 ({changedCount})
+          <StableLabel align="start" reserve="변화·출입만 (9,999)">변화·출입만 ({changedCount.toLocaleString()})</StableLabel>
         </label>
         <Button variant="outline" size="xs" aria-pressed={maximized} onClick={() => setMaximized(v => !v)}>
           {maximized ? <><Minimize2 size={13} />원래 크기</> : <><Maximize2 size={13} />크게 보기</>}
         </Button>
-        {!flat && (
-          <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={!expanded.size}>
-            <ChevronsDownUp size={14} />모두 접기
-          </Button>
-        )}
+        <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={flat || !expanded.size}>
+          <ChevronsDownUp size={14} />모두 접기
+        </Button>
         <TableExportActions
           rowCount={rowLines.length}
           buildCopyTable={buildCopyTable}
           buildExportTable={buildExportTable}
           ariaLabel="여러 버전 비교 표 복사 및 내보내기"
         />
-        {sort.key === 'size' ? (
-          <span className="diff-count">정렬 · {gateBases ? 'Gate Count' : 'Area'} 큰 순</span>
-        ) : (
-          <Button variant="ghost" size="xs" onClick={() => setSort(defaultSort)}>
-            정렬 초기화
-          </Button>
+        <Button variant="ghost" size="xs" disabled={sort.key === 'size'} onClick={() => setSort(defaultSort)} title={`${gateBases ? 'Gate Count' : 'Area'} 큰 순으로 되돌리기`}>
+          정렬 초기화
+        </Button>
+        {gateBases && (
+          <span className={`gate-count-basis${gateBases.some(b => !b.factor) ? ' is-missing' : ''}`} role="status" title={versions.map((v, i) => `${v.tag} · ${gateBases[i]?.note || '기준 미등록'}`).join('\n')}>
+            {gateBases.some(b => !b.factor)
+              ? '일부 버전은 Area 단위 또는 공정 NAND2_D1 기준이 없어 환산할 수 없습니다'
+              : `Gate Count 환산 · ${gateBases[baselineIndex]?.note || gateBases[0]?.note || '기준 미등록'}`}
+          </span>
         )}
         <small>행을 클릭하면 상단 추이 차트가 해당 instance로 전환됩니다</small>
       </div>
-
-      {gateBases && (
-        <p className={`gate-count-basis${gateBases.some(b => !b.factor) ? ' is-missing' : ''}`} role="status">
-          <span>Gate Count 환산 · {gateBases[baselineIndex]?.note || gateBases[0]?.note || '기준 미등록'}</span>
-          {gateBases.some(b => !b.factor) && <span>일부 버전은 Area 단위 또는 공정 NAND2_D1 기준이 없어 환산할 수 없습니다.</span>}
-        </p>
-      )}
 
       {choosing && (
         <div className="column-chooser" role="group" aria-label="표시할 지표">

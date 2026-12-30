@@ -144,7 +144,8 @@ export function ComparisonHistoryView({
           <p className="muted">검색 조건에 맞는 비교 이력이 없습니다.</p>
         ) : (
           <div className="table-scroll">
-            <table>
+            <table className="history-table">
+              <colgroup><col /><col /><col /><col /><col /><col /></colgroup>
               <thead>
                 <tr>
                   <th>실행 시각</th>

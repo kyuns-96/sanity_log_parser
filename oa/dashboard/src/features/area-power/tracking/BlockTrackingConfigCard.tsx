@@ -257,31 +257,29 @@ export function BlockTrackingConfigCard({
                 <option value="previous_version">같은 프로젝트의 이전 버전</option>
               </select>
             </Field>
-            {blockKind === 'previous_project' && (
-              <Field label="기준 블록">
-                <select
-                  value={baselineBlockId}
-                  disabled={!project.can_write || !baselineProject}
-                  onChange={e => {
-                    const nextBlkId = e.target.value
-                    setBaselineBlockId(nextBlkId)
-                    const nextBlk = baselineProject?.blocks.find(b => b.area_id === nextBlkId)
-                    const porVer = nextBlk?.por?.version_id
-                      ? nextBlk.versions.find(v => v.id === nextBlk.por?.version_id && Boolean(v.area_id))
-                      : undefined
-                    setBaselineNetVer(porVer?.net_ver || '')
-                    setBaselineRevKey(porVer ? revisionGroupKey(porVer) : '')
-                    setBaselineVersionId(porVer?.area_id || '')
-                    setApprovedBaselines({})
-                  }}
-                >
-                  <option value="">기준 블록 선택</option>
-                  {(baselineProject?.blocks || []).filter(b => Boolean(b.area_id)).map(b => (
-                    <option key={b.area_id!} value={b.area_id!}>{b.name}</option>
-                  ))}
-                </select>
-              </Field>
-            )}
+            <Field label="기준 블록">
+              <select
+                value={blockKind === 'previous_version' ? '' : baselineBlockId}
+                disabled={!project.can_write || !baselineProject || blockKind === 'previous_version'}
+                onChange={e => {
+                  const nextBlkId = e.target.value
+                  setBaselineBlockId(nextBlkId)
+                  const nextBlk = baselineProject?.blocks.find(b => b.area_id === nextBlkId)
+                  const porVer = nextBlk?.por?.version_id
+                    ? nextBlk.versions.find(v => v.id === nextBlk.por?.version_id && Boolean(v.area_id))
+                    : undefined
+                  setBaselineNetVer(porVer?.net_ver || '')
+                  setBaselineRevKey(porVer ? revisionGroupKey(porVer) : '')
+                  setBaselineVersionId(porVer?.area_id || '')
+                  setApprovedBaselines({})
+                }}
+              >
+                <option value="">{blockKind === 'previous_version' ? '같은 블록' : '기준 블록 선택'}</option>
+                {(baselineProject?.blocks || []).filter(b => Boolean(b.area_id)).map(b => (
+                  <option key={b.area_id!} value={b.area_id!}>{b.name}</option>
+                ))}
+              </select>
+            </Field>
             <Field label="기준 NET_VER">
               <select
                 value={baselineNetVer}

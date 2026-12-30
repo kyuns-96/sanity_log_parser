@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
 import { allRecords, allUploads, object, request, revision, text, type Auth, type TrackingRecord, type Upload } from './api'
@@ -228,7 +229,7 @@ export function AreaTrackingAdmin() {
               )}
               {project && areaProjectId && (
                 <Button variant="outline" size="sm" disabled={trackingLoading || !project.can_write} onClick={() => setBaselineEditing(v => !v)}>
-                  {baselineEditing ? '기준 닫기' : '기준 · 공정 · TOP 변경'}
+                  <StableLabel reserve="기준 · 공정 · TOP 변경">{baselineEditing ? '기준 닫기' : '기준 · 공정 · TOP 변경'}</StableLabel>
                 </Button>
               )}
               <Button variant="outline" size="sm" disabled={workspaceLoading || trackingLoading} onClick={() => setRefreshTick(v => v + 1)}>

@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom/client'
 import DashboardNavigation from '@/features/atlas/DashboardNavigation'
 import { ToastHost } from '@/components/ui/toast'
 import { initializeColorMode } from '@/lib/colorMode'
+import { holdScrollPosition } from '@/lib/holdScroll'
 import { appPathname, appUrl } from '@/lib/appUrl'
 import 'pretendard/dist/web/variable/pretendardvariable.css'
 import '@/styles/global-shell.css'
@@ -24,6 +25,7 @@ const App = React.lazy(() => import('@/features/review/BundleReviewApp'))
 const Workspace = React.lazy(() => import('@/features/workspace/Workspace'))
 document.documentElement.classList.add('studio-system')
 initializeColorMode()
+holdScrollPosition(document.getElementById('root')!)
 
 if (['/workspace', '/workspace/'].includes(entryApplicationPath())) {
   const target = new URL(appUrl('/'), location.origin)

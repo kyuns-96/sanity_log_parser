@@ -140,11 +140,9 @@ export function CtsAnalyzerDock({
               {linkedLayoutLabel}
             </span>
           )}
-          {m.hasFilters && (
-            <button type="button" className="fp-cts-reset-btn" onClick={m.resetAllFilters}>
-              <RotateCcw size={11} aria-hidden="true" />해제
-            </button>
-          )}
+          <button type="button" disabled={!m.hasFilters} className="fp-cts-reset-btn" onClick={m.resetAllFilters}>
+            <RotateCcw size={11} aria-hidden="true" />해제
+          </button>
         </div>
 
         {(store.index.corner || m.headerStat) && (

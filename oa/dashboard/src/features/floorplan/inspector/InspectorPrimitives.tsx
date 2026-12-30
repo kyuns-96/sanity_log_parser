@@ -189,9 +189,10 @@ export function SelectedModulesPaintBar({
         )}
       </div>
       <div className="fp-insp-paint-ops">
-        {allowExtendedControls && selectedModules.length >= 2 && (
+        {allowExtendedControls && (
           <button
             type="button"
+            disabled={selectedModules.length < 2}
             className="fp-cell-bar-btn"
             title="선택한 모듈들을 서로 다른 고대비 색으로 한꺼번에 색칠"
             onClick={() =>

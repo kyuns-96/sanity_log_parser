@@ -284,28 +284,26 @@ export function CmuBoundWorkbench({
           </span>
         </span>
         <div className="fp-cmu-bound-head-actions">
-          {userBounds.length > 0 && (
-            <button
-              type="button"
-              className={`fp-chip-toggle${showViolations ? ' is-on' : ''}`}
-              aria-pressed={showViolations}
-              title="Bound 밖으로 이탈한 대상 셀·매크로 영역 강조"
-              onClick={() => onShowViolationsChange(!showViolations)}
-            >
-              이탈 강조
-            </button>
-          )}
-          {userBounds.length > 1 && (
-            <button
-              type="button"
-              className="fp-chk-cap-btn"
-              title="등록된 전체 Bound Command 복사"
-              onClick={() => void copyText('__all__', allCommandsText)}
-            >
-              {copiedId === '__all__' ? <Check size={11} /> : <Copy size={11} />}
-              <StableLabel reserve="복사됨">{copiedId === '__all__' ? '복사됨' : '전체'}</StableLabel>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={userBounds.length === 0}
+            className={`fp-chip-toggle${showViolations ? ' is-on' : ''}`}
+            aria-pressed={showViolations}
+            title="Bound 밖으로 이탈한 대상 셀·매크로 영역 강조"
+            onClick={() => onShowViolationsChange(!showViolations)}
+          >
+            이탈 강조
+          </button>
+          <button
+            type="button"
+            disabled={userBounds.length < 2}
+            className="fp-chk-cap-btn"
+            title="등록된 전체 Bound Command 복사"
+            onClick={() => void copyText('__all__', allCommandsText)}
+          >
+            {copiedId === '__all__' ? <Check size={11} /> : <Copy size={11} />}
+            <StableLabel reserve="복사됨">{copiedId === '__all__' ? '복사됨' : '전체'}</StableLabel>
+          </button>
         </div>
       </div>
 
@@ -394,21 +392,20 @@ export function CmuBoundWorkbench({
               FC <code>create_bound</code> · Innovus <code>createFence/Guide/InstGroup/setObjFPlanBox</code>
             </small>
             <div className="fp-cmu-cmd-submit">
-              {commandText.trim() && (
-                <button
-                  type="button"
-                  className="fp-icon-btn"
-                  aria-label="입력 비우기"
-                  title="입력 비우기"
-                  onClick={() => {
-                    setCommandText('')
-                    setDiagnostics([])
-                    setStatusBanner('')
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!commandText.trim()}
+                className="fp-icon-btn"
+                aria-label="입력 비우기"
+                title="입력 비우기"
+                onClick={() => {
+                  setCommandText('')
+                  setDiagnostics([])
+                  setStatusBanner('')
+                }}
+              >
+                <X size={12} />
+              </button>
               <Button
                 size="sm"
                 variant="outline"
