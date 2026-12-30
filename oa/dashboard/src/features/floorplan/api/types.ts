@@ -363,6 +363,92 @@ const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
 export const DEFAULT_TOP_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
 export const DEFAULT_SUBBLOCK_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
 
+export interface CellCompositionVth {
+  classified_pct?: number
+  lvt_all_pct?: number
+  lvt_pct?: number
+  rvt_pct?: number
+  hvt_pct?: number
+  slvt_pct?: number
+  lvt_llp_pct?: number
+  rvt_llp_pct?: number
+  hvt_llp_pct?: number
+  slvt_llp_pct?: number
+}
+
+export interface CellCompositionDrive {
+  classified_pct?: number
+  sub1x_pct?: number
+  d1_d3_pct?: number
+  d4_plus_pct?: number
+  d8_plus_pct?: number
+}
+
+export interface CellCompositionBucket {
+  count: number
+  area_um2: number | null
+  pct_of_std: number | null
+  pct_of_total_cell: number | null
+  pct_of_die: number | null
+  vth?: CellCompositionVth
+  drive?: CellCompositionDrive
+}
+
+export interface CellCompositionDenominators {
+  std_cell_area_um2: number
+  macro_area_um2: number
+  total_cell_area_um2: number
+  die_area_um2: number
+}
+
+export interface CellCompositionModuleRow {
+  path: string
+  name: string
+  depth: number
+  cell_count: number
+  cell_area_um2: number
+  comb_count: number
+  comb_area_um2: number
+  ff_count: number
+  ff_area_um2: number
+  lat_count: number
+  lat_area_um2: number
+  clk_count: number
+  clk_area_um2: number
+  seq_count: number
+  seq_area_um2: number
+  comb_area_pct: number | null
+  ff_area_pct: number | null
+  seq_area_pct: number | null
+  clk_area_pct: number | null
+  share_of_block_std_pct: number | null
+  share_of_block_ff_pct: number | null
+  comb_lvt_pct?: number | null
+  ff_lvt_pct?: number | null
+  comb_d4_plus_pct?: number | null
+  ff_d4_plus_pct?: number | null
+}
+
+export interface FloorplanCellCompositionData {
+  fp_version_id: string
+  source: 'scene_and_index' | 'scene_stats' | 'cell_pack_scan' | 'scene_counts_only'
+  has_area_breakdown: boolean
+  has_clock_split: boolean
+  has_attr_breakdown: boolean
+  denominators: CellCompositionDenominators
+  totals: {
+    comb: CellCompositionBucket
+    ff: CellCompositionBucket
+    lat: CellCompositionBucket
+    clk: CellCompositionBucket
+    seq: CellCompositionBucket
+    all: CellCompositionBucket
+  }
+  modules: CellCompositionModuleRow[]
+  total_modules?: number
+  hier_depth: number
+}
+
 export interface MetricSlice {
   area: Record<string, string | number | null | undefined>
   vth: Record<string, string | number | null | undefined>
@@ -370,6 +456,12 @@ export interface MetricSlice {
     drv_sub1x_pct?: string | number | null
     drv_d1_d3_pct?: string | number | null
     drv_d4_plus_pct?: string | number | null
+    comb_sub1x_pct?: string | number | null
+    comb_d1_d3_pct?: string | number | null
+    comb_d4_plus_pct?: string | number | null
+    seq_sub1x_pct?: string | number | null
+    seq_d1_d3_pct?: string | number | null
+    seq_d4_plus_pct?: string | number | null
     bins?: Record<string, string | number>
   }
   power?: {
@@ -381,6 +473,18 @@ export interface MetricSlice {
     sram_mw?: string | number | null
     io_mw?: string | number | null
     others_mw?: string | number | null
+    comb_mw?: string | number | null
+    comb_internal_mw?: string | number | null
+    comb_switching_mw?: string | number | null
+    comb_leakage_mw?: string | number | null
+    seq_mw?: string | number | null
+    seq_internal_mw?: string | number | null
+    seq_switching_mw?: string | number | null
+    seq_leakage_mw?: string | number | null
+    cts_mw?: string | number | null
+    cts_internal_mw?: string | number | null
+    cts_switching_mw?: string | number | null
+    cts_leakage_mw?: string | number | null
   }
 }
 

@@ -19,7 +19,7 @@ import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from '../netRoute
 import { NetRouteOverlayPanel } from '../NetRouteOverlayPanel'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from '../pinPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary, type RoutingViewportRenderResult } from '../routingPack'
-import { type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
+import { type DensityMapMode, type DriveFocusBucket, type HeatmapCellScope, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { type ResolvedPtTimingPath } from '../ptTiming'
 import type { CellNamePackStore, ResolvedCellNameEntry } from '../cellNamePack'
@@ -365,6 +365,9 @@ export interface FloorplanStageOverlaysProps {
   gpuHeatmapKind?: CellGpuHeatmapKind
   routingRenderInfo?: RoutingViewportRenderResult | null
   selectDensityMap: (next: DensityMapMode) => void
+  hasKindRatioData?: boolean
+  heatmapCellScope?: HeatmapCellScope
+  setHeatmapCellScope?: import("react").Dispatch<import("react").SetStateAction<HeatmapCellScope>>
   hasVtData: boolean
   hasDriveData: boolean
   canPersistTargetLvt: boolean
@@ -754,6 +757,9 @@ export function FloorplanStageOverlays({
   gpuHeatmapKind = 'none',
   routingRenderInfo = null,
   selectDensityMap,
+  hasKindRatioData = false,
+  heatmapCellScope = 'all',
+  setHeatmapCellScope,
   hasVtData,
   hasDriveData,
   canPersistTargetLvt,
@@ -1667,6 +1673,11 @@ export function FloorplanStageOverlays({
           gpuHeatmapKind={gpuHeatmapKind}
           routingRenderInfo={routingRenderInfo}
           selectDensityMap={selectDensityMap}
+          hasKindRatioData={hasKindRatioData}
+          heatmapCellScope={heatmapCellScope}
+          setHeatmapCellScope={setHeatmapCellScope}
+          hasCellScopeSplit={Boolean(cellPackStore?.hasCellKinds || cellPackStore?.hasKindRaster)}
+          hasClockScopeSplit={Boolean(cellPackStore?.hasCellAttrs || cellPackStore?.hasKindRaster)}
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}
           canPersistTargetLvt={canPersistTargetLvt}

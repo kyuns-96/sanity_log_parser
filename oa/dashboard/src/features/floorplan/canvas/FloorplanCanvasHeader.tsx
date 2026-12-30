@@ -8,7 +8,7 @@ import { CtsTargetClockMenu } from './CtsTargetClockMenu'
 import { type PinColorMode } from '../pinGl'
 import type { PinPackStore } from '../pinPack'
 import { type RoutingPackStore } from '../routingPack'
-import { DENSITY_MAP_META, DRIVE_FOCUS_META, formatVtPct, isDriveDensityMapMode, isPowerDensityMapMode, isPpaDeltaMapMode, isVtDensityMapMode, isVtLvtFocus, VT_DETAIL_CLASS_MAP, type DensityMapMode, type DriveFocusBucket } from '../densityMap'
+import { DENSITY_MAP_META, DRIVE_FOCUS_META, HEATMAP_CELL_SCOPE_LABELS, formatVtPct, isDriveDensityMapMode, isKindRatioDensityMapMode, isPowerDensityMapMode, isPpaDeltaMapMode, isVtDensityMapMode, isVtLvtFocus, VT_DETAIL_CLASS_MAP, type DensityMapMode, type DriveFocusBucket, type HeatmapCellScope } from '../densityMap'
 import { type RulerItem } from '../rulerGeometry'
 import { type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import { DENSITY_MODE_ORDER, type ActiveChecklistBanner, type CanvasLayerKey, type CanvasTool, type LayerKey, type ViewerTabItem } from './types'
@@ -108,6 +108,8 @@ export interface FloorplanCanvasHeaderProps {
   scene: FloorplanScene
   colorBy: ColorBy
   onColorByChange: (next: ColorBy) => void
+  hasKindRatioData?: boolean
+  heatmapCellScope?: HeatmapCellScope
   hasVtData: boolean
   hasDriveData: boolean
   hasPowerData?: boolean
@@ -222,6 +224,8 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
   scene,
   colorBy,
   onColorByChange,
+  hasKindRatioData = false,
+  heatmapCellScope = 'all',
   hasVtData,
   hasDriveData,
   hasPowerData = false,
@@ -715,13 +719,14 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                     <div className="fp-layer-menu-label">Heatmap (하나만 선택)</div>
                     {DENSITY_MODE_ORDER.map(mode => {
                       const meta = DENSITY_MAP_META[mode]
+                      const kindMissing = isKindRatioDensityMapMode(mode) && !hasKindRatioData
                       const vtMissing = isVtDensityMapMode(mode) && !hasVtData
                       const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
                       const powerMissing = isPowerDensityMapMode(mode) && !hasPowerData
                       const areaDeltaMissing = mode === 'ppa_area_delta' && !hasPpaAreaDelta
                       const powerDeltaMissing = mode === 'ppa_power_delta' && !hasPpaPowerDelta
                       const routingMissing = mode === 'routing_density' && !hasRoutingPack
-                      const missing = vtMissing || driveMissing || powerMissing || areaDeltaMissing || powerDeltaMissing
+                      const missing = kindMissing || vtMissing || driveMissing || powerMissing || areaDeltaMissing || powerDeltaMissing
                       const label = mode === 'routing_density' && hasRoutingPack
                         ? `Routing Density (${routingGridCols}×${routingGridRows})`
                         : `${meta.label}${missing ? ' (없음)' : ''}`
@@ -732,17 +737,19 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                           checked={!densityDeltaOn && densityMap === mode}
                           disabled={missing || routingMissing}
                           title={
-                            vtMissing
-                              ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
-                              : driveMissing
-                                ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
-                                : powerMissing
-                                  ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
-                                  : (areaDeltaMissing || powerDeltaMissing)
-                                    ? 'Area · Power 비교 결과 연결 시 표시됩니다'
-                                    : mode === 'routing_density' && hasRoutingPack
-                                      ? `고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어) · 켜면 CTS가 꺼집니다`
-                                      : undefined
+                            kindMissing
+                              ? 'DAFPCELL v2/v3 셀 종류 데이터가 필요합니다'
+                              : vtMissing
+                                ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
+                                : driveMissing
+                                  ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                                  : powerMissing
+                                    ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
+                                    : (areaDeltaMissing || powerDeltaMissing)
+                                      ? 'Area · Power 비교 결과 연결 시 표시됩니다'
+                                      : mode === 'routing_density' && hasRoutingPack
+                                        ? `고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어) · 켜면 CTS가 꺼집니다`
+                                        : undefined
                           }
                           onClick={() => pickHeatmap(mode)}
                           swatch={<DensitySwatch mode={mode} />}
@@ -866,7 +873,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
           </Popover.Portal>
         </Popover.Root>
 
-        {(densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength' || isPowerDensityMapMode(densityMap) || isPpaDeltaMapMode(densityMap)) && !ctsActive && (
+        {(densityMap === 'cell_fc' || densityMap === 'cell_kind_ratio' || densityMap === 'vt_ratio' || densityMap === 'drive_strength' || isPowerDensityMapMode(densityMap) || isPpaDeltaMapMode(densityMap)) && !ctsActive && (
           <div className="fp-density-chip" title={`${DENSITY_MAP_META[densityMap].label} 활성 중 — 클릭하여 끄기`}>
             <DensitySwatch mode={densityMap} />
             <span>
@@ -888,6 +895,9 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                       ? `${DRIVE_FOCUS_META[densityMapResult.driveBreakdown.focusBucket].shortLabel} · 평균 ${densityMapResult.driveBreakdown.meanDriveX.toFixed(1)}x${densityMapResult.driveBreakdown.excludeClock ? ' · Logic' : ''}`
                       : DRIVE_FOCUS_META[driveFocusBucket].shortLabel)
                   : DENSITY_MAP_META[densityMap].shortLabel}
+              {heatmapCellScope !== 'all' && (densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength')
+                ? ` · ${HEATMAP_CELL_SCOPE_LABELS[heatmapCellScope]}`
+                : ''}
               {(isVtDensityMapMode(densityMap) || isDriveDensityMapMode(densityMap)) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
             </span>
             <button type="button" className="fp-preset-x" aria-label="Heatmap 끄기" onClick={() => selectDensityMap('off')}>

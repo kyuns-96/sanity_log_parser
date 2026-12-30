@@ -288,7 +288,7 @@ DEFAULT_OBSERVED = ('total_area', 'pwr_all_total_mw')
 OBSERVABLE = tuple(
     metric
     for metric in METRICS
-    if metric in DEFAULT_OBSERVED + EAGER_OBSERVED_KEYS + OBSERVED_EXTRA + ('cts_area_pct',) + VTH_GROUP_METRICS + DRIVE_GROUP_METRICS + STD_UTIL_METRICS
+    if metric in DEFAULT_OBSERVED + EAGER_OBSERVED_KEYS + OBSERVED_EXTRA + ('cts_area_pct', 'comb_area_pct', 'seq_area_pct') + VTH_GROUP_METRICS + DRIVE_GROUP_METRICS + STD_UTIL_METRICS
 )
 MAX_OBSERVED = 16
 

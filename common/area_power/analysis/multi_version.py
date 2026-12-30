@@ -423,8 +423,20 @@ def multi_version_observations(
                             series.append(None)
                         elif metric == "std_util_pct":
                             series.append(meas.total_util_pct)
-                        else:
+                        elif metric == "std_self_util_pct":
                             series.append(meas.self_util_pct)
+                        elif metric == "fp_comb_util_pct":
+                            series.append(meas.comb_util_pct)
+                        elif metric == "fp_ff_util_pct":
+                            series.append(meas.ff_util_pct)
+                        elif metric == "fp_comb_area":
+                            series.append(meas.comb_area_um2)
+                        elif metric == "fp_ff_area":
+                            series.append(meas.ff_area_um2)
+                        elif metric == "fp_ff_area_pct":
+                            series.append(meas.ff_area_share_pct)
+                        else:
+                            series.append(None)
                 elif metric in POWER:
                     for parsed, is_present in zip(ordered_parsed, present):
                         if not is_present or not getattr(parsed, "has_power", True):

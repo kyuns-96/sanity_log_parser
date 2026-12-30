@@ -4,6 +4,7 @@
  */
 
 import type { CellPackStore } from '../cellPack'
+import type { HeatmapCellScope } from '../densityMap'
 import type { FloorplanMetricsData, FloorplanPpaContext, FloorplanScene } from '../floorplanApi'
 import {
   DRIVE_BIN_WEIGHTS,
@@ -290,6 +291,7 @@ export interface DriveComputeOptions {
   compareCellPackStore?: CellPackStore | null
   vtTargetLvtPct?: number | null
   ppaContext?: FloorplanPpaContext | null
+  cellScope?: HeatmapCellScope
 }
 
 /** Thermal infrared ramp for default High-Drive Power-Load view (transparent low-drive -> warm amber -> hot crimson). */

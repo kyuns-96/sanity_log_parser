@@ -20,7 +20,7 @@ import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
-import { type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanCellCompositionData, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import type {
   InstanceStdUtilResult,
@@ -36,6 +36,7 @@ export interface UseFloorplanCommandHostParams {
   selectedFpId: string
   primaryContextText: string
   detail: FloorplanVersionDetail | null
+  cellComposition?: FloorplanCellCompositionData | null
   cellPackStore: CellPackStore | null
   cellNamePackStore: CellNamePackStore | null
   pinPackStore: PinPackStore | null
@@ -296,6 +297,7 @@ export function useFloorplanCommandHost({
   selectedFpId,
   primaryContextText,
   detail,
+  cellComposition = null,
   cellPackStore,
   cellNamePackStore,
   pinPackStore,
@@ -517,6 +519,7 @@ export function useFloorplanCommandHost({
     contextText: primaryContextText,
     scene: detail?.scene || null,
     metrics: detail?.metrics || null,
+    cellComposition,
     cellPackStore,
     cellNamePackStore,
     pinPackStore,

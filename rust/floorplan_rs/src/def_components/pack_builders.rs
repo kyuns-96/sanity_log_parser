@@ -4,10 +4,11 @@ use rayon::ThreadPool;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cell_pack_rs::{
-    compute_attr_raster_dims, compute_drive_raster_blocks_pub, compute_node_coverage_pub,
-    compute_vt_raster_blocks_pub, encode_cell_name_hier_tree_pub, encode_chunk_cell_and_pins_pub,
-    encode_chunk_cell_only_pub, encode_one_cell_name_block, EncodedCellNameBlock, NameCoordSlice,
-    COVERAGE_LONG_SIDE,
+    compute_attr_raster_dims, compute_drive_raster_blocks_pub, compute_kind_attr_raster_dims,
+    compute_kind_drive_raster_blocks_pub, compute_kind_raster_blocks_pub,
+    compute_kind_vt_raster_blocks_pub, compute_node_coverage_pub, compute_vt_raster_blocks_pub,
+    encode_cell_name_hier_tree_pub, encode_chunk_cell_and_pins_pub, encode_chunk_cell_only_pub,
+    encode_one_cell_name_block, EncodedCellNameBlock, NameCoordSlice, COVERAGE_LONG_SIDE,
 };
 use crate::pack_encoders::encode_pmk_raw_block;
 use crate::util::{
@@ -27,7 +28,7 @@ use super::{
 pub(super) struct CellPackBuiltRs {
     pub(super) format_version: u16,
     pub(super) size_table_dbu: Vec<(i64, i64)>,
-    pub(super) nodes: Vec<(usize, i32, String, String, usize, usize, f64, usize, usize)>,
+    pub(super) nodes: Vec<(usize, i32, String, String, usize, usize, f64, usize, usize, f64, f64, usize, f64)>,
     pub(super) raster: (usize, usize),
     pub(super) pixel_um: f64,
     pub(super) cov_blocks: Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
@@ -43,12 +44,34 @@ pub(super) struct CellPackBuiltRs {
         Vec<String>,
         Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
     )>,
+    pub(super) kind_raster: Option<(
+        (usize, usize),
+        f64,
+        Vec<String>,
+        Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
+    )>,
+    pub(super) kind_vt_raster: Option<(
+        (usize, usize),
+        f64,
+        Vec<String>,
+        Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
+    )>,
+    pub(super) kind_drive_raster: Option<(
+        (usize, usize),
+        f64,
+        Vec<String>,
+        Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
+    )>,
     pub(super) chunk_entries: Vec<(usize, u16, u16, usize, usize, usize, usize)>,
     pub(super) parts: Vec<(usize, Vec<u8>, String)>,
     pub(super) total_cells: usize,
     pub(super) total_area: f64,
     pub(super) total_ff: usize,
     pub(super) total_lat: usize,
+    pub(super) total_ff_area: f64,
+    pub(super) total_lat_area: f64,
+    pub(super) total_clk: usize,
+    pub(super) total_clk_area: f64,
     pub(super) pin_chunk_entries: Vec<(usize, u16, u16, usize, usize, usize, usize)>,
     pub(super) pin_parts: Vec<(usize, Vec<u8>, String)>,
     pub(super) pin_mapped_cells: usize,
@@ -204,6 +227,10 @@ pub(super) fn build_cell_and_pin_pack(
     let mut direct_areas: FxHashMap<String, f64> = FxHashMap::default();
     let mut direct_ff: FxHashMap<String, usize> = FxHashMap::default();
     let mut direct_lat: FxHashMap<String, usize> = FxHashMap::default();
+    let mut direct_clk: FxHashMap<String, usize> = FxHashMap::default();
+    let mut direct_ff_area: FxHashMap<String, f64> = FxHashMap::default();
+    let mut direct_lat_area: FxHashMap<String, f64> = FxHashMap::default();
+    let mut direct_clk_area: FxHashMap<String, f64> = FxHashMap::default();
     let mut shard_clean_paths: Vec<Vec<String>> = Vec::with_capacity(shards.len());
     for sh in shards {
         let mut clist = Vec::with_capacity(sh.node_keys.len());
@@ -224,6 +251,10 @@ pub(super) fn build_cell_and_pin_pack(
             *direct_areas.entry(path.clone()).or_insert(0.0) += sh.node_areas[idx];
             *direct_ff.entry(path.clone()).or_insert(0) += sh.node_ff_counts[idx];
             *direct_lat.entry(path.clone()).or_insert(0) += sh.node_lat_counts[idx];
+            *direct_clk.entry(path.clone()).or_insert(0) += sh.node_clk_counts[idx];
+            *direct_ff_area.entry(path.clone()).or_insert(0.0) += sh.node_ff_areas[idx];
+            *direct_lat_area.entry(path.clone()).or_insert(0.0) += sh.node_lat_areas[idx];
+            *direct_clk_area.entry(path.clone()).or_insert(0.0) += sh.node_clk_areas[idx];
             clist.push(path);
         }
         shard_clean_paths.push(clist);
@@ -340,13 +371,24 @@ pub(super) fn build_cell_and_pin_pack(
     let mut folded_areas: FxHashMap<String, f64> = FxHashMap::default();
     let mut folded_ff: FxHashMap<String, usize> = FxHashMap::default();
     let mut folded_lat: FxHashMap<String, usize> = FxHashMap::default();
+    let mut folded_clk: FxHashMap<String, usize> = FxHashMap::default();
+    let mut folded_ff_area: FxHashMap<String, f64> = FxHashMap::default();
+    let mut folded_lat_area: FxHashMap<String, f64> = FxHashMap::default();
+    let mut folded_clk_area: FxHashMap<String, f64> = FxHashMap::default();
     for (p, &cnt) in &direct_counts {
         let tgt = resolve_kept(p);
         *folded_counts.entry(tgt.clone()).or_insert(0) += cnt;
         *folded_areas.entry(tgt.clone()).or_insert(0.0) +=
             direct_areas.get(p).copied().unwrap_or(0.0);
         *folded_ff.entry(tgt.clone()).or_insert(0) += direct_ff.get(p).copied().unwrap_or(0);
-        *folded_lat.entry(tgt).or_insert(0) += direct_lat.get(p).copied().unwrap_or(0);
+        *folded_lat.entry(tgt.clone()).or_insert(0) += direct_lat.get(p).copied().unwrap_or(0);
+        *folded_clk.entry(tgt.clone()).or_insert(0) += direct_clk.get(p).copied().unwrap_or(0);
+        *folded_ff_area.entry(tgt.clone()).or_insert(0.0) +=
+            direct_ff_area.get(p).copied().unwrap_or(0.0);
+        *folded_lat_area.entry(tgt.clone()).or_insert(0.0) +=
+            direct_lat_area.get(p).copied().unwrap_or(0.0);
+        *folded_clk_area.entry(tgt).or_insert(0.0) +=
+            direct_clk_area.get(p).copied().unwrap_or(0.0);
     }
 
     let mut ordered_paths: Vec<String> = kept_set.iter().cloned().collect();
@@ -362,6 +404,10 @@ pub(super) fn build_cell_and_pin_pack(
     let mut total_area = 0.0f64;
     let mut total_ff = 0usize;
     let mut total_lat = 0usize;
+    let mut total_clk = 0usize;
+    let mut total_ff_area = 0.0f64;
+    let mut total_lat_area = 0.0f64;
+    let mut total_clk_area = 0.0f64;
     for (gid, p) in ordered_paths.iter().enumerate() {
         let (parent_gid, name, depth) = if p == "(top)" {
             (-1i32, "(top)".to_string(), 0usize)
@@ -380,10 +426,18 @@ pub(super) fn build_cell_and_pin_pack(
         let ca = folded_areas.get(p).copied().unwrap_or(0.0);
         let ff = folded_ff.get(p).copied().unwrap_or(0);
         let lt = folded_lat.get(p).copied().unwrap_or(0);
+        let ck = folded_clk.get(p).copied().unwrap_or(0);
+        let ff_a = folded_ff_area.get(p).copied().unwrap_or(0.0);
+        let lt_a = folded_lat_area.get(p).copied().unwrap_or(0.0);
+        let ck_a = folded_clk_area.get(p).copied().unwrap_or(0.0);
         total_cells += cc;
         total_area += ca;
         total_ff += ff;
         total_lat += lt;
+        total_clk += ck;
+        total_ff_area += ff_a;
+        total_lat_area += lt_a;
+        total_clk_area += ck_a;
         let nm_trunc: String = name.chars().take(256).collect();
         let p_trunc: String = p.chars().take(512).collect();
         nodes_out.push((
@@ -400,6 +454,10 @@ pub(super) fn build_cell_and_pin_pack(
             (ca * 100.0).round() / 100.0,
             ff,
             lt,
+            (ff_a * 100.0).round() / 100.0,
+            (lt_a * 100.0).round() / 100.0,
+            ck,
+            (ck_a * 100.0).round() / 100.0,
         ));
     }
 
@@ -453,11 +511,33 @@ pub(super) fn build_cell_and_pin_pack(
         }
     }
 
+    let (rw, rh) = if dx_i >= dy_i {
+        (
+            COVERAGE_LONG_SIDE,
+            ((COVERAGE_LONG_SIDE as f64 * (dy_i as f64 / dx_i as f64)).round_ties_even() as usize)
+                .max(1),
+        )
+    } else {
+        (
+            ((COVERAGE_LONG_SIDE as f64 * (dx_i as f64 / dy_i as f64)).round_ties_even() as usize)
+                .max(1),
+            COVERAGE_LONG_SIDE,
+        )
+    };
+    let pix_w = (dx_i as f64) / (rw as f64);
+    let pix_h = (dy_i as f64) / (rh as f64);
+    let pix_area = (pix_w * pix_h).max(1.0);
+    let pixel_um = round4(pix_w.max(pix_h) / dbu);
+
     let (vw, vh) = compute_attr_raster_dims(dx_i, dy_i, dbu);
     let vt_pix_w = (dx_i as f64) / (vw as f64);
     let vt_pix_h = (dy_i as f64) / (vh as f64);
     let vt_pixel_um = round4(vt_pix_w.max(vt_pix_h) / dbu);
-    let (vt_raw_blocks, drive_raw_blocks) = {
+
+    let (kvw, kvh) = compute_kind_attr_raster_dims(dx_i, dy_i);
+    let kvt_pixel_um = round4(((dx_i as f64) / (kvw as f64)).max((dy_i as f64) / (kvh as f64)) / dbu);
+
+    let (vt_raw_blocks, drive_raw_blocks, kind_raw_blocks, kind_vt_raw_blocks, kind_drive_raw_blocks) = {
         let mut all_ch_refs: Vec<(i32, i32, &[u16], &[u16], &[u16], &[u8])> = Vec::new();
         for cmap in &by_node {
             for (&(cx, cy), b) in cmap {
@@ -474,7 +554,7 @@ pub(super) fn build_cell_and_pin_pack(
             }
         }
         if all_ch_refs.is_empty() {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
         } else {
             pool.install(|| -> Result<_, String> {
                 let vt_b = compute_vt_raster_blocks_pub(
@@ -497,28 +577,41 @@ pub(super) fn build_cell_and_pin_pack(
                     6,
                     true,
                 )?;
-                Ok((vt_b, drv_b))
+                let kind_b = compute_kind_raster_blocks_pub(
+                    &all_ch_refs,
+                    die_bbox_dbu,
+                    (chunk_span_x, chunk_span_y),
+                    pos_quantum,
+                    &size_table_dbu,
+                    (rw, rh),
+                    6,
+                    true,
+                )?;
+                let kind_vt_b = compute_kind_vt_raster_blocks_pub(
+                    &all_ch_refs,
+                    die_bbox_dbu,
+                    (chunk_span_x, chunk_span_y),
+                    pos_quantum,
+                    &size_table_dbu,
+                    (kvw, kvh),
+                    6,
+                    true,
+                )?;
+                let kind_drv_b = compute_kind_drive_raster_blocks_pub(
+                    &all_ch_refs,
+                    die_bbox_dbu,
+                    (chunk_span_x, chunk_span_y),
+                    pos_quantum,
+                    &size_table_dbu,
+                    (kvw, kvh),
+                    6,
+                    true,
+                )?;
+                Ok((vt_b, drv_b, kind_b, kind_vt_b, kind_drv_b))
             })?
         }
     };
 
-    let (rw, rh) = if dx_i >= dy_i {
-        (
-            COVERAGE_LONG_SIDE,
-            ((COVERAGE_LONG_SIDE as f64 * (dy_i as f64 / dx_i as f64)).round_ties_even() as usize)
-                .max(1),
-        )
-    } else {
-        (
-            ((COVERAGE_LONG_SIDE as f64 * (dx_i as f64 / dy_i as f64)).round_ties_even() as usize)
-                .max(1),
-            COVERAGE_LONG_SIDE,
-        )
-    };
-    let pix_w = (dx_i as f64) / (rw as f64);
-    let pix_h = (dy_i as f64) / (rh as f64);
-    let pix_area = (pix_w * pix_h).max(1.0);
-    let pixel_um = round4(pix_w.max(pix_h) / dbu);
     let size_area_ratio: Vec<f64> = size_table_dbu
         .iter()
         .map(|&(w, h)| ((w as f64) * (h as f64)) / pix_area)
@@ -634,6 +727,36 @@ pub(super) fn build_cell_and_pin_pack(
         cell_blk_meta.push((3u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
         drive_channels.push(ch_name);
     }
+    let mut kind_channels: Vec<String> = Vec::with_capacity(kind_raw_blocks.len());
+    for (ch_idx, (ch_name, bx, by, bw, bh, cbytes)) in kind_raw_blocks.into_iter().enumerate() {
+        cell_blk_items.push((
+            "__kind_raster__".to_string(),
+            format!("kind:{ch_name}"),
+            cbytes,
+        ));
+        cell_blk_meta.push((4u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
+        kind_channels.push(ch_name);
+    }
+    let mut kind_vt_channels: Vec<String> = Vec::with_capacity(kind_vt_raw_blocks.len());
+    for (ch_idx, (ch_name, bx, by, bw, bh, cbytes)) in kind_vt_raw_blocks.into_iter().enumerate() {
+        cell_blk_items.push((
+            "__kind_vt_raster__".to_string(),
+            format!("kvt:{ch_name}"),
+            cbytes,
+        ));
+        cell_blk_meta.push((5u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
+        kind_vt_channels.push(ch_name);
+    }
+    let mut kind_drive_channels: Vec<String> = Vec::with_capacity(kind_drive_raw_blocks.len());
+    for (ch_idx, (ch_name, bx, by, bw, bh, cbytes)) in kind_drive_raw_blocks.into_iter().enumerate() {
+        cell_blk_items.push((
+            "__kind_drive_raster__".to_string(),
+            format!("kdrv:{ch_name}"),
+            cbytes,
+        ));
+        cell_blk_meta.push((6u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
+        kind_drive_channels.push(ch_name);
+    }
 
     for (gnid, cov_opt, chunks) in enc_nodes {
         let npath = &ordered_paths[gnid];
@@ -663,11 +786,20 @@ pub(super) fn build_cell_and_pin_pack(
     let mut cov_blocks = Vec::new();
     let mut vt_blocks_out = Vec::new();
     let mut drive_blocks_out = Vec::new();
+    let mut kind_blocks_out = Vec::new();
+    let mut kind_vt_blocks_out = Vec::new();
+    let mut kind_drive_blocks_out = Vec::new();
     let mut chunk_entries = Vec::new();
     for ((kind_tag, idx_id, cx, cy, cnt, (bx, by, bw, bh)), (pno, off, blen)) in
         cell_blk_meta.into_iter().zip(cell_locs.into_iter())
     {
-        if kind_tag == 3 {
+        if kind_tag == 6 {
+            kind_drive_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
+        } else if kind_tag == 5 {
+            kind_vt_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
+        } else if kind_tag == 4 {
+            kind_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
+        } else if kind_tag == 3 {
             drive_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
         } else if kind_tag == 2 {
             vt_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
@@ -684,6 +816,21 @@ pub(super) fn build_cell_and_pin_pack(
     };
     let drive_raster_out = if !drive_channels.is_empty() {
         Some(((vw, vh), vt_pixel_um, drive_channels, drive_blocks_out))
+    } else {
+        None
+    };
+    let kind_raster_out = if !kind_channels.is_empty() {
+        Some(((rw, rh), pixel_um, kind_channels, kind_blocks_out))
+    } else {
+        None
+    };
+    let kind_vt_raster_out = if !kind_vt_channels.is_empty() {
+        Some(((kvw, kvh), kvt_pixel_um, kind_vt_channels, kind_vt_blocks_out))
+    } else {
+        None
+    };
+    let kind_drive_raster_out = if !kind_drive_channels.is_empty() {
+        Some(((kvw, kvh), kvt_pixel_um, kind_drive_channels, kind_drive_blocks_out))
     } else {
         None
     };
@@ -712,12 +859,19 @@ pub(super) fn build_cell_and_pin_pack(
         cov_blocks,
         vt_raster: vt_raster_out,
         drive_raster: drive_raster_out,
+        kind_raster: kind_raster_out,
+        kind_vt_raster: kind_vt_raster_out,
+        kind_drive_raster: kind_drive_raster_out,
         chunk_entries,
         parts: cell_parts,
         total_cells,
         total_area: (total_area * 100.0).round() / 100.0,
         total_ff,
         total_lat,
+        total_ff_area: (total_ff_area * 100.0).round() / 100.0,
+        total_lat_area: (total_lat_area * 100.0).round() / 100.0,
+        total_clk,
+        total_clk_area: (total_clk_area * 100.0).round() / 100.0,
         pin_chunk_entries,
         pin_parts,
         pin_mapped_cells,

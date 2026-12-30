@@ -9,6 +9,7 @@ import type {
   ChecklistViewConfig,
   EditableBlockage,
   evaluateSandboxState,
+  FloorplanCellCompositionData,
   FloorplanMetricsData,
   FloorplanPpaContext,
   FloorplanScene,
@@ -160,6 +161,7 @@ export interface FloorplanInspectorProps {
   onBlockageDrawKindChange?: (kind: BlockageKind | null) => void
   onEnsureHaloLayerOn?: () => void
   metrics: FloorplanMetricsData | null
+  cellComposition?: FloorplanCellCompositionData | null
   ppaContext?: FloorplanPpaContext | null
   onHighlightPpaFindings?: (verdicts?: string[]) => void
   onOpenPpaSplitCompare?: () => void

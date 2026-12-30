@@ -16,6 +16,7 @@ from .catalog import (
     ALLOWED_CTS_TABS,
     ALLOWED_DENSITY_MODES,
     ALLOWED_DRIVE_FOCUS_BUCKETS,
+    ALLOWED_HEATMAP_CELL_SCOPES,
     ALLOWED_INSPECTOR_TABS,
     ALLOWED_LAYERS,
     ALLOWED_PMK_KINDS,
@@ -206,9 +207,35 @@ def _sanitize_view_set_color_by(raw: dict[str, Any]) -> dict[str, Any] | None:
 
 def _sanitize_heatmap_set(raw: dict[str, Any]) -> dict[str, Any] | None:
     out = _init_action_out(raw)
-    if raw.get("mode") not in ALLOWED_DENSITY_MODES:
+    raw_mode = raw.get("mode")
+    if isinstance(raw_mode, str):
+        mode_norm = raw_mode.strip().lower().replace("-", "_").replace(" ", "_")
+        mode_alias = {
+            "combi_ff": "cell_kind_ratio",
+            "ff_ratio": "cell_kind_ratio",
+            "kind_ratio": "cell_kind_ratio",
+            "combi_ff_map": "cell_kind_ratio",
+            "combi_ff_ratio": "cell_kind_ratio",
+            "ff_combi": "cell_kind_ratio",
+        }.get(mode_norm, mode_norm)
+    else:
+        mode_alias = None
+    if mode_alias not in ALLOWED_DENSITY_MODES:
         return None
-    out["mode"] = raw["mode"]
+    out["mode"] = mode_alias
+    raw_scope = raw.get("cellScope") if raw.get("cellScope") is not None else raw.get("cell_scope")
+    if isinstance(raw_scope, str) and raw_scope.strip():
+        sc_norm = raw_scope.strip().lower().replace("-", "_").replace(" ", "")
+        sc_alias = {
+            "all": "all", "전체": "all",
+            "comb": "comb", "combi": "comb", "combinational": "comb", "조합": "comb", "조합논리": "comb", "콤비": "comb",
+            "ff": "ff", "f/f": "ff", "flipflop": "ff", "flip_flop": "ff", "flop": "ff", "dff": "ff", "플립플롭": "ff",
+            "seq": "seq", "sequential": "seq", "ff_lat": "seq", "ff+lat": "seq", "순차": "seq",
+            "lat": "lat", "latch": "lat", "래치": "lat",
+            "clk": "clk", "clock": "clk", "cts": "clk", "클럭": "clk",
+        }.get(sc_norm, sc_norm)
+        if sc_alias in ALLOWED_HEATMAP_CELL_SCOPES:
+            out["cellScope"] = sc_alias
     vt = _coerce_num(raw.get("vtMinLvtPct"))
     if vt is not None:
         out["vtMinLvtPct"] = max(0, min(100, round(vt)))
@@ -480,7 +507,16 @@ def _sanitize_schematic_trace(raw: dict[str, Any]) -> dict[str, Any] | None:
 def _sanitize_cells_set_filter(raw: dict[str, Any]) -> dict[str, Any] | None:
     out = _init_action_out(raw)
     k = _clean_str(raw.get("kind") or raw.get("cellType"), 24)
-    k_norm = {"normal": "std", "all": "all", "ff": "ff", "lat": "lat", "seq": "seq", "std": "std"}.get((k or "").lower())
+    k_norm = {
+        "normal": "std",
+        "all": "all", "전체": "all",
+        "comb": "comb", "combi": "comb", "combinational": "comb", "조합": "comb", "콤비": "comb",
+        "ff": "ff", "f/f": "ff", "flipflop": "ff", "flop": "ff", "플립플롭": "ff",
+        "lat": "lat", "latch": "lat", "래치": "lat",
+        "seq": "seq", "sequential": "seq", "순차": "seq",
+        "clk": "clk", "clock": "clk", "cts": "clk", "클럭": "clk",
+        "std": "std",
+    }.get((k or "").lower())
     if k_norm not in ALLOWED_CELL_KIND_FILTERS:
         return None
     out["kind"] = k_norm

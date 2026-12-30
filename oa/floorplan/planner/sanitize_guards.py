@@ -698,6 +698,17 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if inc is not None:
             out["includeOutliers"] = inc
         return out
+    if qtype == "query.cell_composition":
+        pat = _clean_str(raw.get("pattern"), 200)
+        if pat:
+            out["pattern"] = pat
+        sb = raw.get("sortBy") if raw.get("sortBy") is not None else raw.get("sort_by")
+        if isinstance(sb, str) and sb.strip().lower() in ("ff_area", "ff_area_pct", "comb_area", "total_area", "ff_count"):
+            out["sortBy"] = sb.strip().lower()
+        md = _coerce_num(raw.get("maxDepth") if raw.get("maxDepth") is not None else raw.get("max_depth"))
+        if md is not None:
+            out["maxDepth"] = max(0, min(64, int(md)))
+        return out
     if qtype == "query.blockages":
         inc_d = _coerce_bool(raw.get("includeDeleted"))
         if inc_d is not None:

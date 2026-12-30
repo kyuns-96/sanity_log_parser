@@ -31,6 +31,8 @@ from .csv_input import (
     PCT_FIELDS,
     POWER_FIELDS,
     POWER_IDENTITIES,
+    SPLIT_POWER_FIELDS,
+    SPLIT_POWER_IDENTITIES,
     ObservedCSV,
     ObservedRow,
     ParsedCSV,
@@ -48,6 +50,7 @@ from .csv_input import (
 )
 
 POWER_ONLY_HEADERS = ("hier_name", "level") + CORNER_FIELDS + POWER_FIELDS
+EXTENDED_POWER_ONLY_HEADERS = POWER_ONLY_HEADERS + SPLIT_POWER_FIELDS
 
 
 def is_power_layer_upload(upload: dict[str, Any] | None) -> bool:
@@ -88,18 +91,22 @@ def is_power_only_csv_bytes(data: bytes, max_uncompressed_bytes: int) -> bool:
         header = next(reader)
     except (StopIteration, csv.Error):
         return False
-    return len(header) == len(POWER_ONLY_HEADERS) and set(header) == set(POWER_ONLY_HEADERS)
+    return (
+        (len(header) == len(POWER_ONLY_HEADERS) and set(header) == set(POWER_ONLY_HEADERS))
+        or (len(header) == len(EXTENDED_POWER_ONLY_HEADERS) and set(header) == set(EXTENDED_POWER_ONLY_HEADERS))
+    )
 
 
 def strip_to_power_only_csv(original_bytes: bytes) -> tuple[bytes, bytes]:
-    """Strip an 85/81-column Area+Power CSV down to a compact 26-column Power-only CSV."""
+    """Strip an Area+Power CSV down to a compact 26- or 38-column Power-only CSV."""
     text = original_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     header = next(reader)
-    indices = [header.index(col) for col in POWER_ONLY_HEADERS]
+    target_headers = EXTENDED_POWER_ONLY_HEADERS if "pwr_comb_total_mw" in set(header) else POWER_ONLY_HEADERS
+    indices = [header.index(col) for col in target_headers]
     out = io.StringIO(newline="")
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(POWER_ONLY_HEADERS)
+    writer.writerow(target_headers)
     for row in reader:
         writer.writerow([row[idx] for idx in indices])
     thin_bytes = out.getvalue().encode("utf-8")
@@ -122,8 +129,15 @@ def _read_power_only_rows(
         header = next(reader)
     except (StopIteration, csv.Error) as exc:
         raise DomainError("CSV is empty or its header is invalid.", code="invalid_csv") from exc
-    if len(header) != len(set(header)) or len(header) != len(POWER_ONLY_HEADERS) or set(header) != set(POWER_ONLY_HEADERS):
-        _invalid(f"Power-only CSV must contain exactly the {len(POWER_ONLY_HEADERS)} documented columns.")
+    is_ext_power = len(header) == len(EXTENDED_POWER_ONLY_HEADERS) and set(header) == set(EXTENDED_POWER_ONLY_HEADERS)
+    is_base_power = len(header) == len(POWER_ONLY_HEADERS) and set(header) == set(POWER_ONLY_HEADERS)
+    if len(header) != len(set(header)) or not (is_base_power or is_ext_power):
+        _invalid(
+            f"Power-only CSV must contain exactly the {len(POWER_ONLY_HEADERS)} or "
+            f"{len(EXTENDED_POWER_ONLY_HEADERS)} documented columns."
+        )
+    active_power_fields = POWER_FIELDS + (SPLIT_POWER_FIELDS if is_ext_power else ())
+    active_power_identities = POWER_IDENTITIES + (SPLIT_POWER_IDENTITIES if is_ext_power else ())
 
     separator = metadata.hierarchy_separator
     power_rows: dict[str, dict[str, Any]] = {}
@@ -150,7 +164,7 @@ def _read_power_only_rows(
                 _invalid(f"Row {line}: level does not match the literal hierarchy path depth.")
             if level == 0:
                 root_paths.append(path)
-            p_vals = {key: _number(raw[key], key, line) for key in POWER_FIELDS}
+            p_vals = {key: _number(raw[key], key, line) for key in active_power_fields}
             this_corner = {
                 "process_label": raw["process_label"] if raw["process_label"].strip() else None,
                 "voltage_v": _number(raw["voltage_v"], "voltage_v", line, optional=True),
@@ -180,15 +194,15 @@ def _read_power_only_rows(
                     context.prec = precision
                     context.Emax = max(context.Emax, highest + precision)
                     context.Emin = min(context.Emin, lowest - precision)
-                    half_units = {k: _half_unit(p_vals[k]) for k in POWER_FIELDS} if metadata.power_tolerance_mw is None else None
-                    for lhs, rhs in POWER_IDENTITIES:
+                    half_units = {k: _half_unit(p_vals[k]) for k in active_power_fields} if metadata.power_tolerance_mw is None else None
+                    for lhs, rhs in active_power_identities:
                         tol = metadata.power_tolerance_mw
                         if tol is None:
                             tol = sum((half_units[k] for k in (lhs, *rhs)), Decimal(0))
                         if abs(p_vals[lhs] - sum((p_vals[k] for k in rhs), Decimal(0))) > tol:
                             _invalid(f"Row {line}: power identity for {lhs} exceeds report-rounding tolerance.")
             power_rows[path] = {"level": level, **p_vals, **this_corner}
-            raw_power_strings[path] = {key: raw[key].strip() for key in POWER_FIELDS}
+            raw_power_strings[path] = {key: raw[key].strip() for key in active_power_fields}
     except csv.Error as exc:
         raise DomainError("CSV quoting or record syntax is invalid.", code="invalid_csv") from exc
     if len(root_paths) != 1:
@@ -248,17 +262,21 @@ def parse_power_only_against_base(
     is_full_drive = "drv_D0P5_cnt" in set(base_headers)
     active_count = COUNT_FIELDS if is_full_drive else LEGACY_COUNT_FIELDS
     active_pct = PCT_FIELDS if is_full_drive else LEGACY_PCT_FIELDS
+    has_split_power = "pwr_comb_total_mw" in root
+    active_power = POWER_FIELDS + (SPLIT_POWER_FIELDS if has_split_power else ())
+    base_metrics_keys = [k for k in (base_upload.get("root_summary") or {}).get("metrics", {}) if k not in active_power]
+    summary_keys = list(dict.fromkeys(list(active_count + AREA_FIELDS + active_pct) + base_metrics_keys + list(active_power)))
     root_summary = {
         "hier_name": root_path,
         "level": 0,
-        "metrics": {key: root[key] for key in active_count + AREA_FIELDS + active_pct + POWER_FIELDS},
+        "metrics": {key: root[key] for key in summary_keys if key in root},
         "quality": root["quality"],
     }
     contract = {
         "version": 1,
         "metadata": metadata.model_dump(mode="python"),
         "encoding": "utf-8-sig",
-        "headers": list(POWER_ONLY_HEADERS),
+        "headers": list(EXTENDED_POWER_ONLY_HEADERS if has_split_power else POWER_ONLY_HEADERS),
         "has_power": True,
         "data_mode": "area_power",
         "storage_mode": "power_layer",
@@ -372,9 +390,9 @@ def read_layered_observations(
         raw_p = raw_power_strings[path]
         if isinstance(b_row, ObservedRow) and b_row._extra is not None:
             base_extra = dict(zip(OBSERVED_EXTRA, b_row._extra.split(_EXTRA_SEPARATOR)))
-            for key in POWER_FIELDS:
+            for key, raw_val in raw_p.items():
                 if key != "pwr_all_total_mw":
-                    base_extra[key] = raw_p[key]
+                    base_extra[key] = raw_val
             merged_rows[path] = ObservedRow(
                 {
                     "level": b_row["level"],
@@ -415,14 +433,17 @@ def reconstruct_full_csv_gzip(upload: dict[str, Any], base_upload: dict[str, Any
     p_header = next(p_reader)
     p_by_path = {row[p_header.index("hier_name")]: dict(zip(p_header, row)) for row in p_reader}
     is_full_drive = "drv_D0P5_cnt" in set(b_header)
-    target_header = HEADERS if is_full_drive else LEGACY_HEADERS
+    extra_base_cols = [c for c in b_header if c not in set(HEADERS if is_full_drive else LEGACY_HEADERS)]
+    extra_pwr_cols = [c for c in p_header if c in set(SPLIT_POWER_FIELDS)]
+    target_header = tuple(HEADERS if is_full_drive else LEGACY_HEADERS) + tuple(extra_base_cols) + tuple(extra_pwr_cols)
     out = io.StringIO(newline="")
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(target_header)
+    pwr_cols_to_merge = CORNER_FIELDS + POWER_FIELDS + tuple(extra_pwr_cols)
     for row in b_reader:
         b_map = dict(zip(b_header, row))
         p_map = p_by_path.get(b_map["hier_name"], {})
-        merged = {**b_map, **{k: p_map.get(k, "") for k in CORNER_FIELDS + POWER_FIELDS}}
+        merged = {**b_map, **{k: p_map.get(k, "") for k in pwr_cols_to_merge}}
         writer.writerow([merged.get(col, "") for col in target_header])
     return gzip.compress(out.getvalue().encode("utf-8"), compresslevel=6, mtime=0)
 

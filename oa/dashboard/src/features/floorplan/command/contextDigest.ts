@@ -1,6 +1,7 @@
 /** Compact JSON context digest builder for OA Floorplan AI Planner. */
 import { DEFAULT_CTS_VIEW_STATE } from '../ctsPack'
 import { hasDriveClockSplitData, hasDriveD8Data, hasDriveDeltaData, normalizeDensityMapMode } from '../densityMap'
+import { extractSceneCellComposition } from '../floorplanApi'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
@@ -163,6 +164,34 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       routing_tiled_v2: Boolean(focusedPane?.routingPackStore?.isTiledV2),
       has_vt_data: Boolean(auxState?.hasVtData),
       has_drive_data: Boolean(auxState?.hasDriveData),
+      has_kind_ratio_data: Boolean(auxState?.hasKindRatioData),
+      has_kind_raster: Boolean(focusedPane?.cellPackStore?.hasKindRaster),
+      has_cell_composition_api: Boolean(focusedPane?.fpId || host.selectedFpId),
+      cell_composition: (() => {
+        const comp = focusedPane?.cellComposition ?? extractSceneCellComposition(sc, focusedPane?.fpId || host.selectedFpId)
+        if (!comp?.has_area_breakdown) return null
+        const b = comp.totals
+        const pickBucket = (x: typeof b.comb, withAttr: boolean) => ({
+          count: x.count,
+          area_um2: x.area_um2,
+          pct_of_std: x.pct_of_std,
+          pct_of_total_cell: x.pct_of_total_cell,
+          pct_of_die: x.pct_of_die,
+          ...(withAttr && x.vth?.lvt_all_pct !== undefined ? { lvt_pct: x.vth.lvt_all_pct } : {}),
+          ...(withAttr && x.drive?.d4_plus_pct !== undefined ? { d4_plus_pct: x.drive.d4_plus_pct } : {}),
+        })
+        return {
+          source: comp.source,
+          has_clock_split: comp.has_clock_split,
+          has_attr_breakdown: comp.has_attr_breakdown,
+          denominators: comp.denominators,
+          comb: pickBucket(b.comb, true),
+          ff: pickBucket(b.ff, true),
+          lat: pickBucket(b.lat, false),
+          clk: pickBucket(b.clk, false),
+          seq: pickBucket(b.seq, false),
+        }
+      })(),
       has_high_res_drive_raster: Boolean(focusedPane?.cellPackStore?.hasDriveRaster),
       has_drive_d8_data: hasDriveD8Data(sc, focusedPane?.metrics, focusedPane?.cellPackStore),
       has_drive_clock_split: hasDriveClockSplitData(sc, focusedPane?.cellPackStore),
@@ -258,6 +287,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       camera: viewState ? { zoom: viewState.zoom, panX: viewState.panX, panY: viewState.panY } : null,
       layers: viewState?.layers || null,
       density_map: focusedPane?.activeDensityMap || 'off',
+      heatmap_cell_scope: auxState?.heatmapCellScope ?? 'all',
       density_delta_on: host.densityDeltaOn,
       vt_min_lvt_pct: auxState?.vtMinLvtPct ?? 0,
       vt_split_llp: auxState?.vtSplitLlp ?? false,
@@ -382,6 +412,19 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
             effective_self_util_pct: host.instanceUtilResult.summary.effectiveSelfUtilPct !== null
               ? Number(host.instanceUtilResult.summary.effectiveSelfUtilPct.toFixed(1))
               : null,
+            ...(host.instanceUtilResult.summary.kindBreakdown
+              ? {
+                  comb_util_pct: host.instanceUtilResult.summary.kindBreakdown.combUtilPct !== null
+                    ? Number(host.instanceUtilResult.summary.kindBreakdown.combUtilPct.toFixed(1))
+                    : null,
+                  ff_util_pct: host.instanceUtilResult.summary.kindBreakdown.ffUtilPct !== null
+                    ? Number(host.instanceUtilResult.summary.kindBreakdown.ffUtilPct.toFixed(1))
+                    : null,
+                  ff_area_share_pct: host.instanceUtilResult.summary.kindBreakdown.ffAreaSharePct !== null
+                    ? Number(host.instanceUtilResult.summary.kindBreakdown.ffAreaSharePct.toFixed(1))
+                    : null,
+                }
+              : {}),
             cluster_count: host.instanceUtilResult.clusters.length,
             outlier_count: host.instanceUtilResult.outliers.length,
             include_outliers: host.instanceUtilResult.options.includeOutliers,

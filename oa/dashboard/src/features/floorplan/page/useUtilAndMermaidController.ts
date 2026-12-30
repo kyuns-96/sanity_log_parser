@@ -158,8 +158,13 @@ export function useUtilAndMermaidController({
   }, [detail?.scene, needStdUtilContext, needStdUtilSat, cellPackStore, boundEffectiveMacros, effectiveBlockagesForUtil, boundCovRev])
 
   useEffect(() => {
-    if (!cellPackStore || !stdUtilContext?.missingCoverageNodeIds.length) return
-    cellPackStore.ensureCoverage(stdUtilContext.missingCoverageNodeIds, scheduleBoundCovRev)
+    if (!cellPackStore || !stdUtilContext) return
+    if (stdUtilContext.missingCoverageNodeIds.length) {
+      cellPackStore.ensureCoverage(stdUtilContext.missingCoverageNodeIds, scheduleBoundCovRev)
+    }
+    if (cellPackStore.hasKindRaster && !cellPackStore.isKindRasterReady) {
+      cellPackStore.ensureKindRaster(scheduleBoundCovRev)
+    }
   }, [cellPackStore, stdUtilContext, scheduleBoundCovRev])
 
   const boundStdUtils = useMemo(() => {

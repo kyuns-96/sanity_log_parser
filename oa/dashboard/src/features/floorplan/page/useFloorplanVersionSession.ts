@@ -24,8 +24,11 @@ import type { RoutingPackStore } from '../routingPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { DEFAULT_SCAN_VIEW_STATE, type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import {
+  extractSceneCellComposition,
+  fetchVersionCellComposition,
   floorplanRequest,
   type ColorBy,
+  type FloorplanCellCompositionData,
   type FloorplanVersionDetail,
   type FloorplanVersionSummary,
   type FloorplanWorkspaceData,
@@ -129,6 +132,7 @@ export function useFloorplanVersionSession({
   const [compareCellPackStore, setCompareCellPackStore] = useState<CellPackStore | null>(null)
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
+  const [cellComposition, setCellComposition] = useState<FloorplanCellCompositionData | null>(null)
 
   // Pack stores & loading flags
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
@@ -424,6 +428,27 @@ export function useFloorplanVersionSession({
     setCompareCellPackStore,
   })
 
+  // Hydrate Combi / F/F / Latch / Clock area & attr breakdown (instant seed from scene.stats + cached server fetch)
+  useEffect(() => {
+    const fpId = detail?.fp_version?.id
+    const sc = detail?.scene
+    if (!fpId || !sc) {
+      setCellComposition(null)
+      return
+    }
+    const seed = extractSceneCellComposition(sc, fpId)
+    setCellComposition(seed)
+    const ac = new AbortController()
+    fetchVersionCellComposition(authRequest, fpId, { limit: 120 }, ac.signal)
+      .then(data => {
+        if (!ac.signal.aborted) setCellComposition(data)
+      })
+      .catch(() => {
+        /* keep scene seed or null gracefully */
+      })
+    return () => ac.abort()
+  }, [authRequest, detail?.fp_version?.id, detail?.scene])
+
   const blockUploads = useMemo(
     () => (workspace?.available_area_uploads || []).filter(u => !selectedBlockId || u.block_id === selectedBlockId),
     [workspace?.available_area_uploads, selectedBlockId],
@@ -527,6 +552,7 @@ export function useFloorplanVersionSession({
     setSelectedUploadId,
     detail,
     setDetail,
+    cellComposition,
     cellPackStore,
     cellPackLoading,
     cellPackStreaming,

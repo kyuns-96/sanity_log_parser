@@ -9,15 +9,18 @@ import {
   computeDensityDeltaMap,
   computeDensityMap,
   hasDriveHeatmapData,
+  hasKindRatioHeatmapData,
   hasPowerHeatmapData,
   hasPpaDeltaHeatmapData,
   hasVtHeatmapData,
+  heatmapCellScopeToMask,
   normalizeDensityMapMode,
   type DensityMapMode,
   type DriveFocusBucket,
   type DriveHotspotCluster,
   type DriveHoverDetail,
   type DriveModuleRanking,
+  type HeatmapCellScope,
   type VtFilterMode,
   type VtFocusClass,
 } from '../densityMap'
@@ -175,6 +178,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
   const [routingLayerRev, setRoutingLayerRev] = useState(0)
   const lastRoutingHeatmapRef = useRef<{ store: RoutingPackStore; result: RenderedRoutingHeatmap } | null>(null)
   const [densityMapState, setDensityMap] = useState<DensityMapMode>('off')
+  const [heatmapCellScope, setHeatmapCellScope] = useState<HeatmapCellScope>('all')
   const [vtFilterMode, setVtFilterMode] = useState<VtFilterMode>('all')
   const [vtSplitLlpLocal, setVtSplitLlpLocal] = useState<boolean>(false)
   const [vtFocusClass, setVtFocusClass] = useState<VtFocusClass>('all')
@@ -219,6 +223,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
   const [routingMinPct, setRoutingMinPct] = useState<number>(0)
 
   useEffect(() => {
+    setHeatmapCellScope('all')
     setVtFilterMode('all')
     setVtFocusClass('all')
     setDriveFocusBucket('all')
@@ -249,6 +254,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
   }, [routingPackStore])
 
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
+  const hasKindRatioData = useMemo(() => hasKindRatioHeatmapData(scene, cellPackStore), [scene, cellPackStore])
   const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const hasDriveData = useMemo(() => hasDriveHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const hasPowerData = useMemo(() => hasPowerHeatmapData(metrics), [metrics])
@@ -281,6 +287,26 @@ export function useFloorplanGpuCameraAndHeatmaps({
   useEffect(() => {
     if (!cellPackStore) return
     if (
+      cellPackStore.hasKindRaster
+      && (densityMap === 'cell_kind_ratio' || (densityMap === 'cell_fc' && heatmapCellScope !== 'all'))
+    ) {
+      cellPackStore.ensureKindRaster(scheduleCellCovRev)
+    }
+    if (
+      cellPackStore.hasKindVtRaster
+      && densityMap === 'vt_ratio'
+      && (heatmapCellScope === 'comb' || heatmapCellScope === 'ff' || heatmapCellScope === 'seq')
+    ) {
+      cellPackStore.ensureKindVtRaster(scheduleCellCovRev)
+    }
+    if (
+      cellPackStore.hasKindDriveRaster
+      && densityMap === 'drive_strength'
+      && (heatmapCellScope === 'comb' || heatmapCellScope === 'ff' || heatmapCellScope === 'seq')
+    ) {
+      cellPackStore.ensureKindDriveRaster(scheduleCellCovRev)
+    }
+    if (
       cellPackStore.hasVtRaster
       && (densityMap === 'vt_ratio' || densityMap === 'cell_fc' || densityMap === 'drive_strength' || densityDeltaOn)
     ) {
@@ -296,7 +322,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
     if (densityMap !== 'off' || densityDeltaOn) {
       cellPackStore.ensureCoverage(allCellNodeIds, scheduleCellCovRev)
     }
-  }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, scheduleCellCovRev])
+  }, [cellPackStore, allCellNodeIds, densityMap, heatmapCellScope, densityDeltaOn, scheduleCellCovRev])
 
   useEffect(() => {
     if (!compareCellPackStore) return
@@ -347,8 +373,9 @@ export function useFloorplanGpuCameraAndHeatmaps({
       driveExcludeClock,
       compareScene,
       compareCellPackStore,
+      heatmapCellScope,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene, compareCellPackStore, compareCellPackRev])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene, compareCellPackStore, compareCellPackRev, heatmapCellScope])
 
   useEffect(() => {
     hoveredDriveBinRef.current = -1
@@ -505,10 +532,14 @@ export function useFloorplanGpuCameraAndHeatmaps({
   const heatmapGpuOverlay = useMemo<CellHeatmapGpuOverlay | null>(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || densityDeltaResult || !cellPackStore || !allCellNodeIds.length) return null
+    const scopeOverride = heatmapCellScope !== 'all'
+      ? { cellScope: heatmapCellScope, scopeMask: heatmapCellScopeToMask(heatmapCellScope) }
+      : {}
     if (densityMap === 'cell_fc') {
       return {
         mode: 'cell_fc',
         nodeIds: allCellNodeIds,
+        ...scopeOverride,
         onGpuHeatmapReady: (active, kind) => {
           setGpuHeatmapKind(prev => (prev === (active ? kind : 'none') ? prev : (active ? kind : 'none')))
         },
@@ -519,6 +550,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
       return {
         mode: 'vt_ratio',
         nodeIds: allCellNodeIds,
+        ...scopeOverride,
         vtSplitLlp,
         vtFocusClass,
         vtFilterMode,
@@ -539,6 +571,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
       return {
         mode: 'drive_strength',
         nodeIds: allCellNodeIds,
+        ...scopeOverride,
         driveFocusBucket: drv?.focusBucket ?? driveFocusBucket,
         driveMinPct,
         driveExcludeClock: drv?.excludeClock ?? driveExcludeClock,
@@ -558,6 +591,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
     ctsView?.enabled,
     densityDeltaResult,
     densityMap,
+    heatmapCellScope,
     cellPackStore,
     allCellNodeIds,
     vtSplitLlp,
@@ -978,6 +1012,8 @@ export function useFloorplanGpuCameraAndHeatmaps({
     densityMap,
     setDensityMap,
     selectDensityMap,
+    heatmapCellScope,
+    setHeatmapCellScope,
     vtFilterMode,
     setVtFilterMode,
     vtSplitLlp,
@@ -1010,6 +1046,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
     setRoutingLayerId,
     routingMinPct,
     setRoutingMinPct,
+    hasKindRatioData,
     hasVtData,
     hasDriveData,
     hasPowerData,

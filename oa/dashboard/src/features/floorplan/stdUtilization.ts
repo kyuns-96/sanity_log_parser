@@ -57,6 +57,19 @@ export interface UtilProbeRegion {
   source?: 'user' | 'instance_cluster' | 'ai'
 }
 
+export interface StdUtilKindBreakdown {
+  combUtilPct: number | null
+  ffUtilPct: number | null
+  latUtilPct: number | null
+  clkUtilPct: number | null
+  combAreaUm2: number
+  ffAreaUm2: number
+  latAreaUm2: number
+  clkAreaUm2: number
+  ffAreaSharePct: number | null
+  source: 'kind_raster' | 'tree_nodes'
+}
+
 export interface StdUtilRasterContext {
   source: 'cell_pack' | 'density_grid'
   rw: number
@@ -75,6 +88,13 @@ export interface StdUtilRasterContext {
   blocked: Uint8Array
   /** Clamped [0..1] total std-cell coverage per pixel */
   totalStdCov: Float32Array
+  /** Optional pixel-aligned per-kind std-cell coverage channels (comb/ff/lat/clk) */
+  kindCov?: {
+    comb: Float32Array
+    ff: Float32Array
+    lat: Float32Array
+    clk: Float32Array
+  } | null
   /** Coverage node IDs not yet decoded in CellPackStore */
   missingCoverageNodeIds: number[]
   /** Precomputed Integral Images (SAT, stride = rw + 1) for O(1) axis-aligned rect queries */
@@ -86,6 +106,10 @@ export interface StdUtilRasterContext {
   satHardBlk: Uint32Array
   satSoftBlk: Uint32Array
   satStdCov: Float64Array
+  satKindComb?: Float64Array
+  satKindFf?: Float64Array
+  satKindLat?: Float64Array
+  satKindClk?: Float64Array
 }
 
 export interface RegionTopInstanceEntry {
@@ -118,6 +142,8 @@ export interface RegionStdUtilResult {
   peakLocalUtilPct: number | null
   /** Top contributing hierarchy instances inside the region */
   topInstances: RegionTopInstanceEntry[]
+  /** Optional Combi / F/F / Latch / Clock utilization decomposition when kind_raster is available */
+  kindBreakdown?: StdUtilKindBreakdown | null
   loading: boolean
 }
 
@@ -205,6 +231,8 @@ export interface InstanceStdUtilResult {
     effectiveOtherUtilPct: number | null
     grossTotalUtilPct: number | null
     selfPurityPct: number | null
+    /** Optional Combi / F/F / Latch / Clock breakdown over the instance territory or subtree */
+    kindBreakdown?: StdUtilKindBreakdown | null
     /** Overall bbox covering included clusters */
     bbox: [number, number, number, number]
   }
@@ -526,6 +554,57 @@ export function buildStdUtilContext(params: {
     }
   }
 
+  // 3b. Optional pixel-aligned Combi/FF/Latch/Clock coverage channels (`kind_raster`)
+  let kindCov: StdUtilRasterContext['kindCov'] = null
+  if (
+    cellPackStore?.isKindRasterReady
+    && cellPackStore.index.kind_raster
+    && cellPackStore.index.kind_raster.raster[0] === rw
+    && cellPackStore.index.kind_raster.raster[1] === rh
+  ) {
+    const kComb = new Float32Array(totalPx)
+    const kFf = new Float32Array(totalPx)
+    const kLat = new Float32Array(totalPx)
+    const kClk = new Float32Array(totalPx)
+    let anyKind = false
+    const splatKind = (ch: 'comb' | 'ff' | 'lat' | 'clk', dst: Float32Array) => {
+      const blk = cellPackStore.getKindRasterChannel(ch)
+      if (!blk) return
+      for (let py = 0; py < blk.bh; py++) {
+        const gy = blk.by + py
+        if (gy < 0 || gy >= rh) continue
+        const sRow = py * blk.bw
+        const dRow = gy * rw
+        for (let px = 0; px < blk.bw; px++) {
+          const gx = blk.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const v = blk.data[sRow + px]
+          if (v > 0) {
+            anyKind = true
+            dst[dRow + gx] += v / 255
+          }
+        }
+      }
+    }
+    splatKind('comb', kComb)
+    splatKind('ff', kFf)
+    splatKind('lat', kLat)
+    splatKind('clk', kClk)
+    if (anyKind) {
+      for (let i = 0; i < totalPx; i++) {
+        const sumK = kComb[i] + kFf[i] + kLat[i] + kClk[i]
+        if (sumK > 1.0) {
+          const s = 1.0 / sumK
+          kComb[i] *= s
+          kFf[i] *= s
+          kLat[i] *= s
+          kClk[i] *= s
+        }
+      }
+      kindCov = { comb: kComb, ff: kFf, lat: kLat, clk: kClk }
+    }
+  }
+
   // 4. Precompute 2D Summed-Area Tables (Integral Images) for O(1) real-time Rect resize/drag queries
   const buildSat = params.includeSat !== false
   const satW = buildSat ? rw + 1 : 0
@@ -537,6 +616,10 @@ export function buildStdUtilContext(params: {
   const satHardBlk = new Uint32Array(satLen)
   const satSoftBlk = new Uint32Array(satLen)
   const satStdCov = new Float64Array(satLen)
+  const satKindComb = buildSat && kindCov ? new Float64Array(satLen) : undefined
+  const satKindFf = buildSat && kindCov ? new Float64Array(satLen) : undefined
+  const satKindLat = buildSat && kindCov ? new Float64Array(satLen) : undefined
+  const satKindClk = buildSat && kindCov ? new Float64Array(satLen) : undefined
 
   if (buildSat) {
     for (let py = 0; py < rh; py++) {
@@ -547,6 +630,10 @@ export function buildStdUtilContext(params: {
       let rHbk = 0
       let rSbk = 0
       let rStd = 0
+      let rKComb = 0
+      let rKFf = 0
+      let rKLat = 0
+      let rKClk = 0
       const srcRow = py * rw
       const prevRow = py * satW
       const curRow = (py + 1) * satW
@@ -555,6 +642,12 @@ export function buildStdUtilContext(params: {
         if (inDie[gi] !== 0) {
           rInDie += 1
           rStd += totalStdCov[gi]
+          if (kindCov) {
+            rKComb += kindCov.comb[gi]
+            rKFf += kindCov.ff[gi]
+            rKLat += kindCov.lat[gi]
+            rKClk += kindCov.clk[gi]
+          }
           const blk = blocked[gi]
           if (blk & BLOCK_BIT_MACRO) {
             rMac += 1
@@ -576,6 +669,12 @@ export function buildStdUtilContext(params: {
         satHardBlk[cIdx] = satHardBlk[pIdx] + rHbk
         satSoftBlk[cIdx] = satSoftBlk[pIdx] + rSbk
         satStdCov[cIdx] = satStdCov[pIdx] + rStd
+        if (satKindComb && satKindFf && satKindLat && satKindClk) {
+          satKindComb[cIdx] = satKindComb[pIdx] + rKComb
+          satKindFf[cIdx] = satKindFf[pIdx] + rKFf
+          satKindLat[cIdx] = satKindLat[pIdx] + rKLat
+          satKindClk[cIdx] = satKindClk[pIdx] + rKClk
+        }
       }
     }
   }
@@ -595,6 +694,7 @@ export function buildStdUtilContext(params: {
     inDie,
     blocked,
     totalStdCov,
+    kindCov,
     missingCoverageNodeIds,
     satW,
     satInDie,
@@ -604,6 +704,35 @@ export function buildStdUtilContext(params: {
     satHardBlk,
     satSoftBlk,
     satStdCov,
+    satKindComb,
+    satKindFf,
+    satKindLat,
+    satKindClk,
+  }
+}
+
+function buildKindBreakdown(
+  combAreaUm2: number,
+  ffAreaUm2: number,
+  latAreaUm2: number,
+  clkAreaUm2: number,
+  placeableAreaUm2: number,
+  source: 'kind_raster' | 'tree_nodes',
+): StdUtilKindBreakdown | null {
+  const sumA = combAreaUm2 + ffAreaUm2 + latAreaUm2 + clkAreaUm2
+  if (sumA <= 1e-6) return null
+  const toUtil = (a: number) => (placeableAreaUm2 > 1e-4 ? Math.min(100, (a / placeableAreaUm2) * 100) : null)
+  return {
+    combUtilPct: toUtil(combAreaUm2),
+    ffUtilPct: toUtil(ffAreaUm2),
+    latUtilPct: toUtil(latAreaUm2),
+    clkUtilPct: toUtil(clkAreaUm2),
+    combAreaUm2,
+    ffAreaUm2,
+    latAreaUm2,
+    clkAreaUm2,
+    ffAreaSharePct: Math.min(100, (ffAreaUm2 / sumA) * 100),
+    source,
   }
 }
 
@@ -701,6 +830,17 @@ export function computeRegionStdUtilization(
     const softBlockageAreaUm2 = softBlkPx * effPixArea
     const blockedAreaUm2 = macroAreaUm2 + haloAreaUm2 + hardBlockageAreaUm2
     const stdCellAreaUm2 = stdCovSum * effPixArea
+    const kindBreakdown =
+      ctx.satKindComb && ctx.satKindFf && ctx.satKindLat && ctx.satKindClk
+        ? buildKindBreakdown(
+            satRect(ctx.satKindComb) * effPixArea,
+            satRect(ctx.satKindFf) * effPixArea,
+            satRect(ctx.satKindLat) * effPixArea,
+            satRect(ctx.satKindClk) * effPixArea,
+            placeableAreaUm2,
+            'kind_raster',
+          )
+        : null
     return {
       source: ctx.source,
       bbox: [bx0, by0, bx1, by1],
@@ -717,6 +857,7 @@ export function computeRegionStdUtilization(
       grossUtilPct: inDieAreaUm2 > 1e-4 ? Math.min(100, (stdCellAreaUm2 / inDieAreaUm2) * 100) : null,
       peakLocalUtilPct: null,
       topInstances: [],
+      kindBreakdown,
       loading: ctx.missingCoverageNodeIds.length > 0,
     }
   }
@@ -786,6 +927,11 @@ export function computeRegionStdUtilization(
   let hardBlkPx = 0
   let softBlkPx = 0
   let stdCovSum = 0
+  let kCombSum = 0
+  let kFfSum = 0
+  let kLatSum = 0
+  let kClkSum = 0
+  const kc = ctx.kindCov
 
   for (let ly = 0; ly < subH; ly++) {
     const gy = py0 + ly
@@ -797,6 +943,12 @@ export function computeRegionStdUtilization(
       if (ctx.inDie[gi] === 0) continue
       inDiePx++
       stdCovSum += ctx.totalStdCov[gi]
+      if (kc) {
+        kCombSum += kc.comb[gi]
+        kFfSum += kc.ff[gi]
+        kLatSum += kc.lat[gi]
+        kClkSum += kc.clk[gi]
+      }
       const blk = ctx.blocked[gi]
       if (blk & BLOCK_BIT_MACRO) {
         macroPx++
@@ -939,6 +1091,17 @@ export function computeRegionStdUtilization(
     }
   }
 
+  const kindBreakdown = kc
+    ? buildKindBreakdown(
+        kCombSum * effPixArea,
+        kFfSum * effPixArea,
+        kLatSum * effPixArea,
+        kClkSum * effPixArea,
+        placeableAreaUm2,
+        'kind_raster',
+      )
+    : null
+
   return {
     source: ctx.source,
     bbox: [bx0, by0, bx1, by1],
@@ -955,6 +1118,7 @@ export function computeRegionStdUtilization(
     grossUtilPct,
     peakLocalUtilPct,
     topInstances,
+    kindBreakdown,
     loading: ctx.missingCoverageNodeIds.length > 0,
   }
 }
@@ -1653,6 +1817,11 @@ export function computeInstanceStdUtilization(params: {
   let sumGrossPx = 0
   let sumTotalStdCov = 0
   let sumSelfStdCov = 0
+  let sumKComb = 0
+  let sumKFf = 0
+  let sumKLat = 0
+  let sumKClk = 0
+  const instKc = ctx.kindCov
   let aggX0 = Infinity
   let aggY0 = Infinity
   let aggX1 = -Infinity
@@ -1688,6 +1857,12 @@ export function computeInstanceStdUtilization(params: {
         const sc = selfCov[row + lx]
         sumSelfStdCov += sc
         sumTotalStdCov += Math.max(sc, ctx.totalStdCov[gi])
+        if (instKc) {
+          sumKComb += instKc.comb[gi]
+          sumKFf += instKc.ff[gi]
+          sumKLat += instKc.lat[gi]
+          sumKClk += instKc.clk[gi]
+        }
         if ((ctx.blocked[gi] & PLACEABLE_EXCLUSION_MASK) === 0) sumPlcPx++
       }
     }
@@ -1703,6 +1878,12 @@ export function computeInstanceStdUtilization(params: {
       const sc = selfCov[i]
       sumSelfStdCov += sc
       sumTotalStdCov += Math.max(sc, ctx.totalStdCov[gi])
+      if (instKc) {
+        sumKComb += instKc.comb[gi]
+        sumKFf += instKc.ff[gi]
+        sumKLat += instKc.lat[gi]
+        sumKClk += instKc.clk[gi]
+      }
     }
   }
 
@@ -1726,6 +1907,25 @@ export function computeInstanceStdUtilization(params: {
     grossAreaUm2 > 1e-4 ? Math.min(100, (totalStdAreaUm2 / grossAreaUm2) * 100) : null
   const selfPurityPct =
     totalStdAreaUm2 > 1e-4 ? Math.min(100, (selfStdAreaUm2 / totalStdAreaUm2) * 100) : null
+  const summaryKindBreakdown = instKc
+    ? buildKindBreakdown(
+        sumKComb * ctx.pixArea,
+        sumKFf * ctx.pixArea,
+        sumKLat * ctx.pixArea,
+        sumKClk * ctx.pixArea,
+        placeableAreaUm2,
+        'kind_raster',
+      )
+    : (treeNode?.hasSubtreeKindAreas
+        ? buildKindBreakdown(
+            treeNode.subtreeCombAreaUm2,
+            treeNode.subtreeFfAreaUm2,
+            treeNode.subtreeLatAreaUm2,
+            treeNode.subtreeClkAreaUm2,
+            placeableAreaUm2,
+            'tree_nodes',
+          )
+        : null)
 
   return {
     source,
@@ -1751,6 +1951,7 @@ export function computeInstanceStdUtilization(params: {
       effectiveOtherUtilPct,
       grossTotalUtilPct,
       selfPurityPct,
+      kindBreakdown: summaryKindBreakdown,
       bbox: Number.isFinite(aggX0) ? [aggX0, aggY0, aggX1, aggY1] : [0, 0, 0, 0],
     },
     missingCoverageNodeIds,

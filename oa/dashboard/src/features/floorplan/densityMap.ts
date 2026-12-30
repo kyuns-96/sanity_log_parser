@@ -139,6 +139,7 @@ export {
 export type DensityMapMode =
   | 'off'
   | 'cell_fc'
+  | 'cell_kind_ratio'
   | 'vt_ratio'
   | 'drive_strength'
   | 'routing_density'
@@ -146,9 +147,36 @@ export type DensityMapMode =
   | 'ppa_area_delta'
   | 'ppa_power_delta'
 
+export type HeatmapCellScope = 'all' | 'comb' | 'ff' | 'seq' | 'lat' | 'clk'
+
+export const HEATMAP_CELL_SCOPE_LABELS: Record<HeatmapCellScope, string> = {
+  all: '전체',
+  comb: 'Combi',
+  ff: 'F/F',
+  seq: 'FF+LAT',
+  lat: 'Latch',
+  clk: 'Clock',
+}
+
+export function normalizeHeatmapCellScope(raw: unknown): HeatmapCellScope {
+  if (raw === 'comb' || raw === 'ff' || raw === 'seq' || raw === 'lat' || raw === 'clk') {
+    return raw
+  }
+  return 'all'
+}
+
+export function heatmapCellScopeToMask(scope?: HeatmapCellScope): number {
+  if (scope === 'comb') return 1
+  if (scope === 'ff') return 2
+  if (scope === 'lat') return 4
+  if (scope === 'seq') return 6
+  if (scope === 'clk') return 8
+  return 15
+}
+
 export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
   if (
-    raw === 'cell_fc' || raw === 'routing_density' || raw === 'vt_ratio' || raw === 'drive_strength'
+    raw === 'cell_fc' || raw === 'cell_kind_ratio' || raw === 'routing_density' || raw === 'vt_ratio' || raw === 'drive_strength'
     || raw === 'power_density' || raw === 'ppa_area_delta' || raw === 'ppa_power_delta'
   ) {
     return raw
@@ -157,6 +185,24 @@ export function normalizeDensityMapMode(raw: unknown): DensityMapMode {
     return 'vt_ratio'
   }
   return 'off'
+}
+
+export function isKindRatioDensityMapMode(mode: DensityMapMode): mode is 'cell_kind_ratio' {
+  return mode === 'cell_kind_ratio'
+}
+
+export function hasKindRatioHeatmapData(
+  scene: FloorplanScene | null | undefined,
+  cellPackStore?: CellPackStore | null,
+): boolean {
+  if (cellPackStore?.hasKindRaster) return true
+  if (cellPackStore?.hasCellKinds) return true
+  if (scene?.stats) {
+    const comp = (scene.stats as unknown as Record<string, unknown>).cell_composition
+    if (comp && typeof comp === 'object') return true
+    if ((scene.stats.ff_cell_count ?? 0) > 0) return true
+  }
+  return false
 }
 
 export function isVtDensityMapMode(mode: DensityMapMode): mode is 'vt_ratio' {
@@ -224,6 +270,15 @@ const ROUTING_DENSITY_STOPS: [number, number, number, number][] = [
   [1.0, 192, 38, 211],
 ]
 
+const CELL_KIND_RATIO_STOPS: [number, number, number, number][] = [
+  [0.0, 37, 99, 235],   // pure Combi (blue)
+  [0.20, 6, 182, 212],  // Combi-dominant (cyan)
+  [0.38, 16, 185, 129], // balanced (emerald)
+  [0.55, 245, 158, 11], // F/F-heavy (amber)
+  [0.75, 244, 63, 94],  // high F/F (rose)
+  [1.0, 190, 18, 60],   // dense F/F register bank (crimson)
+]
+
 export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
   off: {
     mode: 'off',
@@ -246,6 +301,17 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
     hotspotThresholdPct: 85,
     hotspotLabel: '고밀도(>85%)',
     readoutLabel: '밀도',
+  },
+  cell_kind_ratio: {
+    mode: 'cell_kind_ratio',
+    label: 'Combi / F/F Ratio (면적 비율)',
+    shortLabel: 'Combi/FF',
+    ticks: ['Combi', '20%', '38%', '55%', '75%+ F/F'],
+    gradientCss: 'linear-gradient(90deg, #2563eb 0%, #06b6d4 20%, #10b981 38%, #f59e0b 55%, #f43f5e 75%, #be123c 100%)',
+    stops: CELL_KIND_RATIO_STOPS,
+    hotspotThresholdPct: 50,
+    hotspotLabel: 'F/F 집중(≥50%)',
+    readoutLabel: 'F/F%',
   },
   vt_ratio: {
     mode: 'vt_ratio',
@@ -327,6 +393,17 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
   },
 }
 
+export interface KindRatioBreakdownSummary {
+  combPct: number
+  ffPct: number
+  latPct: number
+  clkPct: number
+  peakFfPct: number
+  hotspotFfBins: number
+  rasterPixelUm?: number
+  basis: 'kind_raster' | 'tree_nodes'
+}
+
 export interface ComputedDensityMap {
   mode: DensityMapMode
   dataUrl: string
@@ -339,9 +416,11 @@ export interface ComputedDensityMap {
   peakPct: number
   meanPct: number
   hotspotBins: number
-  source: 'cell_pack' | 'cell_pack_vt_raster' | 'cell_pack_drive_raster' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
+  source: 'cell_pack' | 'cell_pack_kind_raster' | 'cell_pack_vt_raster' | 'cell_pack_drive_raster' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
   /** Square physical pixel size in µm when sourced from a high-res `DAFPCELL` raster. */
   rasterPixelUm?: number
+  cellScope?: HeatmapCellScope
+  kindBreakdown?: KindRatioBreakdownSummary
   vtBreakdown?: VtBreakdownSummary
   driveBreakdown?: DriveBreakdownSummary
 }
@@ -637,6 +716,299 @@ function computePpaSpatialMap(
   }
 }
 
+function computeCellKindRatioMap(
+  scene: FloorplanScene,
+  cellPackStore: CellPackStore | null,
+  allCellNodeIds: number[],
+): ComputedDensityMap | null {
+  if (!cellPackStore) return null
+  const [x0, y0, x1, y1] = scene.die_bbox
+  const dw = Math.max(1, x1 - x0)
+  const dh = Math.max(1, y1 - y0)
+  const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
+
+  const idx = cellPackStore.index
+  const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+  const invDbu = 1 / idx.dbu
+  const pDieX0 = dx0 * invDbu
+  const pDieY0 = dy0 * invDbu
+  const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+  const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+
+  const kindIdx = cellPackStore.isKindRasterReady ? (idx.kind_raster ?? null) : null
+  if (kindIdx) {
+    const [rw, rh] = kindIdx.raster
+    const nPix = rw * rh
+    const chComb = new Float32Array(nPix)
+    const chFf = new Float32Array(nPix)
+    const chLat = new Float32Array(nPix)
+    const chClk = new Float32Array(nPix)
+    const chTot = new Float32Array(nPix)
+
+    const splat = (name: 'comb' | 'ff' | 'lat' | 'clk', dst: Float32Array) => {
+      const blk = cellPackStore.getKindRasterChannel(name)
+      if (!blk) return
+      for (let py = 0; py < blk.bh; py++) {
+        const gy = blk.by + py
+        if (gy < 0 || gy >= rh) continue
+        const sRow = py * blk.bw
+        const dRow = gy * rw
+        for (let px = 0; px < blk.bw; px++) {
+          const gx = blk.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const v = blk.data[sRow + px]
+          if (v > 0) {
+            const f = v / 255
+            dst[dRow + gx] += f
+            chTot[dRow + gx] += f
+          }
+        }
+      }
+    }
+    splat('comb', chComb)
+    splat('ff', chFf)
+    splat('lat', chLat)
+    splat('clk', chClk)
+
+    const binComb = new Float32Array(totalBins)
+    const binFf = new Float32Array(totalBins)
+    const binLat = new Float32Array(totalBins)
+    const binClk = new Float32Array(totalBins)
+    const binTot = new Float32Array(totalBins)
+    let totComb = 0
+    let totFf = 0
+    let totLat = 0
+    let totClk = 0
+
+    for (let ry = 0; ry < rh; ry++) {
+      const wy = pDieY0 + ((ry + 0.5) / rh) * pDieH
+      const by = Math.floor(((wy - y0) / dh) * rows)
+      const inY = by >= 0 && by < rows
+      const rRow = ry * rw
+      const bRow = inY ? by * cols : 0
+      for (let rx = 0; rx < rw; rx++) {
+        const ri = rRow + rx
+        const t = chTot[ri]
+        if (t <= 0) continue
+        const c = chComb[ri]
+        const f = chFf[ri]
+        const l = chLat[ri]
+        const k = chClk[ri]
+        totComb += c
+        totFf += f
+        totLat += l
+        totClk += k
+        if (!inY) continue
+        const wx = pDieX0 + ((rx + 0.5) / rw) * pDieW
+        const bx = Math.floor(((wx - x0) / dw) * cols)
+        if (bx < 0 || bx >= cols) continue
+        const bi = bRow + bx
+        binComb[bi] += c
+        binFf[bi] += f
+        binLat[bi] += l
+        binClk[bi] += k
+        binTot[bi] += t
+      }
+    }
+    const totAll = totComb + totFf + totLat + totClk
+    if (totAll > 1e-6) {
+      const grid = new Float32Array(totalBins)
+      let peakFf = 0
+      let hotspotBins = 0
+      for (let i = 0; i < totalBins; i++) {
+        if (binTot[i] <= 1e-6) continue
+        const ratio = Math.max(0, Math.min(1, binFf[i] / binTot[i]))
+        grid[i] = ratio
+        if (ratio > peakFf) peakFf = ratio
+        if (ratio >= 0.5) hotspotBins += 1
+      }
+
+      // SAT physical smoothing so adjacent F/F + Combi rows blend smoothly into local F/F area share
+      const satW = rw + 1
+      const satFf = new Float64Array(satW * (rh + 1))
+      const satTot = new Float64Array(satW * (rh + 1))
+      for (let ry = 0; ry < rh; ry++) {
+        let aFf = 0
+        let aTot = 0
+        const sRow = ry * rw
+        const cur = (ry + 1) * satW
+        const prev = ry * satW
+        for (let rx = 0; rx < rw; rx++) {
+          aFf += chFf[sRow + rx]
+          aTot += chTot[sRow + rx]
+          satFf[cur + rx + 1] = satFf[prev + rx + 1] + aFf
+          satTot[cur + rx + 1] = satTot[prev + rx + 1] + aTot
+        }
+      }
+      const { halfW, halfH } = computePhysicalSatHalfPx(pDieW, pDieH, rw, rh, 18)
+      const { outW, outH } = computeMaskedRasterDims(rw, rh)
+      const rgbTmp: [number, number, number] = [0, 0, 0]
+      const dataUrl = renderRgbaCanvasToDataUrl(outW, outH, data => {
+        forEachMaskedDieRasterPixel(
+          { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: chTot },
+          (byteOff, rx, ry, _nx, _ny, _wx, _wy, _cov, cellCov) => {
+            let ratio: number
+            if (halfW === 0 && halfH === 0) {
+              const ri = ry * rw + rx
+              ratio = chTot[ri] > 1e-6 ? Math.min(1, chFf[ri] / chTot[ri]) : 0
+            } else {
+              const sy0 = Math.max(0, ry - halfH)
+              const sy1 = Math.min(rh - 1, ry + halfH)
+              const sx0 = Math.max(0, rx - halfW)
+              const sx1 = Math.min(rw - 1, rx + halfW)
+              const r0 = sy0 * satW
+              const r1 = (sy1 + 1) * satW
+              const sT = satTot[r1 + sx1 + 1] - satTot[r0 + sx1 + 1] - satTot[r1 + sx0] + satTot[r0 + sx0]
+              const sF = satFf[r1 + sx1 + 1] - satFf[r0 + sx1 + 1] - satFf[r1 + sx0] + satFf[r0 + sx0]
+              ratio = sT > 1e-6 ? Math.max(0, Math.min(1, sF / sT)) : 0
+            }
+            sampleColorRampInto(ratio, CELL_KIND_RATIO_STOPS, rgbTmp)
+            const alpha = Math.round(cellCov * (0.72 + 0.24 * Math.pow(Math.max(ratio, 1 - ratio), 0.7)) * 255)
+            if (alpha <= 0) return
+            data[byteOff] = rgbTmp[0]
+            data[byteOff + 1] = rgbTmp[1]
+            data[byteOff + 2] = rgbTmp[2]
+            data[byteOff + 3] = alpha
+          },
+        )
+      })
+      if (!dataUrl) return null
+      const pixelUm = kindIdx.pixel_um > 0 ? kindIdx.pixel_um : Math.max(pDieW / rw, pDieH / rh)
+      const ffPct = Math.round((totFf / totAll) * 1000) / 10
+      const combPct = Math.round((totComb / totAll) * 1000) / 10
+      const latPct = Math.round((totLat / totAll) * 1000) / 10
+      const clkPct = Math.round((totClk / totAll) * 1000) / 10
+      return {
+        mode: 'cell_kind_ratio',
+        dataUrl,
+        cols,
+        rows,
+        grid,
+        binUmW,
+        binUmH,
+        peakPct: Math.round(peakFf * 100),
+        meanPct: Math.round(ffPct),
+        hotspotBins,
+        source: 'cell_pack_kind_raster',
+        rasterPixelUm: pixelUm,
+        kindBreakdown: {
+          combPct,
+          ffPct,
+          latPct,
+          clkPct,
+          peakFfPct: Math.round(peakFf * 1000) / 10,
+          hotspotFfBins: hotspotBins,
+          rasterPixelUm: pixelUm,
+          basis: 'kind_raster',
+        },
+      }
+    }
+  }
+
+  // Fallback for legacy DAFPCELL v2/v3 packs without kind_raster: project per-node F/F share onto L0 coverage
+  if (!allCellNodeIds.length) return null
+  const [rw, rh] = idx.coverage.raster
+  const nPix = rw * rh
+  const valBuf = new Float32Array(nPix)
+  const wBuf = new Float32Array(nPix)
+  const valBin = new Float32Array(totalBins)
+  const wBin = new Float32Array(totalBins)
+  let anyCov = false
+  let totW = 0
+  let totFfW = 0
+
+  for (const nid of allCellNodeIds) {
+    const entry = cellPackStore.treeById.get(nid)
+    const cov = cellPackStore.getCoverage(nid)
+    if (!entry || !cov) continue
+    const node = entry.node
+    const hasArea = node.ff_area_um2 !== undefined && node.cell_area_um2 > 0
+    const ratio = hasArea
+      ? Math.max(0, Math.min(1, (node.ff_area_um2 ?? 0) / node.cell_area_um2))
+      : (node.cell_count > 0 ? Math.max(0, Math.min(1, (node.ff_count ?? 0) / node.cell_count)) : 0)
+    anyCov = true
+    for (let py = 0; py < cov.bh; py++) {
+      const gy = cov.by + py
+      if (gy < 0 || gy >= rh) continue
+      const wy = pDieY0 + ((gy + 0.5) / rh) * pDieH
+      const by = Math.max(0, Math.min(rows - 1, Math.floor(((wy - y0) / dh) * rows)))
+      const sRow = py * cov.bw
+      const rRow = gy * rw
+      const bRow = by * cols
+      for (let px = 0; px < cov.bw; px++) {
+        const v = cov.data[sRow + px]
+        if (v <= 0) continue
+        const gx = cov.bx + px
+        if (gx < 0 || gx >= rw) continue
+        const wx = pDieX0 + ((gx + 0.5) / rw) * pDieW
+        const bx = Math.max(0, Math.min(cols - 1, Math.floor(((wx - x0) / dw) * cols)))
+        const w = v / 255
+        valBuf[rRow + gx] += ratio * w
+        wBuf[rRow + gx] += w
+        valBin[bRow + bx] += ratio * w
+        wBin[bRow + bx] += w
+        totW += w
+        totFfW += ratio * w
+      }
+    }
+  }
+  if (!anyCov || totW <= 1e-6) return null
+  const grid = new Float32Array(totalBins)
+  let peakFf = 0
+  let hotspotBins = 0
+  for (let i = 0; i < totalBins; i++) {
+    if (wBin[i] <= 1e-6) continue
+    const ratio = Math.max(0, Math.min(1, valBin[i] / wBin[i]))
+    grid[i] = ratio
+    if (ratio > peakFf) peakFf = ratio
+    if (ratio >= 0.5) hotspotBins += 1
+  }
+  const { outW, outH } = computeMaskedRasterDims(rw, rh)
+  const rgbTmp: [number, number, number] = [0, 0, 0]
+  const dataUrl = renderRgbaCanvasToDataUrl(outW, outH, data => {
+    forEachMaskedDieRasterPixel(
+      { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: wBuf },
+      (byteOff, rx, ry, _nx, _ny, _wx, _wy, cov, cellCov) => {
+        const ri = ry * rw + rx
+        const ratio = Math.max(0, Math.min(1, valBuf[ri] / Math.max(1e-6, cov)))
+        sampleColorRampInto(ratio, CELL_KIND_RATIO_STOPS, rgbTmp)
+        const alpha = Math.round(cellCov * (0.72 + 0.24 * Math.pow(Math.max(ratio, 1 - ratio), 0.7)) * 255)
+        if (alpha <= 0) return
+        data[byteOff] = rgbTmp[0]
+        data[byteOff + 1] = rgbTmp[1]
+        data[byteOff + 2] = rgbTmp[2]
+        data[byteOff + 3] = alpha
+      },
+    )
+  })
+  if (!dataUrl) return null
+  const ffPct = Math.round((totFfW / totW) * 1000) / 10
+  return {
+    mode: 'cell_kind_ratio',
+    dataUrl,
+    cols,
+    rows,
+    grid,
+    binUmW,
+    binUmH,
+    peakPct: Math.round(peakFf * 100),
+    meanPct: Math.round(ffPct),
+    hotspotBins,
+    source: 'cell_pack',
+    rasterPixelUm: Math.max(pDieW / rw, pDieH / rh),
+    kindBreakdown: {
+      combPct: Math.max(0, Math.round((100 - ffPct) * 10) / 10),
+      ffPct,
+      latPct: 0,
+      clkPct: 0,
+      peakFfPct: Math.round(peakFf * 1000) / 10,
+      hotspotFfBins: hotspotBins,
+      rasterPixelUm: Math.max(pDieW / rw, pDieH / rh),
+      basis: 'tree_nodes',
+    },
+  }
+}
+
 export function computeDensityMap(
   mode: DensityMapMode,
   scene: FloorplanScene,
@@ -654,13 +1026,18 @@ export function computeDensityMap(
   driveExcludeClock = false,
   compareScene?: FloorplanScene | null,
   compareCellPackStore?: CellPackStore | null,
+  cellScope: HeatmapCellScope = 'all',
 ): ComputedDensityMap | null {
   if (mode === 'off' || typeof document === 'undefined') return null
+  if (isKindRatioDensityMapMode(mode)) {
+    return computeCellKindRatioMap(scene, cellPackStore, allCellNodeIds)
+  }
   if (isVtDensityMapMode(mode)) {
-    return computeUnifiedVtMap(scene, cellPackStore, allCellNodeIds, metrics, vtFilterMode, vtTargetLvtPct, vtSplitLlp, vtFocusClass)
+    const res = computeUnifiedVtMap(scene, cellPackStore, allCellNodeIds, metrics, vtFilterMode, vtTargetLvtPct, vtSplitLlp, vtFocusClass, cellScope)
+    return res ? { ...res, cellScope } : null
   }
   if (isDriveDensityMapMode(mode)) {
-    return computeDriveStrengthMapEngine(
+    const res = computeDriveStrengthMapEngine(
       scene,
       cellPackStore,
       allCellNodeIds,
@@ -674,6 +1051,7 @@ export function computeDensityMap(
         compareCellPackStore,
         vtTargetLvtPct,
         ppaContext,
+        cellScope,
       },
       {
         parseFinitePct,
@@ -684,6 +1062,7 @@ export function computeDensityMap(
         buildCsvVtSixLookup,
       },
     )
+    return res ? { ...res, cellScope } : null
   }
   if (isPowerDensityMapMode(mode) || isPpaDeltaMapMode(mode)) {
     return computePpaSpatialMap(mode, scene, cellPackStore, allCellNodeIds, metrics, ppaContext)
@@ -696,7 +1075,7 @@ export function computeDensityMap(
   const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
 
   let cellUtil: Float32Array = new Float32Array(totalBins)
-  let source: 'cell_pack' | 'density_grid' = 'density_grid'
+  let source: 'cell_pack' | 'cell_pack_kind_raster' | 'density_grid' = 'density_grid'
 
   let rasterSum: Float32Array | null = null
   let rw = 0
@@ -706,17 +1085,59 @@ export function computeDensityMap(
   let pDieW = dw
   let pDieH = dh
 
-  const cachedRaster = buildRasterSum(cellPackStore, allCellNodeIds)
-  if (cachedRaster) {
-    source = 'cell_pack'
-    rasterSum = cachedRaster.buf
-    rw = cachedRaster.rw
-    rh = cachedRaster.rh
-    pDieX0 = cachedRaster.x0
-    pDieY0 = cachedRaster.y0
-    pDieW = cachedRaster.w
-    pDieH = cachedRaster.h
-    cellUtil = rasterToBins(cachedRaster, scene.die_bbox, cols, rows)
+  const scopedKindChannels: ('comb' | 'ff' | 'lat' | 'clk')[] | null =
+    cellScope === 'comb' ? ['comb']
+      : cellScope === 'ff' ? ['ff']
+        : cellScope === 'lat' ? ['lat']
+          : cellScope === 'clk' ? ['clk']
+            : cellScope === 'seq' ? ['ff', 'lat']
+              : null
+
+  const kindRasterMeta = cellPackStore?.index.kind_raster
+  if (scopedKindChannels && cellPackStore?.isKindRasterReady && kindRasterMeta) {
+    const idx = cellPackStore.index
+    const [krw, krh] = kindRasterMeta.raster
+    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+    const invDbu = 1 / idx.dbu
+    const buf = new Float32Array(krw * krh)
+    for (const chName of scopedKindChannels) {
+      const blk = cellPackStore.getKindRasterChannel(chName)
+      if (!blk) continue
+      for (let py = 0; py < blk.bh; py++) {
+        const gy = blk.by + py
+        if (gy < 0 || gy >= krh) continue
+        const sRow = py * blk.bw
+        const dRow = gy * krw
+        for (let px = 0; px < blk.bw; px++) {
+          const gx = blk.bx + px
+          if (gx < 0 || gx >= krw) continue
+          const v = blk.data[sRow + px]
+          if (v > 0) buf[dRow + gx] += v / 255
+        }
+      }
+    }
+    source = 'cell_pack_kind_raster'
+    rasterSum = buf
+    rw = krw
+    rh = krh
+    pDieX0 = dx0 * invDbu
+    pDieY0 = dy0 * invDbu
+    pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+    cellUtil = rasterToBins({ buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH }, scene.die_bbox, cols, rows)
+  } else {
+    const cachedRaster = buildRasterSum(cellPackStore, allCellNodeIds)
+    if (cachedRaster) {
+      source = 'cell_pack'
+      rasterSum = cachedRaster.buf
+      rw = cachedRaster.rw
+      rh = cachedRaster.rh
+      pDieX0 = cachedRaster.x0
+      pDieY0 = cachedRaster.y0
+      pDieW = cachedRaster.w
+      pDieH = cachedRaster.h
+      cellUtil = rasterToBins(cachedRaster, scene.die_bbox, cols, rows)
+    }
   }
 
   const hasCoarseGrid =
@@ -847,6 +1268,7 @@ export function computeDensityMap(
     meanPct: activeCount > 0 ? Math.round((sumActive / activeCount) * 100) : 0,
     hotspotBins,
     source,
+    cellScope,
     ...(rasterSum && rw > 0 && rh > 0 ? { rasterPixelUm: Math.max(pDieW / rw, pDieH / rh) } : {}),
   }
 }
