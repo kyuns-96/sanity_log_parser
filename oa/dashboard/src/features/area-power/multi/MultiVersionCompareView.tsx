@@ -10,7 +10,17 @@ import { formatVersionLabel } from '@/lib/versionUtils'
 import { gateBasis } from '../gateCount'
 import { AREA_THRESHOLD, metricDef, requestedMetrics, type MetricDef } from '../metricCatalog'
 import { versionEcoNumbers } from '../tracking/trackingUtils'
-import { MAX_MULTI_VERSIONS, useMultiCompare, VERSION_SLOT_COLORS, type MultiCompareRow, type VersionColumnMeta } from './multiCompareApi'
+import {
+  loadCustomVersionNames,
+  MAX_CUSTOM_VERSION_NAME_LEN,
+  MAX_MULTI_VERSIONS,
+  saveCustomVersionNames,
+  useMultiCompare,
+  VERSION_SLOT_COLORS,
+  versionNameKey,
+  type MultiCompareRow,
+  type VersionColumnMeta,
+} from './multiCompareApi'
 import { MultiVersionBrowser } from './MultiVersionBrowser'
 import { MultiVersionSelector } from './MultiVersionSelector'
 import { MultiVersionTrendChart, type GateBasisEntry } from './MultiVersionTrendChart'
@@ -109,7 +119,22 @@ export function MultiVersionCompareView({
   const [selectorCollapsed, setSelectorCollapsed] = useState(false)
   const [chartCollapsed, setChartCollapsed] = useState(false)
   const [focusedRow, setFocusedRow] = useState<MultiCompareRow | null>(null)
+  const [customNames, setCustomNames] = useState<Record<string, string>>(loadCustomVersionNames)
   const autoSeededBlockRef = useRef('')
+
+  const handleRenameVersion = (key: string, nextName: string) => {
+    if (!key) return
+    const trimmed = nextName.trim().slice(0, MAX_CUSTOM_VERSION_NAME_LEN)
+    setCustomNames(prev => {
+      const existing = prev[key] || ''
+      if (trimmed === existing) return prev
+      const next = { ...prev }
+      if (trimmed) next[key] = trimmed
+      else delete next[key]
+      saveCustomVersionNames(next)
+      return next
+    })
+  }
 
   useEffect(() => {
     if (initialBlockId && initialBlockId !== blockId && project.blocks.some(b => b.id === initialBlockId)) {
@@ -252,19 +277,26 @@ export function MultiVersionCompareView({
       .filter((u): u is Upload => !!u)
       .map(upload => ({ upload, version: versionByAreaId.get(upload.version_id) }))
     const headerLabels = computeUniqueHeaderLabels(rawEntries)
-    return rawEntries.map(({ upload, version }, slotIndex) => ({
-      slotIndex,
-      tag: `V${slotIndex + 1}`,
-      shortLabel: headerLabels[slotIndex],
-      fullLabel: version ? formatVersionLabel(version) : (upload.execution_name || upload.id.slice(0, 8)),
-      cornerLabel: formatCornerLabel(upload),
-      isPor: Boolean(block?.por?.version_id && version && block.por.version_id === version.id),
-      upload,
-      version,
-      meta: metaById.get(upload.id),
-      color: VERSION_SLOT_COLORS[slotIndex % VERSION_SLOT_COLORS.length],
-    }))
-  }, [selectedUploadIds, uploadById, versionByAreaId, block?.por?.version_id, response?.uploads])
+    return rawEntries.map(({ upload, version }, slotIndex) => {
+      const key = versionNameKey(version, upload)
+      const customName = customNames[key] || ''
+      const originalLabel = version ? formatVersionLabel(version) : (upload.execution_name || upload.id.slice(0, 8))
+      return {
+        slotIndex,
+        tag: `V${slotIndex + 1}`,
+        shortLabel: customName || headerLabels[slotIndex],
+        fullLabel: customName ? `${customName} (${originalLabel})` : originalLabel,
+        originalLabel,
+        customName: customName || undefined,
+        cornerLabel: formatCornerLabel(upload),
+        isPor: Boolean(block?.por?.version_id && version && block.por.version_id === version.id),
+        upload,
+        version,
+        meta: metaById.get(upload.id),
+        color: VERSION_SLOT_COLORS[slotIndex % VERSION_SLOT_COLORS.length],
+      }
+    })
+  }, [selectedUploadIds, uploadById, versionByAreaId, block?.por?.version_id, response?.uploads, customNames])
 
   const gateBases = useMemo<GateBasisEntry[] | null>(() => {
     if (!gateCount) return null
@@ -322,6 +354,8 @@ export function MultiVersionCompareView({
         baselineIndex={safeBaselineIndex}
         onSelectionChange={handleSelectionChange}
         onBaselineIndexChange={setBaselineIndex}
+        customNames={customNames}
+        onRenameVersion={handleRenameVersion}
         collapsed={selectorCollapsed}
         onToggleCollapsed={() => setSelectorCollapsed(v => !v)}
       />

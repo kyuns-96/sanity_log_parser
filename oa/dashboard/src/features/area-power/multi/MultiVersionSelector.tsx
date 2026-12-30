@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ChevronDown, ChevronUp, Layers, Search, Star, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ChevronDown, ChevronUp, Layers, Pencil, RotateCcw, Search, Star, X } from 'lucide-react'
 import { cornerKey, formatCornerLabel, isAreaOnlyUpload, text, uploadName, type Upload } from '../api'
 import { StableLabel } from '@/components/ui/stable-label'
 import { Button, Empty } from '../components/workspace'
 import type { AtlasBlock, AtlasProject, AtlasVersion } from '@/features/atlas/atlasContext'
 import { formatVersionLabel } from '@/lib/versionUtils'
 import { compareTrackingBlocks, versionEcoNumbers } from '../tracking/trackingUtils'
-import { MAX_MULTI_VERSIONS, VERSION_SLOT_COLORS } from './multiCompareApi'
+import { MAX_CUSTOM_VERSION_NAME_LEN, MAX_MULTI_VERSIONS, VERSION_SLOT_COLORS, versionNameKey } from './multiCompareApi'
+import { VersionCardPopover, type VersionCardPopoverData } from './VersionCardPopover'
 
 interface MultiVersionSelectorProps {
   project: AtlasProject
@@ -18,8 +19,18 @@ interface MultiVersionSelectorProps {
   baselineIndex: number
   onSelectionChange: (uploadIds: string[], nextBaselineIndex?: number) => void
   onBaselineIndexChange: (index: number) => void
+  customNames: Record<string, string>
+  onRenameVersion: (versionKey: string, nextName: string) => void
   collapsed: boolean
   onToggleCollapsed: () => void
+}
+
+interface EditTarget {
+  scope: 'picker' | 'slot'
+  itemId: string
+  verKey: string
+  defaultLabel: string
+  initialValue: string
 }
 
 interface VersionCandidate {
@@ -65,11 +76,99 @@ export function MultiVersionSelector({
   baselineIndex,
   onSelectionChange,
   onBaselineIndexChange,
+  customNames,
+  onRenameVersion,
   collapsed,
   onToggleCollapsed,
 }: MultiVersionSelectorProps) {
   const [cornerFilter, setCornerFilter] = useState('')
   const [versionQuery, setVersionQuery] = useState('')
+  const [popover, setPopover] = useState<VersionCardPopoverData | null>(null)
+  const [editing, setEditing] = useState<EditTarget | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const hoverTimerRef = useRef<number | undefined>(undefined)
+  const editInputRef = useRef<HTMLInputElement>(null)
+  const editClosedRef = useRef(false)
+
+  const clearPopover = () => {
+    window.clearTimeout(hoverTimerRef.current)
+    setPopover(null)
+  }
+
+  const schedulePopover = (el: HTMLElement, build: (rect: DOMRect) => VersionCardPopoverData) => {
+    if (editing) return
+    window.clearTimeout(hoverTimerRef.current)
+    hoverTimerRef.current = window.setTimeout(() => {
+      if (!el.isConnected) return
+      setPopover(build(el.getBoundingClientRect()))
+    }, 60)
+  }
+
+  useEffect(() => () => window.clearTimeout(hoverTimerRef.current), [])
+
+  useEffect(() => {
+    if (!popover) return
+    const dismiss = () => setPopover(null)
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('resize', dismiss)
+    return () => {
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
+    }
+  }, [popover])
+
+  useEffect(() => {
+    if (!editing) return
+    const input = editInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+    }
+  }, [editing?.scope, editing?.itemId])
+
+  useEffect(() => {
+    setEditing(null)
+    clearPopover()
+  }, [blockId])
+
+  function startEditing(
+    scope: 'picker' | 'slot',
+    itemId: string,
+    verKey: string,
+    currentCustom: string,
+    defaultLabel: string,
+  ) {
+    clearPopover()
+    editClosedRef.current = false
+    const initialValue = currentCustom || defaultLabel
+    setEditing({ scope, itemId, verKey, defaultLabel, initialValue })
+    setEditDraft(initialValue)
+  }
+
+  function commitEdit(nextRaw?: string) {
+    if (editClosedRef.current || !editing) return
+    editClosedRef.current = true
+    const trimmed = (nextRaw ?? editDraft).trim()
+    if (!trimmed) {
+      onRenameVersion(editing.verKey, '')
+    } else if (trimmed !== editing.initialValue) {
+      if (trimmed === editing.defaultLabel) onRenameVersion(editing.verKey, '')
+      else onRenameVersion(editing.verKey, trimmed)
+    }
+    setEditing(null)
+  }
+
+  function cancelEdit() {
+    editClosedRef.current = true
+    setEditing(null)
+  }
+
+  function resetEdit() {
+    if (!editing) return
+    editClosedRef.current = true
+    onRenameVersion(editing.verKey, '')
+    setEditing(null)
+  }
 
   const projectReadyUploads = useMemo(
     () => uploads.filter(u => u.state === 'ready' && u.project_id === areaProjectId),
@@ -215,7 +314,9 @@ export function MultiVersionSelector({
     const q = versionQuery.trim().toLowerCase()
     if (!q) return candidates
     return candidates.filter(c => {
+      const custom = customNames[versionNameKey(c.version, c.preferredUpload || undefined)] || ''
       const hay = [
+        custom,
         c.version.net_ver,
         c.version.revision,
         c.version.layout,
@@ -224,7 +325,7 @@ export function MultiVersionSelector({
       ].join(' ').toLowerCase()
       return hay.includes(q)
     })
-  }, [candidates, versionQuery])
+  }, [candidates, versionQuery, customNames])
 
   function handleCornerChange(nextCorner: string) {
     setCornerFilter(nextCorner)
@@ -239,6 +340,7 @@ export function MultiVersionSelector({
   }
 
   function toggleVersion(candidate: VersionCandidate) {
+    clearPopover()
     const verAreaId = candidate.version.area_id
     if (!verAreaId) return
     const existing = selectedVersionAreaIds.get(verAreaId)
@@ -272,6 +374,7 @@ export function MultiVersionSelector({
   }
 
   function moveSlot(index: number, delta: -1 | 1) {
+    clearPopover()
     const target = index + delta
     if (target < 0 || target >= selectedUploadIds.length) return
     const next = [...selectedUploadIds]
@@ -284,6 +387,7 @@ export function MultiVersionSelector({
   }
 
   function removeSlot(index: number) {
+    clearPopover()
     const next = selectedUploadIds.filter((_, idx) => idx !== index)
     let nextBase = baselineIndex
     if (index < baselineIndex) nextBase = baselineIndex - 1
@@ -377,50 +481,131 @@ export function MultiVersionSelector({
             <div className="multi-version-grid" role="group" aria-label={`${block.name} 버전 목록`}>
               {filteredCandidates.map(candidate => {
                 const verAreaId = candidate.version.area_id!
+                const verKey = versionNameKey(candidate.version, candidate.preferredUpload || undefined)
+                const customName = customNames[verKey] || ''
+                const shownPickerName = customName || candidate.version.net_ver
+                const fullVersionLabel = formatVersionLabel(candidate.version)
                 const selectedEntry = selectedVersionAreaIds.get(verAreaId)
                 const isSelected = Boolean(selectedEntry)
                 const disabled = !isSelected && selectedUploadIds.length >= MAX_MULTI_VERSIONS
                 const slotIdx = selectedEntry?.slotIndex ?? -1
                 const slotColor = slotIdx >= 0 ? VERSION_SLOT_COLORS[slotIdx % VERSION_SLOT_COLORS.length] : undefined
+                const isEditingPicker = editing?.scope === 'picker' && editing.itemId === candidate.version.id
+                const preferredCorner = candidate.preferredUpload ? formatCornerLabel(candidate.preferredUpload) : ''
+                const preferredUploadLabel = candidate.preferredUpload ? uploadName(candidate.preferredUpload) : ''
+                const subRevText = customName
+                  ? [candidate.version.net_ver, candidate.version.revision].filter(Boolean).join(' · ')
+                  : (candidate.version.revision || '—')
                 return (
-                  <label
+                  <div
                     key={candidate.version.id}
-                    className={`multi-version-item${isSelected ? ' is-selected' : ''}${!candidate.hasSelectedCorner ? ' is-other-corner' : ''}${disabled ? ' is-disabled' : ''}`}
+                    className={`multi-version-item${isSelected ? ' is-selected' : ''}${!candidate.hasSelectedCorner ? ' is-other-corner' : ''}${disabled ? ' is-disabled' : ''}${isEditingPicker ? ' is-editing' : ''}`}
                     style={slotColor ? { '--slot-color': slotColor } as React.CSSProperties : undefined}
-                    title={formatVersionLabel(candidate.version)}
+                    onClick={() => {
+                      if (!disabled && !isEditingPicker) toggleVersion(candidate)
+                    }}
+                    onMouseEnter={e => {
+                      if (isEditingPicker) return
+                      const cardEl = e.currentTarget
+                      schedulePopover(cardEl, rect => ({
+                        rect,
+                        slotTag: isSelected ? `V${slotIdx + 1}` : undefined,
+                        slotColor,
+                        isBaseline: isSelected && slotIdx === baselineIndex,
+                        customName: customName || undefined,
+                        fullVersionLabel,
+                        netVer: candidate.version.net_ver,
+                        revision: candidate.version.revision,
+                        layout: candidate.version.layout,
+                        isPor: candidate.isPor,
+                        ecos: candidate.ecos,
+                        cornerLabel: preferredCorner,
+                        uploadLabel: preferredUploadLabel,
+                        uploadCount: candidate.uploads.length,
+                        cornerWarning: !candidate.hasSelectedCorner,
+                      }))
+                    }}
+                    onMouseLeave={clearPopover}
                   >
                     <input
                       type="checkbox"
                       checked={isSelected}
                       disabled={disabled}
+                      aria-label={`${shownPickerName} 비교 대상 선택`}
+                      onClick={e => e.stopPropagation()}
                       onChange={() => toggleVersion(candidate)}
                     />
                     <div className="multi-version-item-body">
                       <div className="multi-version-item-top">
-                        <strong>{candidate.version.net_ver}</strong>
-                        {candidate.version.layout && <span className="tracking-layout-pill">{candidate.version.layout}</span>}
-                        {candidate.isPor && <span className="tracking-por-pill">PoR</span>}
-                        {isSelected && (
-                          <span className="multi-item-slot-badge">
-                            V{slotIdx + 1}{slotIdx === baselineIndex ? ' ★' : ''}
-                          </span>
+                        {isEditingPicker ? (
+                          <div className="multi-name-editor" onClick={e => e.stopPropagation()}>
+                            <input
+                              ref={editInputRef}
+                              type="text"
+                              className="multi-name-input"
+                              value={editDraft}
+                              maxLength={MAX_CUSTOM_VERSION_NAME_LEN}
+                              placeholder={candidate.version.net_ver}
+                              aria-label="버전 표시 이름 입력"
+                              onChange={e => setEditDraft(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') { e.preventDefault(); commitEdit() }
+                                else if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
+                              }}
+                              onBlur={() => commitEdit()}
+                            />
+                            {customName && (
+                              <button
+                                type="button"
+                                className="multi-name-reset-btn"
+                                title="원래 버전 이름으로 복원"
+                                aria-label="원래 버전 이름으로 복원"
+                                onMouseDown={e => e.preventDefault()}
+                                onClick={e => { e.stopPropagation(); resetEdit() }}
+                              >
+                                <RotateCcw size={11} />
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className={`multi-name-trigger multi-version-name-btn${customName ? ' is-custom' : ''}`}
+                              aria-label={`버전 이름 변경 (현재: ${shownPickerName})`}
+                              onClick={e => {
+                                e.stopPropagation()
+                                startEditing('picker', candidate.version.id, verKey, customName, candidate.version.net_ver)
+                              }}
+                            >
+                              <strong>{shownPickerName}</strong>
+                              <Pencil size={11} className="multi-name-edit-icon" aria-hidden="true" />
+                            </button>
+                            {candidate.version.layout && <span className="tracking-layout-pill">{candidate.version.layout}</span>}
+                            {candidate.isPor && <span className="tracking-por-pill">PoR</span>}
+                            {isSelected && (
+                              <span className="multi-item-slot-badge">
+                                V{slotIdx + 1}{slotIdx === baselineIndex ? ' ★' : ''}
+                              </span>
+                            )}
+                          </>
                         )}
                       </div>
                       <div className="multi-version-item-sub">
-                        <span className="multi-item-rev">{candidate.version.revision || '—'}</span>
+                        <span className="multi-item-rev">{subRevText}</span>
                         {candidate.ecos.length > 0 && (
                           <span className="multi-item-eco">{candidate.ecos.join(', ')}</span>
                         )}
                       </div>
                       <div className="multi-version-item-meta">
                         {candidate.hasSelectedCorner ? (
-                          <span>{candidate.preferredUpload ? formatCornerLabel(candidate.preferredUpload) : ''}{candidate.uploads.length > 1 ? ` · 실행 ${candidate.uploads.length}건` : ''}</span>
+                          <span>{preferredCorner}{candidate.uploads.length > 1 ? ` · 실행 ${candidate.uploads.length}건` : ''}</span>
                         ) : (
-                          <span className="multi-item-warn">선택 corner 없음 ({candidate.preferredUpload ? formatCornerLabel(candidate.preferredUpload) : ''})</span>
+                          <span className="multi-item-warn">선택 corner 없음 ({preferredCorner})</span>
                         )}
                       </div>
                     </div>
-                  </label>
+                  </div>
                 )
               })}
               {!filteredCandidates.length && (
@@ -440,7 +625,7 @@ export function MultiVersionSelector({
               <Layers size={14} />
               선택된 버전 {selectedEntries.length} / {MAX_MULTI_VERSIONS}
             </strong>
-            <small>★ 버튼으로 기준 버전을 바꾸거나 ←/→로 열 순서를 조정할 수 있습니다.</small>
+            <small>이름을 클릭해 표시 이름을 바꾸거나 ★ 기준 지정 · ←/→ 열 순서를 조정할 수 있습니다.</small>
           </div>
           <div className="multi-selected-chips">
             {selectedEntries.map((entry, idx) => {
@@ -449,11 +634,40 @@ export function MultiVersionSelector({
               const verUploads = entry.candidate?.uploads || [entry.upload]
               const cornerLabel = formatCornerLabel(entry.upload)
               const mismatchCorner = Boolean(cornerFilter && cornerKey(entry.upload) !== cornerFilter)
+              const verKey = versionNameKey(entry.version, entry.upload)
+              const customName = customNames[verKey] || ''
+              const defaultSlotLabel = shortVersionLabel(entry.version, entry.upload)
+              const shownSlotLabel = customName || defaultSlotLabel
+              const fullVersionLabel = entry.version ? formatVersionLabel(entry.version) : uploadName(entry.upload)
+              const isEditingSlot = editing?.scope === 'slot' && editing.itemId === entry.upload.id
+              const slotEcos = entry.version ? versionEcoNumbers(entry.version, entry.upload) : []
               return (
                 <div
                   key={entry.upload.id}
-                  className={`multi-slot-card${isBaseline ? ' is-baseline' : ''}${mismatchCorner ? ' is-corner-mismatch' : ''}`}
+                  className={`multi-slot-card${isBaseline ? ' is-baseline' : ''}${mismatchCorner ? ' is-corner-mismatch' : ''}${isEditingSlot ? ' is-editing' : ''}`}
                   style={{ '--slot-color': color } as React.CSSProperties}
+                  onMouseEnter={e => {
+                    if (isEditingSlot) return
+                    const cardEl = e.currentTarget
+                    schedulePopover(cardEl, rect => ({
+                      rect,
+                      slotTag: `V${idx + 1}`,
+                      slotColor: color,
+                      isBaseline,
+                      customName: customName || undefined,
+                      fullVersionLabel,
+                      netVer: entry.version?.net_ver,
+                      revision: entry.version?.revision,
+                      layout: entry.version?.layout,
+                      isPor: entry.candidate?.isPor,
+                      ecos: slotEcos,
+                      cornerLabel,
+                      uploadLabel: uploadName(entry.upload),
+                      uploadCount: verUploads.length,
+                      cornerWarning: mismatchCorner,
+                    }))
+                  }}
+                  onMouseLeave={clearPopover}
                 >
                   <div className="multi-slot-top">
                     <span className="multi-slot-tag">
@@ -463,7 +677,7 @@ export function MultiVersionSelector({
                     <button
                       type="button"
                       className={`multi-pin-btn${isBaseline ? ' is-active' : ''}`}
-                      onClick={() => onBaselineIndexChange(idx)}
+                      onClick={() => { clearPopover(); onBaselineIndexChange(idx) }}
                       title={isBaseline ? '현재 비교 기준 버전' : '이 버전을 비교 기준으로 설정'}
                       aria-pressed={isBaseline}
                     >
@@ -499,15 +713,61 @@ export function MultiVersionSelector({
                       </button>
                     </div>
                   </div>
-                  <div className="multi-slot-name" title={entry.version ? formatVersionLabel(entry.version) : uploadName(entry.upload)}>
-                    <strong>{shortVersionLabel(entry.version, entry.upload)}</strong>
-                    {entry.version?.layout && <span className="tracking-layout-pill">{entry.version.layout}</span>}
-                    {entry.candidate?.isPor && <span className="tracking-por-pill">PoR</span>}
+                  <div className="multi-slot-name">
+                    {isEditingSlot ? (
+                      <div className="multi-name-editor" onClick={e => e.stopPropagation()}>
+                        <input
+                          ref={editInputRef}
+                          type="text"
+                          className="multi-name-input"
+                          value={editDraft}
+                          maxLength={MAX_CUSTOM_VERSION_NAME_LEN}
+                          placeholder={defaultSlotLabel}
+                          aria-label={`V${idx + 1} 버전 표시 이름 입력`}
+                          onChange={e => setEditDraft(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') { e.preventDefault(); commitEdit() }
+                            else if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
+                          }}
+                          onBlur={() => commitEdit()}
+                        />
+                        {customName && (
+                          <button
+                            type="button"
+                            className="multi-name-reset-btn"
+                            title="원래 버전 이름으로 복원"
+                            aria-label="원래 버전 이름으로 복원"
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={e => { e.stopPropagation(); resetEdit() }}
+                          >
+                            <RotateCcw size={11} />
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className={`multi-name-trigger multi-slot-name-btn${customName ? ' is-custom' : ''}`}
+                          aria-label={`V${idx + 1} 버전 이름 변경 (현재: ${shownSlotLabel})`}
+                          onClick={e => {
+                            e.stopPropagation()
+                            startEditing('slot', entry.upload.id, verKey, customName, defaultSlotLabel)
+                          }}
+                        >
+                          <strong>{shownSlotLabel}</strong>
+                          <Pencil size={11} className="multi-name-edit-icon" aria-hidden="true" />
+                        </button>
+                        {entry.version?.layout && <span className="tracking-layout-pill">{entry.version.layout}</span>}
+                        {entry.candidate?.isPor && <span className="tracking-por-pill">PoR</span>}
+                      </>
+                    )}
                   </div>
                   {verUploads.length > 1 ? (
                     <select
                       className="multi-slot-upload-select"
                       value={entry.upload.id}
+                      onFocus={clearPopover}
                       onChange={e => replaceSlotUpload(idx, e.target.value)}
                       aria-label={`V${idx + 1} 실행 파일 선택`}
                       title={uploadName(entry.upload)}
@@ -519,7 +779,7 @@ export function MultiVersionSelector({
                       ))}
                     </select>
                   ) : (
-                    <small className="multi-slot-corner" title={uploadName(entry.upload)}>{cornerLabel}</small>
+                    <small className="multi-slot-corner">{cornerLabel}</small>
                   )}
                 </div>
               )
@@ -527,6 +787,7 @@ export function MultiVersionSelector({
           </div>
         </div>
       )}
+      <VersionCardPopover data={editing ? null : popover} />
     </section>
   )
 }

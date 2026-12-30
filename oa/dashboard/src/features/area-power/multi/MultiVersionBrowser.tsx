@@ -1166,9 +1166,14 @@ export function MultiVersionBrowser({
                   const ev = evaluateCell(selectedLine.row, metric, idx)
                   const valText = selectedLine.row.present[idx] ? formatPlainNumberFromFraction(ev.value, metric) : '없음'
                   return (
-                    <span key={ver.upload.id} className={`multi-detail-chip${idx === baselineIndex ? ' is-base' : ''}`}>
+                    <span
+                      key={ver.upload.id}
+                      className={`multi-detail-chip${idx === baselineIndex ? ' is-base' : ''}`}
+                      title={ver.fullLabel}
+                    >
                       <i style={{ background: ver.color }} aria-hidden="true" />
                       <strong>{ver.tag}</strong>
+                      {ver.customName && <span className="multi-detail-chip-name">{ver.customName}</span>}
                       <span>{valText}</span>
                       {!ev.isRefSlot && ev.subText && ev.subText !== '—' && (
                         <em className={ev.tone === 'muted' ? 'noise-muted' : ev.tone}>{ev.subText}</em>
