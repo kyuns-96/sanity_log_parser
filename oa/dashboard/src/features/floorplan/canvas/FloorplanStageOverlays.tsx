@@ -2,6 +2,7 @@ import { useCallback } from 'react'
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, AlertCircle, ArrowDownToLine, Camera, ClipboardCheck, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, Sparkles, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { StableLabel } from '@/components/ui/stable-label'
 import { Toast } from '@/components/ui/toast'
+import { shortcutLabel } from '@/lib/shortcuts'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
@@ -212,7 +213,7 @@ export interface FloorplanStageOverlaysProps {
   sandboxHaloInput: string
   setSandboxHaloInput: import("react").Dispatch<import("react").SetStateAction<string>>
   applyUniformHaloToSelected: (marginUm: number) => void
-  histRef: import("react").RefObject<{ undo: Map<string, MacroOverride>[]; redo: Map<string, MacroOverride>[]; prev: Map<string, MacroOverride>; applying: boolean; inDrag: boolean; dragPushed: boolean; }>
+  histRef: import("react").RefObject<import("./editHistory").CanvasEditHistory>
   undo: () => void
   redo: () => void
   overrides: Map<string, MacroOverride>
@@ -1263,8 +1264,8 @@ export function FloorplanStageOverlays({
                 </div>
 
                 <div className="fp-sandbox-row is-foot">
-                  <IconButton label="실행 취소 (Ctrl+Z)" disabled={!canWrite || !histRef.current.undo.length} onClick={undo}><Undo2 size={15} /></IconButton>
-                  <IconButton label="다시 실행 (Ctrl+Shift+Z)" disabled={!canWrite || !histRef.current.redo.length} onClick={redo}><Redo2 size={15} /></IconButton>
+                  <IconButton label={`실행 취소 (${shortcutLabel('mod+Z')})`} disabled={!canWrite || !histRef.current.undo.length} onClick={undo}><Undo2 size={15} /></IconButton>
+                  <IconButton label={`다시 실행 (${shortcutLabel('mod+shift+Z')})`} disabled={!canWrite || !histRef.current.redo.length} onClick={redo}><Redo2 size={15} /></IconButton>
                   <IconButton label="전체 초기화" disabled={!overrides.size} onClick={() => onOverridesChange(new Map())}><RotateCcw size={14} /></IconButton>
                   <i className="fp-divider" aria-hidden="true" />
                   <IconButton label={`자석 스냅 ${snapEnabled ? '켜짐' : '꺼짐'} — 다른 Hard Macro의 Halo 경계·모서리·중심, Die 경계에 붙음 (드래그 중 Alt로 일시 해제)`} pressed={snapEnabled} onClick={() => setSnapEnabled(v => !v)}><Magnet size={15} /></IconButton>
@@ -1437,7 +1438,7 @@ export function FloorplanStageOverlays({
                   </button>
 
                   <span className="fp-sb-count">측정 <b>{rulers.length}</b>개</span>
-                  <IconButton label="자 실행 취소 (Ctrl+Z)" disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>
+                  <IconButton label={`자 실행 취소 (${shortcutLabel('mod+Z')})`} disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>
                   <button
                     type="button"
                     className="fp-ruler-action-btn is-danger"

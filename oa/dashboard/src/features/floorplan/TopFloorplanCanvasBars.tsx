@@ -1,3 +1,4 @@
+import { shortcutLabel } from '@/lib/shortcuts'
 import { memo, type RefObject } from 'react'
 import { Popover } from 'radix-ui'
 import {
@@ -532,10 +533,10 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
         </div>
 
         <div className="fp-sandbox-row is-foot">
-          <IconButton label="실행 취소 (Ctrl+Z)" disabled={!canUndo} onClick={onUndo}>
+          <IconButton label={`실행 취소 (${shortcutLabel('mod+Z')})`} disabled={!canUndo} onClick={onUndo}>
             <Undo2 size={15} />
           </IconButton>
-          <IconButton label="다시 실행 (Ctrl+Shift+Z)" disabled={!canRedo} onClick={onRedo}>
+          <IconButton label={`다시 실행 (${shortcutLabel('mod+shift+Z')})`} disabled={!canRedo} onClick={onRedo}>
             <Redo2 size={15} />
           </IconButton>
           <i className="fp-divider" aria-hidden="true" />
