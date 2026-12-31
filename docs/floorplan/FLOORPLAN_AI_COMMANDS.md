@@ -59,7 +59,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (131 Actions / 41 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (132 Actions / 41 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -108,7 +108,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `scan.focus_chain` — 특정 Scan 체인(`chainId`/`chainName`) 또는 최악 Macro 횡단·장거리 홉(`mode?: "chain"|"worst_hop"|"worst_cross_macro"|"worst_detour"`, `hopIndex?`, `minZoom?`) 포커스
 - `scan.open_tab` — 우측 Inspector의 Scan 탭(`tab: "occ"|"chains"|"elements"`) 열기 및 오버레이 활성화
 
-### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·PPA·도구·캡처 (38)
+### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·PPA·도구·캡처·공유 (39)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
 - 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `schematic` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
 - 범위(6): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?` — `project`만 주면 그 프로젝트에서 마지막으로 본 블록, 없으면 TOP), `scope.open_home` (블록 선택 홈으로 이동), `scope.set_favorite` **(Tier 2)** (`target: "project"|"block"`, `favorite: bool`, `project?`, `block?` — 개인 즐겨찾기라 쓰기 권한은 요구하지 않음), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
@@ -118,7 +118,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - 영역/Instance STD Utilization(4): `util.probe_region` (`bbox?`, `points?`, `label?`, `focus?`, `clearPrevious?`), `util.edit_probe` (`probeId?`, `index?`, `op: "insert_vertex"|"remove_vertex"|"carve_corner"|"reset_rect"|"move_edge"|"move_vertex"`, `edgeIndex?`, `vertexIndex?`, `x?`, `y?`, `coord?`, `corner?: "nw"|"ne"|"se"|"sw"`, `fraction?`), `util.clear_probes` (`probeId?`, `index?`), `util.inspect_instance` (`path?`, `enabled?`, `territoryMode?: "tight"|"bbox"`, `mergeRadiusUm?`, `outlierMaxSharePct?`, `outlierMaxCells?`, `includeOutliers?`, `showTerritory?`, `showOutliers?`, `focusCluster?`)
 - PrimeTime / DB STA 타이밍(1): `pt.control` (`fit_all`, `select`, `toggle_waypoints`, `color_hierarchies`, `open_panel`, `close_panel`, `open_import`, `import_text`, `toggle_path`, `remove_path`, `clear_all`, `focus_stage`, `load_db` [연결된 `DATIM2` DB STA 자동 로드], `set_sta_filter` [`scenario?`, `mode?`, `checkType?: "all"|"setup"|"hold"`, `cause?: "all"|"detour"|"long_flight"|"logic_depth"|"clock_skew"|"drv_slew"|"cell_dominated"`, `topN?`], `set_sta_overlay` [`heatmap?: "off"|"wns"|"tns"|"nvp"`, `showBundles?`, `showClockPaths?` (Launch/Capture Clock + Common Point), `showWaypoints?`]) — `context_digest.available_data.has_db_sta` / `sta_summary` 및 `query.pt_paths`로 DB STA 요약·원인·3색 클록 경로 정보 조회 가능
 - PPA 연동(2): `ppa.highlight_findings` (T0 — `verdicts?: ("unexpected"|"needs_review"|"expected"|"minor")[]`; PPA AI Triage 이상치 모듈을 도면에 하이라이트), `ppa.open_compare_split` (T0 — PPA 기준 비교 도면 분할 창 열기)
-- 도구/캡처(2): `tool.set` (`tool: "inspect"|"ruler"|"util"|"capture"|"pin"|"sandbox"`), `capture.snapshot` (`caption?`, `bbox?: [x0,y0,x1,y1]`, `copyToClipboard?`, `includeLegend?`)
+- 도구/캡처/공유(3): `tool.set` (`tool: "inspect"|"ruler"|"util"|"capture"|"pin"|"sandbox"`), `capture.snapshot` (`caption?`, `bbox?: [x0,y0,x1,y1]`, `copyToClipboard?`, `includeLegend?`), `view.copy_share_link` (T0 — `title?`; 현재 도면의 범위·레이어·카메라·오버레이·탭셋을 RBAC 검증되는 공유 링크 `/?share=<id>`로 생성해 클립보드 복사)
 
 ### B1. CMU Bounds & Placement Blockages (14)
 - Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1 — 단건 또는 `all`/`*` 전체 삭제)
@@ -143,9 +143,9 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 4. TOP Floorplan Planning 커맨드 카탈로그 (32 Actions / 5 Queries)
+## 4. TOP Floorplan Planning 커맨드 카탈로그 (33 Actions / 5 Queries)
 
-- **Tier 0 (조회/UI)**: `top.select_block`, `top.select_blocks`, `top.focus_point`, `top.set_view`, `top.measure`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`, `top.export_visio`, `top.open_visio_import`
+- **Tier 0 (조회/UI)**: `top.select_block`, `top.select_blocks`, `top.focus_point`, `top.set_view`, `top.measure`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`, `top.export_visio`, `top.open_visio_import`, `top.copy_share_link`
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
@@ -158,13 +158,16 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 2. **Review 카탈로그 자동 로드 패리티**: `schemaConstants.ts`의 `ALL_ACTION_TYPES` / `ALL_QUERY_TYPES` / `TIER_1_TYPES` / `TIER_2_TYPES` == `oa/floorplan/planner/catalog.py`(파사드 `ai_planner.py`)의 `ALLOWED_ACTION_TYPES` / `ALLOWED_QUERY_TYPES`
 3. **TOP 카탈로그 자동 로드 패리티**: `topCommandSchema.ts`의 `TopAction` / `TopQuery` 타입 집합 == `catalog.py`의 `ALLOWED_TOP_ACTION_TYPES` / `ALLOWED_TOP_QUERY_TYPES`
 4. **스트리밍 힌트 라벨 완전성**: 위 모든 액션·쿼리 ID에 한국어 `hint`가 JSON 카탈로그에 등록되어 `aiCommandStream.ts`의 `HINT_LABELS`로 자동 로드됨
-5. **문서 카탈로그 일치**: 이 문서 §3(131 Actions / 41 Queries)·§4(32 Actions / 5 Queries)가 JSON 카탈로그와 100% 일치함
+5. **문서 카탈로그 일치**: 이 문서 §3(132 Actions / 41 Queries)·§4(33 Actions / 5 Queries)가 JSON 카탈로그와 100% 일치함
 6. **빌드 및 역할 테스트**: `oa/dashboard`에서 `npx tsc --noEmit` 및 `npx vite build --logLevel warn`, 백엔드에서 `python3 run_tests.py --role oa` 통과
 
 ---
 
 ## 6. 변경 이력
 
+- 2026-12-31: **전 시스템 화면 공유 링크(`/?share=<id>`) · SSO 로그인 복귀 · URL 동기화 및 AI 커맨드 추가**(`oa/share_links.py`, `oa/atlas_api.py`, `oa/dashboard_api.py`, `oa/dashboard/src/lib/postLoginReturn.ts`, `oa/dashboard/src/features/atlas/shareLinkContext.tsx`, `FloorplanReviewPage.tsx`, `FloorplanTopbar.tsx`, `TopFloorplanWorkspace.tsx`, `command/*`, `topCommand*.ts`, `oa/floorplan/planner/*`):
+  - **공유 링크·URL 동기화:** Floorplan 상단 `링크 공유` 버튼과 사이드바 공용 `화면 링크 복사` 버튼으로 현재 범위·레이어·카메라·오버레이·탭셋(TOP Planning 포함)을 서버 `WS_CONFIG`에 저장해 `/?share=<id>` 링크를 발급하고, 수신자 접속 시 SSO 로그인 후 자동 복귀 및 실시간 RBAC 검증을 거쳐 상대방 개인 `localStorage`를 덮어쓰지 않고 동일 화면을 재현한다. URL에는 `fp`·`cmp`·`mode`·`plan`을 동기화한다.
+  - **AI 동기화:** 양쪽 JSON 카탈로그에 `view.copy_share_link`(Review, Tier 0)와 `top.copy_share_link`(TOP, Tier 0)를 등록하고 TS 스키마·실행기·로컬 해석기·OA 플래너(`sanitize_action_view.py`·`sanitize_guards.py`·`weak_normalizer.py`·`prompts.py`)를 100% 동기화했다.
 - 2026-12-30: **목록 높이·작은 글자·흐린 안내문 정리**(`styles/inspector-cards.css`, `styles/top-floorplan.css`, `TopFloorplanInspector.tsx`, `inspector/*`, `ChecklistReuseDialog.tsx`, `InstanceUtilPanel.tsx`, `CmuBoundWorkbench.tsx`): 표시만 바꾼 변경이며 액션·쿼리·프롬프트는 그대로다.
   - 인스펙터 목록은 화면 높이의 38%까지, TOP Sub-block 목록은 26%까지 늘어난다. TOP 목록에서 Macro는 이름과 크기를 한 줄로 보여준다.
   - Floorplan 스타일의 10px 미만 글자를 10px로 올렸다. 흐린 글자는 `text-muted-foreground`를 쓴다. `text-muted`는 배경색을 글자에 입히는 클래스라 안내문이 보이지 않았다.

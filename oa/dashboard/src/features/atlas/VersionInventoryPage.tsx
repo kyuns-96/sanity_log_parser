@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowRight,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { StableLabel } from '@/components/ui/stable-label'
 import { formatProjectOptionLabel, useAtlasScopedProject } from './atlasContext'
+import { useShareLink } from './shareLinkContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { getStageSpec, type DesignStep } from '@/features/floorplan/designSteps'
@@ -159,16 +160,23 @@ const formatBytes = (value?: number | null) => {
   return `${(value / (1024 * 1024)).toFixed(2)} MB`
 }
 
+const VALID_STATUS_FILTERS = new Set<StatusFilter>(['all', 'por', 'sanity', 'area', 'power', 'timing', 'physical', 'empty'])
+function parseStatusFilter(raw: string | null): StatusFilter {
+  return raw && VALID_STATUS_FILTERS.has(raw as StatusFilter) ? (raw as StatusFilter) : 'all'
+}
+
 export default function VersionInventoryPage() {
   const { t } = useTranslation()
   const { atlas, projects, projectId: selectedProjectId, setProjectId: setSelectedProjectId, project: currentProject } = useAtlasScopedProject()
+  const shareLink = useShareLink()
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
   const catalog = atlas.catalog
 
-  const [selectedBlockId, setSelectedBlockId] = useState('')
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [selectedBlockId, setSelectedBlockId] = useState(() => new URLSearchParams(atlas.routeSearch).get('block') || '')
+  const [search, setSearch] = useState(() => new URLSearchParams(atlas.routeSearch).get('q') || '')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => parseStatusFilter(new URLSearchParams(atlas.routeSearch).get('status')))
+  const [appliedRouteSearch, setAppliedRouteSearch] = useState(atlas.routeSearch)
   const [data, setData] = useState<InventoryResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -177,6 +185,70 @@ export default function VersionInventoryPage() {
   const [reportsByVer, setReportsByVer] = useState<Record<string, { loading: boolean; items: AtlasReportSummary[]; error?: string }>>({})
   const [deletingUpload, setDeletingUpload] = useState<InventoryUpload | null>(null)
   const [porTarget, setPorTarget] = useState<InventoryItem | null>(null)
+  const pendingExpandedRef = useRef<string[] | null>(null)
+
+  useEffect(() => {
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'versions') return
+    const nextBlock = sp.get('block') || ''
+    const nextStatus = parseStatusFilter(sp.get('status'))
+    const nextQ = sp.get('q') || ''
+    setSelectedBlockId(prev => (prev === nextBlock ? prev : nextBlock))
+    setStatusFilter(prev => (prev === nextStatus ? prev : nextStatus))
+    setSearch(prev => (prev === nextQ ? prev : nextQ))
+    setAppliedRouteSearch(atlas.routeSearch)
+  }, [atlas.routeSearch])
+
+  useEffect(() => {
+    if (appliedRouteSearch !== atlas.routeSearch) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'versions') return
+    if (selectedBlockId) sp.set('block', selectedBlockId)
+    else sp.delete('block')
+    if (statusFilter !== 'all') sp.set('status', statusFilter)
+    else sp.delete('status')
+    if (search.trim()) sp.set('q', search.trim())
+    else sp.delete('q')
+    const href = `/?${sp.toString()}`
+    if (href !== `/${atlas.routeSearch}`) {
+      try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
+    }
+  }, [selectedBlockId, statusFilter, search, atlas.routeSearch, appliedRouteSearch, atlas.replaceRoute])
+
+  useEffect(() => {
+    if (!shareLink) return
+    const shared = shareLink.consumePendingShare('versions')
+    if (!shared) return
+    const st = shared.state || {}
+    if (typeof st.blockId === 'string') setSelectedBlockId(st.blockId)
+    if (typeof st.statusFilter === 'string') setStatusFilter(parseStatusFilter(st.statusFilter))
+    if (typeof st.search === 'string') setSearch(st.search)
+    if (Array.isArray(st.expanded)) {
+      pendingExpandedRef.current = st.expanded.filter((v): v is string => typeof v === 'string').slice(0, 50)
+    }
+  }, [shareLink, shareLink?.pendingShare])
+
+  useEffect(() => {
+    if (!shareLink) return
+    return shareLink.registerCollector('versions', () => {
+      const sp = new URLSearchParams({ page: 'versions' })
+      if (selectedProjectId) sp.set('project', selectedProjectId)
+      if (selectedBlockId) sp.set('block', selectedBlockId)
+      if (statusFilter !== 'all') sp.set('status', statusFilter)
+      if (search.trim()) sp.set('q', search.trim())
+      return {
+        projectId: selectedProjectId || null,
+        blockId: selectedBlockId || null,
+        href: `/?${sp.toString()}`,
+        state: {
+          blockId: selectedBlockId,
+          statusFilter,
+          search: search.trim(),
+          expanded: [...expanded].slice(0, 50),
+        },
+      }
+    })
+  }, [shareLink, selectedProjectId, selectedBlockId, statusFilter, search, expanded])
 
   useEffect(() => {
     if (selectedBlockId && currentProject && !currentProject.blocks.some(b => b.id === selectedBlockId)) {
@@ -216,6 +288,16 @@ export default function VersionInventoryPage() {
       setReportsByVer(prev => ({ ...prev, [key]: { loading: false, items: [], error: cause instanceof Error ? cause.message : String(cause) } }))
     }
   }, [auth.request, selectedProjectId])
+
+  useEffect(() => {
+    if (!data || !pendingExpandedRef.current?.length) return
+    const wanted = new Set(pendingExpandedRef.current)
+    pendingExpandedRef.current = null
+    const matched = data.items.filter(item => wanted.has(`${item.block_id}:${item.version_id}`))
+    if (!matched.length) return
+    setExpanded(new Set(matched.map(item => `${item.block_id}:${item.version_id}`)))
+    for (const item of matched) void loadReportsForVersion(item)
+  }, [data, loadReportsForVersion])
 
   function toggleRow(item: InventoryItem) {
     const key = `${item.block_id}:${item.version_id}`

@@ -1351,5 +1351,11 @@
  "유효한 TOP 조회 요청이 없습니다.": "There are no valid TOP queries.",
  "TOP 데이터 조회 {{count}}건을 수행합니다.": "Running {{count}} TOP data queries.",
  "현재 TOP 워크스페이스에서 지원하지 않는 작업입니다.": "This is not supported in the TOP workspace.",
- "안내할 내용이 없습니다.": "There is nothing to show."
+ "안내할 내용이 없습니다.": "There is nothing to show.",
+ "현재 화면 공유 링크 복사": "Copy share link for current view",
+ "현재 TOP 화면 공유 링크 복사": "Copy share link for current TOP view",
+ "공유 링크 핸들러가 연결되지 않았습니다.": "Share link handler is not connected.",
+ "공유 링크 복사 완료: {{url}}": "Share link copied: {{url}}",
+ "공유 링크 생성 완료: {{url}}": "Share link created: {{url}}",
+ "현재 TOP 화면의 공유 링크를 복사합니다.": "Copying a share link for the current TOP view."
 }

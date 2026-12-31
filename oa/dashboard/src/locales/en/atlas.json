@@ -445,5 +445,21 @@
  "상세 검토 ↔ 일괄 매트릭스": "Detailed review ↔ bulk matrix",
  "어디서나": "Everywhere",
  "이 화면의 검색창으로": "Go to this screen's search box",
- "사이드바 접기 · 펼치기": "Collapse · expand sidebar"
+ "사이드바 접기 · 펼치기": "Collapse · expand sidebar",
+ "로그인 후 요청한 화면으로 자동 이동합니다.": "After signing in, you will be taken straight to the requested screen.",
+ "공유된 화면을 보려면 프로젝트 접근 권한이 필요합니다. 아래에서 권한을 신청해 주세요.": "Project access is required to view the shared screen. Request access below.",
+ "공유된 화면을 보려면 '{{projectName}}' 프로젝트 접근 권한이 필요합니다. 아래에서 권한을 신청해 주세요.": "Access to project '{{projectName}}' is required to view the shared screen. Request access below.",
+ "공유된 화면은 관리자 전용 메뉴입니다.": "The shared screen is available to administrators only.",
+ "{{reviewer}} 님이 공유한 화면을 불러왔습니다.": "Loaded the screen shared by {{reviewer}}.",
+ "공유된 화면을 불러왔습니다.": "Loaded the shared screen.",
+ "공유 링크를 찾을 수 없거나 열람 권한이 없습니다.": "The shared link could not be found or you do not have permission to view it.",
+ "로그인 후 공유 링크를 만들 수 있습니다.": "Sign in to create a shareable link.",
+ "공유 링크를 복사했습니다. 저장하지 않은 편집 내용은 포함되지 않습니다.": "Share link copied. Unsaved edits are not included.",
+ "현재 화면 공유 링크를 복사했습니다.": "Copied a share link for the current screen.",
+ "클립보드 자동 복사가 차단되어 링크를 표시합니다: {{url}}": "Automatic clipboard copy was blocked; copy the link manually: {{url}}",
+ "공유 링크를 생성하지 못했습니다.": "Failed to create a share link.",
+ "링크 복사됨": "Link copied",
+ "현재 화면 링크 복사": "Copy link to this screen",
+ "화면 링크 복사": "Copy screen link",
+ "공유된 화면을 불러오고 있습니다…": "Loading shared screen…"
 }

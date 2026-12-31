@@ -40,7 +40,32 @@ export default function AtlasHome() {
   const [accessCatalog, setAccessCatalog] = useState<AccessCatalog | null>(null)
   const [accessLoading, setAccessLoading] = useState(false)
   const [accessLoadError, setAccessLoadError] = useState('')
-  const [projectFilter, setProjectFilter] = useState<ProjectFilterKind>('all')
+  const [projectFilter, setProjectFilter] = useState<ProjectFilterKind>(() => {
+    const raw = new URLSearchParams(atlas.routeSearch).get('filter')
+    return raw === 'favorites' || raw === 'member' || raw === 'pending' || raw === 'requestable' ? raw : 'all'
+  })
+  const [appliedHomeSearch, setAppliedHomeSearch] = useState(atlas.routeSearch)
+  useEffect(() => {
+    const sp = new URLSearchParams(atlas.routeSearch)
+    const page = sp.get('page') || 'home'
+    if (page !== 'home') return
+    const raw = sp.get('filter')
+    const next: ProjectFilterKind = raw === 'favorites' || raw === 'member' || raw === 'pending' || raw === 'requestable' ? raw : 'all'
+    setProjectFilter(prev => (prev === next ? prev : next))
+    setAppliedHomeSearch(atlas.routeSearch)
+  }, [atlas.routeSearch])
+  useEffect(() => {
+    if (appliedHomeSearch !== atlas.routeSearch) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    const page = sp.get('page') || 'home'
+    if (page !== 'home') return
+    const cur = sp.get('filter') || 'all'
+    if (cur === projectFilter) return
+    if (projectFilter === 'all') sp.delete('filter')
+    else sp.set('filter', projectFilter)
+    const qs = sp.toString()
+    try { atlas.replaceRoute(qs ? `/?${qs}` : '/') } catch { /* ignore mid-transition */ }
+  }, [projectFilter, atlas.routeSearch, appliedHomeSearch, atlas.replaceRoute])
   const [requestDialog, setRequestDialog] = useState<{ initialProjectId: string | null } | null>(null)
   const [historyDialog, setHistoryDialog] = useState<{ initialTab: 'grants' | 'requests' } | null>(null)
   // Starring a project must not reorder the list under the pointer: the order and groups seen at the
@@ -87,7 +112,6 @@ export default function AtlasHome() {
     const controller = new AbortController()
     setMyAccess(null)
     setAccessCatalog(null)
-    setProjectFilter('all')
     void loadMyAccess(controller.signal)
     return () => controller.abort()
   }, [loadMyAccess, auth.session?.user_id])

@@ -123,6 +123,8 @@ class RequestBoundary:
                     ceiling = 4 * 1024 * 1024
                 else:
                     ceiling = 256 * 1024
+            elif scope["path"] == "/api/atlas/share-links":
+                ceiling = 256 * 1024
             chunks, size = [], 0
             while True:
                 message = await receive()

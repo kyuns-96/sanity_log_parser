@@ -367,6 +367,7 @@ export interface FloorplanCommandHost {
   setCameraSync: (on: boolean) => void
   applyViewerPreset: (preset: ViewerPreset, mode: ViewerPresetApplyMode, preserveCamera: boolean) => void
   openConfluenceDialog: () => void
+  copyShareLink?: (override?: { title?: string }) => Promise<{ ok: boolean; url?: string; copied?: boolean; hasUnsaved?: boolean; error?: string }>
   saveReview: () => Promise<void>
   saveProposal: (title: string, note: string) => Promise<void>
   setNotice: (msg: string) => void

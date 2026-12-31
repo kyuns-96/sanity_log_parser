@@ -6,6 +6,7 @@ import { comparisonCreatedSchema, cornerKey, format, isAreaOnlyUpload, object, r
 import { Badge, Button, Empty, useAction } from './components/workspace'
 import { Uploads } from './UploadViews'
 import { formatProjectOptionLabel, useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
+import { useShareLink } from '@/features/atlas/shareLinkContext'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
 import { formatVersionLabel } from '@/lib/versionUtils'
@@ -25,7 +26,8 @@ import { baselineSchema, emptySelection, groupedResults, mergeHierarchy, referen
 import { ResultSearchBar } from './comparison/ResultSearchBar'
 import { RunSelector } from './comparison/RunSelector'
 import { useComparisonDetail } from './comparison/useComparisonDetail'
-import { MultiVersionCompareView } from './multi/MultiVersionCompareView'
+import { MultiVersionCompareView, type MultiShareHandle } from './multi/MultiVersionCompareView'
+import type { MultiComparePresetState } from './multi/multiCompareApi'
 import { Trans, useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 
@@ -54,7 +56,7 @@ export function Comparisons(props: ComparisonProps) {
       void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' }).catch(() => undefined)
     }
   }
-  const [gateCount, setGateCount] = useState(false)
+  const [gateCount, setGateCount] = useState(() => new URLSearchParams(atlas.routeSearch).get('unit') === 'gate')
   const unitSwitch = <button type="button" className="gate-count-switch" role="switch" aria-label={t('Gate Count 표시')} aria-checked={gateCount} onClick={() => setGateCount(value => !value)}><span>Area</span><i aria-hidden="true" /><span>Gate Count</span></button>
   const projects = atlas.catalog?.projects || []
   const project = projects.find(row => row.id === projectId)
@@ -65,9 +67,17 @@ export function Comparisons(props: ComparisonProps) {
   </>
 }
 
+type AreaSection = 'status' | 'compare' | 'multi' | 'reports' | 'history'
+const VALID_AREA_SECTIONS = new Set<AreaSection>(['status', 'compare', 'multi', 'reports', 'history'])
+function parseAreaSection(raw: string | null, hasComparison: boolean): AreaSection {
+  if (raw && VALID_AREA_SECTIONS.has(raw as AreaSection)) return raw as AreaSection
+  return hasComparison ? 'compare' : 'status'
+}
+
 function ProjectComparison(props: ComparisonProps & { project: AtlasProject; picker: ReactNode; gateCount: boolean; onGateCount: (value: boolean) => void; unitSwitch: ReactNode }) {
   const { t } = useTranslation()
   const atlas = useAtlas()!
+  const shareLink = useShareLink()
   const project = props.project
   const action = useAction()
   const alive = useRef(true)
@@ -76,8 +86,12 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   const [baseline, setBaseline] = useState<z.infer<typeof baselineSchema> | null>(null)
   const [baselineError, setBaselineError] = useState('')
   const lastDesignation = useRef<string | null>(null)
-  const [section, setSection] = useState<'status' | 'compare' | 'multi' | 'reports' | 'history'>('status')
-  const [multiInitialBlockId, setMultiInitialBlockId] = useState('')
+  const initialParams = useMemo(() => new URLSearchParams(atlas.routeSearch), [])
+  const [section, setSection] = useState<AreaSection>(() => parseAreaSection(initialParams.get('tab'), Boolean(initialParams.get('comparison'))))
+  const [multiInitialBlockId, setMultiInitialBlockId] = useState(() => initialParams.get('block') || '')
+  const [appliedRouteSearch, setAppliedRouteSearch] = useState(atlas.routeSearch)
+  const multiShareRef = useRef<MultiShareHandle | null>(null)
+  const [pendingMultiShare, setPendingMultiShare] = useState<MultiComparePresetState | null>(null)
   const [trackingData, setTrackingData] = useState<TrackingOverviewData | null>(null)
   const [trackingLoading, setTrackingLoading] = useState(false)
   const [trackingError, setTrackingError] = useState('')
@@ -107,6 +121,122 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
     children, loadChildren, openComparison, closeComparison,
   } = useComparisonDetail(props.auth, props.refreshVersion, observed, alive)
   const navigateDashboard = useDashboardNavigation()
+
+  // Apply URL params (`tab`, `comparison`, `block`, `unit`) on initial load and route updates.
+  const urlHydratedRef = useRef(false)
+  const pendingUrlComparisonRef = useRef(initialParams.get('comparison') || '')
+  useEffect(() => {
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'area-power') return
+    const urlComp = sp.get('comparison') || ''
+    const urlTab = sp.get('tab')
+    const urlBlock = sp.get('block') || ''
+    const urlGate = sp.get('unit') === 'gate'
+    if (!urlHydratedRef.current || appliedRouteSearch !== atlas.routeSearch) {
+      urlHydratedRef.current = true
+      if (urlTab || urlComp) {
+        setSection(parseAreaSection(urlTab, Boolean(urlComp)))
+      }
+      if (urlBlock) setMultiInitialBlockId(urlBlock)
+      if (sp.has('unit')) props.onGateCount(urlGate)
+      if (urlComp && urlComp !== comparisonId) {
+        pendingUrlComparisonRef.current = urlComp
+        openComparison(urlComp)
+        setSetupOpen(false)
+        setCorrespondenceOpen(false)
+      }
+      setAppliedRouteSearch(atlas.routeSearch)
+    }
+  }, [atlas.routeSearch])
+
+  useEffect(() => {
+    if (pendingUrlComparisonRef.current && comparisonId === pendingUrlComparisonRef.current) {
+      pendingUrlComparisonRef.current = ''
+    }
+  }, [comparisonId])
+
+  // Keep Area/Power URL synced with active tab, comparisonId, block, and unit toggle.
+  useEffect(() => {
+    if (appliedRouteSearch !== atlas.routeSearch) return
+    if (pendingUrlComparisonRef.current && !comparisonId) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'area-power') return
+    if (section === 'status') sp.delete('tab')
+    else sp.set('tab', section)
+    if (section === 'compare' && comparisonId) sp.set('comparison', comparisonId)
+    else sp.delete('comparison')
+    if (props.gateCount) sp.set('unit', 'gate')
+    else sp.delete('unit')
+    const activeBlk = section === 'multi' ? (multiShareRef.current?.getBlockId() || multiInitialBlockId) : (section === 'compare' ? current.block : '')
+    if (activeBlk) sp.set('block', activeBlk)
+    else sp.delete('block')
+    const href = `/?${sp.toString()}`
+    if (href !== `/${atlas.routeSearch}`) {
+      try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
+    }
+  }, [section, comparisonId, props.gateCount, current.block, multiInitialBlockId, atlas.routeSearch, appliedRouteSearch, atlas.replaceRoute])
+
+  // Consume shared snapshot for Area/Power.
+  useEffect(() => {
+    if (!shareLink) return
+    const shared = shareLink.consumePendingShare('area-power')
+    if (!shared) return
+    const st = shared.state || {}
+    if (typeof st.gateCount === 'boolean') props.onGateCount(st.gateCount)
+    if (Array.isArray(st.columns)) {
+      const cols = st.columns.filter((c): c is string => typeof c === 'string')
+      if (cols.length) setColumns(cols)
+    }
+    if (typeof st.minArea === 'string' && (st.minArea === '' || AREA_THRESHOLD.test(st.minArea))) {
+      setMinArea(st.minArea)
+    }
+    const targetSec = parseAreaSection(typeof st.section === 'string' ? st.section : null, typeof st.comparisonId === 'string' && Boolean(st.comparisonId))
+    setSection(targetSec)
+    if (targetSec === 'compare' && typeof st.comparisonId === 'string' && st.comparisonId) {
+      openComparison(st.comparisonId)
+      setSetupOpen(false)
+      setCorrespondenceOpen(false)
+      if (typeof st.resultSearch === 'string') {
+        setResultSearch(st.resultSearch)
+        setResultQuery({ offset: 0, search: st.resultSearch })
+      }
+    }
+    if (targetSec === 'multi' && st.multiState && typeof st.multiState === 'object') {
+      const ms = st.multiState as MultiComparePresetState
+      if (typeof ms.block_id === 'string' && ms.block_id) setMultiInitialBlockId(ms.block_id)
+      setPendingMultiShare(ms)
+    }
+  }, [shareLink, shareLink?.pendingShare])
+
+  // Register share snapshot collector for Area/Power.
+  useEffect(() => {
+    if (!shareLink) return
+    return shareLink.registerCollector('area-power', () => {
+      const multiSnap = section === 'multi' ? multiShareRef.current?.captureState() ?? null : null
+      const activeBlk = section === 'multi'
+        ? (multiSnap?.block_id || multiInitialBlockId || '')
+        : (section === 'compare' ? current.block : '')
+      const sp = new URLSearchParams({ page: 'area-power', project: project.id })
+      if (section !== 'status') sp.set('tab', section)
+      if (section === 'compare' && comparisonId) sp.set('comparison', comparisonId)
+      if (activeBlk) sp.set('block', activeBlk)
+      if (props.gateCount) sp.set('unit', 'gate')
+      return {
+        projectId: project.id,
+        blockId: activeBlk || null,
+        href: `/?${sp.toString()}`,
+        state: {
+          section,
+          comparisonId: section === 'compare' ? comparisonId : '',
+          gateCount: props.gateCount,
+          resultSearch: section === 'compare' ? resultQuery.search : '',
+          columns,
+          minArea,
+          ...(multiSnap ? { multiState: multiSnap } : {}),
+        },
+      }
+    })
+  }, [shareLink, project.id, section, comparisonId, props.gateCount, current.block, multiInitialBlockId, resultQuery.search, columns, minArea])
 
   const projectRecords = useMemo(() => new Map(props.records.filter(row => row.record_type === 'project').map(row => [text(row.payload.sanity_project_id), row])), [props.records])
   const currentAreaId = project.area_id || projectRecords.get(project.id)?.id || ''
@@ -475,6 +605,10 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         minArea={minArea}
         onMinArea={chooseMinArea}
         initialBlockId={multiInitialBlockId || current.block || undefined}
+        onBlockChange={setMultiInitialBlockId}
+        shareHandleRef={multiShareRef}
+        sharedState={pendingMultiShare}
+        onConsumeSharedState={() => setPendingMultiShare(null)}
         onOpenFloorplan={(blkId, verId, hier) => {
           const params = new URLSearchParams({ page: 'floorplan', project: project.id, block: blkId, version: verId })
           if (hier) params.set('hier', hier)

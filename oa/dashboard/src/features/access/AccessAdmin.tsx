@@ -13,6 +13,7 @@ import { BlockCreateFields, ProjectCreateFields, formatCatalogAreaNotice } from 
 import BlockDeleteDialog from '@/features/atlas/BlockDeleteDialog'
 import ProjectManageDialog from '@/features/atlas/ProjectManageDialog'
 import { isExplicitTopBlock, isProjectTopBlock } from '@/features/atlas/topBlock'
+import { useAtlas } from '@/features/atlas/atlasContext'
 import { Toast } from '@/components/ui/toast'
 import type { AccessScreenProps } from './AccessWelcome'
 import { accessError, requestStatus, roleLabel, scopeName } from './accessApi'
@@ -24,6 +25,7 @@ type Decision = { kind: 'request'; value: AccessRequest; decision: 'APPROVE' | '
 
 export default function AccessAdmin(props: AccessScreenProps) {
   const { t } = useTranslation()
+  const atlas = useAtlas()
   const { api } = props
   const [catalog, setCatalog] = useState<AccessCatalog>({ projects: [], blocks: [] })
   const [access, setAccess] = useState<AdminAccess | null>(null)
@@ -31,7 +33,33 @@ export default function AccessAdmin(props: AccessScreenProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [tab, setTab] = useState<'access' | 'ai' | 'tracking'>('access')
+  const [tab, setTab] = useState<'access' | 'ai' | 'tracking'>(() => {
+    const raw = new URLSearchParams(atlas?.routeSearch || '').get('tab')
+    return raw === 'ai' || raw === 'tracking' ? raw : 'access'
+  })
+  const [appliedAdminSearch, setAppliedAdminSearch] = useState(atlas?.routeSearch || '')
+
+  useEffect(() => {
+    if (!atlas) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'admin') return
+    const raw = sp.get('tab')
+    const next: 'access' | 'ai' | 'tracking' = raw === 'ai' || raw === 'tracking' ? raw : 'access'
+    setTab(prev => (prev === next ? prev : next))
+    setAppliedAdminSearch(atlas.routeSearch)
+  }, [atlas?.routeSearch])
+
+  useEffect(() => {
+    if (!atlas || appliedAdminSearch !== atlas.routeSearch) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'admin') return
+    if (tab === 'access') sp.delete('tab')
+    else sp.set('tab', tab)
+    const href = `/?${sp.toString()}`
+    if (href !== `/${atlas.routeSearch}`) {
+      try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
+    }
+  }, [atlas, tab, appliedAdminSearch])
   const viewId = useId()
   const [projectName, setProjectName] = useState('')
   const [process, setProcess] = useState('')

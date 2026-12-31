@@ -981,6 +981,7 @@ export function describeActionShort(action: FloorplanAction): string {
       const regionPart = action.bbox ? `${i18n.t('영역')} ` : ''
       return action.copyToClipboard ? i18n.t('{{regionPart}}캡처 클립보드 복사', { regionPart }) : i18n.t('{{regionPart}}화면 스냅샷 캡처', { regionPart })
     }
+    case 'view.copy_share_link': return i18n.t('현재 화면 공유 링크 복사')
     case 'bound.add_from_tcl': return i18n.t('CMU Bound Tcl 추가')
     case 'bound.add_box': return `CMU Bound '${action.name || 'BOX'}'`
     case 'bound.update': return i18n.t('CMU Bound \'{{name}}\' 수정', { name: action.nameOrId })

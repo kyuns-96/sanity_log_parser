@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { BookOpen, FolderKanban, GitCompareArrows, Home, Keyboard, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
+import { BookOpen, Check, FolderKanban, GitCompareArrows, Home, Keyboard, Layers3, LayoutGrid, Link2, LoaderCircle, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
 import { LanguageToggle } from '@/components/layout/LanguageToggle'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
+import { clearPostLoginReturn } from '@/lib/postLoginReturn'
 import { useWorkspaceNavigation } from '@/features/workspace/useWorkspaceNavigation'
 import { DashboardLogin } from '@/features/auth/DashboardLogin'
 import { Toast } from '@/components/ui/toast'
 import { useAtlas } from './atlasContext'
+import { useShareLink } from './shareLinkContext'
 import { prefetchDashboardPage } from './routePrefetch'
 import AtlasShortcuts from './AtlasShortcuts'
 import { PAGE_KEYS } from './shortcutGuide'
@@ -49,10 +52,11 @@ const navigationGroups: { id: string; title: string; links: NavigationLink[] }[]
   ] },
 ]
 const links = navigationGroups.flatMap(group => group.links)
-export default function AtlasShell({ children, navigatingPage }: { children: ReactNode; navigatingPage?: string | null }) {
+export default function AtlasShell({ children, navigatingPage, accessNotice, onDismissAccessNotice }: { children: ReactNode; navigatingPage?: string | null; accessNotice?: string; onDismissAccessNotice?: () => void }) {
   const { t } = useTranslation()
   const atlas = useAtlas()!
   const auth = useDashboardAuth(true)
+  const shareLink = useShareLink()
   const navigate = useDashboardNavigation()
   const [mobile, setMobile] = useState(false)
   const routePage = new URLSearchParams(atlas.routeSearch).get('page') || 'home'
@@ -102,7 +106,8 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
   }, [])
 
   const sidebarToggleLabel = `${isSidebarCollapsed ? t('사이드바 펼치기') : t('사이드바 접기')} (${shortcutLabel('mod+B')})`
-  const logout = async () => { if (await auth.logout()) await navigate('/', undefined, true) }
+  const shareButtonLabel = shareLink?.justCopied ? t('링크 복사됨') : t('현재 화면 링크 복사')
+  const logout = async () => { clearPostLoginReturn(true); if (await auth.logout()) await navigate('/', undefined, true) }
   if (!auth.session || auth.session.auth_method === 'sso' && !auth.session.authorization_ready) return <DashboardLogin config={auth.config} session={auth.session} checking={auth.checking} signingOut={auth.signingOut} error={auth.error} accountProblem={auth.accountProblem} onToken={auth.loginWithToken} onRetry={auth.retry} onLogout={logout} />
   const isAdmin = auth.session.is_admin
   const canReadBusiness = auth.session.auth_method !== 'sso' || auth.session.can_read_business === true
@@ -148,7 +153,28 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
       {isAdmin && <section className="atlas-nav-group" aria-label={t('관리 메뉴')}>
         <a href={atlas.href('/?page=admin')} className={navigatingPage === 'admin' ? 'is-navigating' : undefined} aria-busy={navigatingPage === 'admin' || undefined} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage('admin'); showRailTooltip(t('서비스 · 권한 관리'), event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage('admin'); showRailTooltip(t('서비스 · 권한 관리'), event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">{t('서비스 · 권한 관리')}</span></a>
       </section>}</nav>
-      {auth.session.auth_method === 'sso' && <div className="atlas-sidebar-tools"><PersonalAiToken key={auth.session.user_id} /></div>}
+      <div className="atlas-sidebar-tools">
+        {shareLink && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="atlas-share-trigger"
+            disabled={shareLink.copying}
+            aria-label={shareButtonLabel}
+            title={isSidebarCollapsed ? undefined : shareButtonLabel}
+            onClick={() => { void shareLink.copyShareLink() }}
+            onMouseEnter={event => showRailTooltip(shareButtonLabel, event.currentTarget)}
+            onMouseLeave={hideRailTooltip}
+            onFocus={event => showRailTooltip(shareButtonLabel, event.currentTarget)}
+            onBlur={hideRailTooltip}
+          >
+            {shareLink.copying ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : shareLink.justCopied ? <Check size={14} aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
+            <span>{shareLink.justCopied ? t('링크 복사됨') : t('화면 링크 복사')}</span>
+          </Button>
+        )}
+        {auth.session.auth_method === 'sso' && <PersonalAiToken key={auth.session.user_id} />}
+      </div>
       <div className="atlas-profile">
         <span
           className="atlas-avatar"
@@ -194,6 +220,31 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
     />
     <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label={t('메뉴 열기')} aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><strong>{pageTitle}</strong></div></header>
       <Toast tone="error" message={error} onDismiss={() => setError('')} />
+      {shareLink?.toastMessage && (
+        <Toast
+          tone={shareLink.toastMessage.tone === 'error' ? 'error' : 'status'}
+          message={shareLink.toastMessage.message}
+          onDismiss={shareLink.dismissToast}
+        />
+      )}
+      {shareLink?.resolvingShare && (
+        <div className="atlas-message" role="status">
+          <LoaderCircle size={14} className="spin" aria-hidden="true" style={{ display: 'inline', marginRight: 6, verticalAlign: '-2px' }} />
+          {t('공유된 화면을 불러오고 있습니다…')}
+        </div>
+      )}
+      {shareLink?.shareBanner && (
+        <div className={`atlas-message${shareLink.shareBanner.tone === 'error' ? ' error' : ''} atlas-share-banner`} role={shareLink.shareBanner.tone === 'error' ? 'alert' : 'status'}>
+          <span>{shareLink.shareBanner.message}</span>
+          <button type="button" className="atlas-banner-close" aria-label={t('알림 닫기')} onClick={shareLink.dismissShareBanner}><X size={14} aria-hidden="true" /></button>
+        </div>
+      )}
+      {accessNotice && !shareLink?.shareBanner && (
+        <div className="atlas-message error atlas-share-banner" role="alert">
+          <span>{accessNotice}</span>
+          {onDismissAccessNotice && <button type="button" className="atlas-banner-close" aria-label={t('알림 닫기')} onClick={onDismissAccessNotice}><X size={14} aria-hidden="true" /></button>}
+        </div>
+      )}
       {atlas.error && <div className="atlas-message error" role="alert">{atlas.error}</div>}
       {atlas.scope.projectId && atlas.catalog && !atlas.project && <div className="atlas-message error" role="alert">{t('이 프로젝트는 현재 카탈로그에 없거나 접근 권한이 없습니다. 다른 범위를 선택하세요.')}</div>}
       {atlas.project && atlas.scope.blockId && !atlas.block && <div className="atlas-message error" role="alert">{t('선택한 블록이 이 프로젝트 범위에 없습니다.')}</div>}

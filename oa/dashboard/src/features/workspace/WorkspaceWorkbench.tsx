@@ -48,8 +48,8 @@ import { dataText } from '@/lib/dataText'
 const DOCK_STORAGE_KEY = 'ws-log-dock-open'
 function readDockOpen() { try { return localStorage.getItem(DOCK_STORAGE_KEY) !== '0' } catch { return true } }
 
-export default function WorkspaceWorkbench({ reportId, blockId, versionId, session, context, siblingReports, onSelectReport, onBack, onExpired, onChanged }: {
-  reportId: string; blockId: string; versionId: string; session: WorkspaceSession; context?: { projectName?: string; blockName?: string; porLabel?: string }; siblingReports?: WorkspaceReport[]; onSelectReport?: (reportId: string) => void; onBack: () => void; onExpired: () => void; onChanged: (value: WorkbenchView) => void
+export default function WorkspaceWorkbench({ reportId, blockId, versionId, session, context, siblingReports, onSelectReport, onActiveGroupChange, requestedGroupId, shareCaptureRef, initialSharedState, onConsumeSharedState, onBack, onExpired, onChanged }: {
+  reportId: string; blockId: string; versionId: string; session: WorkspaceSession; context?: { projectName?: string; blockName?: string; porLabel?: string }; siblingReports?: WorkspaceReport[]; onSelectReport?: (reportId: string) => void; onActiveGroupChange?: (groupId: string) => void; requestedGroupId?: string; shareCaptureRef?: React.MutableRefObject<(() => Record<string, unknown>) | null>; initialSharedState?: Record<string, unknown> | null; onConsumeSharedState?: () => void; onBack: () => void; onExpired: () => void; onChanged: (value: WorkbenchView) => void
 }) {
   const { t } = useTranslation()
   const base = `/blocks/${blockId}/versions/${versionId}/reports/${reportId}`
@@ -220,6 +220,42 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     fail,
   })
   loadRef.current = load
+
+  useEffect(() => {
+    if (groupId && onActiveGroupChange) onActiveGroupChange(groupId)
+  }, [groupId, onActiveGroupChange])
+
+  useEffect(() => {
+    if (requestedGroupId && requestedGroupId !== groupId && groups?.items.some(g => g.id === requestedGroupId)) {
+      setGroupId(requestedGroupId)
+    }
+  }, [requestedGroupId, groups?.items])
+
+  useEffect(() => {
+    if (!shareCaptureRef) return
+    shareCaptureRef.current = () => ({
+      groupId,
+      step,
+      viewMode,
+      groupSearch,
+      filter,
+      rationaleFilter,
+      groupSort,
+    })
+    return () => { shareCaptureRef.current = null }
+  }, [shareCaptureRef, groupId, step, viewMode, groupSearch, filter, rationaleFilter, groupSort])
+
+  useEffect(() => {
+    if (!initialSharedState || !data) return
+    if (initialSharedState.step === 1 || initialSharedState.step === 2) setStep(initialSharedState.step)
+    if (initialSharedState.viewMode === 'detail' || initialSharedState.viewMode === 'matrix') setViewMode(initialSharedState.viewMode)
+    if (typeof initialSharedState.groupSearch === 'string') setGroupSearch(initialSharedState.groupSearch)
+    if (typeof initialSharedState.filter === 'string') setFilter(initialSharedState.filter)
+    if (typeof initialSharedState.rationaleFilter === 'string') setRationaleFilter(initialSharedState.rationaleFilter)
+    if (typeof initialSharedState.groupSort === 'string') setGroupSort(initialSharedState.groupSort as typeof groupSort)
+    if (typeof initialSharedState.groupId === 'string' && initialSharedState.groupId) setGroupId(initialSharedState.groupId)
+    onConsumeSharedState?.()
+  }, [initialSharedState, data, onConsumeSharedState])
 
   const dirtyName = !!member?.group && groupName !== member.group.label
   const identityChanged = !!data?.current && JSON.stringify([...fields].sort()) !== JSON.stringify([...data.current.identity_fields].sort())

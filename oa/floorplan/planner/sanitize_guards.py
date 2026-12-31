@@ -212,6 +212,12 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
             out["applyMode"] = am
         return out
 
+    if action_type == "top.copy_share_link":
+        title = _clean_str(raw.get("title"), 160)
+        if title:
+            out["title"] = title
+        return out
+
     if action_type == "top.drawing":
         op = str(raw.get("op") or "").strip()
         if op not in ALLOWED_TOP_DRAWING_OPS:

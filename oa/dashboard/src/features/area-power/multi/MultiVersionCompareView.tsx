@@ -51,6 +51,11 @@ import {
 } from './stackPresets'
 import { useTranslation } from 'react-i18next'
 
+export interface MultiShareHandle {
+  getBlockId: () => string
+  captureState: () => MultiComparePresetState
+}
+
 interface MultiVersionCompareViewProps {
   auth: Auth
   project: AtlasProject
@@ -67,6 +72,10 @@ interface MultiVersionCompareViewProps {
   minArea: string
   onMinArea: (value: string) => void
   initialBlockId?: string
+  onBlockChange?: (blockId: string) => void
+  shareHandleRef?: React.MutableRefObject<MultiShareHandle | null>
+  sharedState?: MultiComparePresetState | null
+  onConsumeSharedState?: () => void
   onOpenFloorplan: (blockId: string, versionId: string, hier: string) => void
   onOpenPairwise: (baselineUploadId: string, currentUploadId: string) => void
 }
@@ -113,6 +122,10 @@ export function MultiVersionCompareView({
   minArea,
   onMinArea,
   initialBlockId,
+  onBlockChange,
+  shareHandleRef,
+  sharedState,
+  onConsumeSharedState,
   onOpenFloorplan,
   onOpenPairwise,
 }: MultiVersionCompareViewProps) {
@@ -257,6 +270,10 @@ export function MultiVersionCompareView({
   useEffect(() => {
     if (!blockId && defaultBlockId) setBlockId(defaultBlockId)
   }, [blockId, defaultBlockId])
+
+  useEffect(() => {
+    if (blockId && onBlockChange) onBlockChange(blockId)
+  }, [blockId, onBlockChange])
 
   const block = project.blocks.find(b => b.id === blockId)
 
@@ -552,8 +569,8 @@ export function MultiVersionCompareView({
     if (activePresetId === preset.id) setActivePresetId(null)
   }
 
-  const handleApplyPreset = (preset: MultiComparePreset) => {
-    const st = preset.state
+  const applyStateSnapshot = (st: MultiComparePresetState, opts?: { persistLocal?: boolean; presetId?: string | null; presetName?: string }) => {
+    const persistLocal = opts?.persistLocal !== false
     let targetBlock = project.blocks.find(b => b.id === st.block_id)
     if (!targetBlock && st.selected_upload_ids.length) {
       const firstUpload = uploadById.get(st.selected_upload_ids[0])
@@ -562,7 +579,9 @@ export function MultiVersionCompareView({
       }
     }
     if (!targetBlock || !targetBlock.area_id) {
-      setPresetNotice(t('프리셋에 저장된 Block({{name}})을 현재 프로젝트에서 찾을 수 없습니다.', { name: st.block_name || st.block_id || '—' }))
+      if (opts?.presetName) {
+        setPresetNotice(t('프리셋에 저장된 Block({{name}})을 현재 프로젝트에서 찾을 수 없습니다.', { name: st.block_name || st.block_id || '—' }))
+      }
       return
     }
 
@@ -572,7 +591,9 @@ export function MultiVersionCompareView({
     const validUploadIds = st.selected_upload_ids.filter(id => blkUploadMap.has(id))
     const missingCount = st.selected_upload_ids.length - validUploadIds.length
     if (!validUploadIds.length) {
-      setPresetNotice(t('프리셋 ‘{{name}}’에 저장된 실행 파일이 현재 존재하지 않습니다.', { name: preset.name }))
+      if (opts?.presetName) {
+        setPresetNotice(t('프리셋 ‘{{name}}’에 저장된 실행 파일이 현재 존재하지 않습니다.', { name: opts.presetName }))
+      }
       return
     }
 
@@ -603,11 +624,11 @@ export function MultiVersionCompareView({
         const v = u ? targetVerByAreaId.get(u.version_id) : undefined
         const key = versionTagKey(v, u)
         if (!key) continue
-        const savedTag = st.custom_tags[key]
+        const savedTag = st.custom_tags?.[key]
         if (savedTag) next[key] = savedTag
         else delete next[key]
       }
-      saveCustomVersionTags(next)
+      if (persistLocal) saveCustomVersionTags(next)
       return next
     })
 
@@ -615,11 +636,11 @@ export function MultiVersionCompareView({
 
     const nextMode: ChartViewMode = st.chart_view_mode === 'line' || st.chart_view_mode === 'stack' ? st.chart_view_mode : 'both'
     setChartViewMode(nextMode)
-    saveChartViewMode(nextMode)
+    if (persistLocal) saveChartViewMode(nextMode)
 
-    const nextStacks = st.active_stack_presets.filter(id => STACK_PRESET_MAP.has(id)).slice(0, MAX_ACTIVE_STACK_PRESETS)
+    const nextStacks = (st.active_stack_presets || []).filter(id => STACK_PRESET_MAP.has(id)).slice(0, MAX_ACTIVE_STACK_PRESETS)
     setActiveStackPresets(nextStacks)
-    saveActiveStackPresets(nextStacks)
+    if (persistLocal) saveActiveStackPresets(nextStacks)
 
     const nextCardOpts: Record<string, StackCardOption> = {}
     for (const [k, v] of Object.entries(st.stack_card_options || {})) {
@@ -632,9 +653,11 @@ export function MultiVersionCompareView({
     }
     setStackCardOptions(nextCardOpts)
 
-    const validCols = st.columns.filter(id => metricDef.has(id))
-    if (validCols.length) onColumns(validCols)
-    if (st.min_area === '' || AREA_THRESHOLD.test(st.min_area)) onMinArea(st.min_area)
+    if (persistLocal) {
+      const validCols = (st.columns || []).filter(id => metricDef.has(id))
+      if (validCols.length) onColumns(validCols)
+      if (st.min_area === '' || AREA_THRESHOLD.test(st.min_area)) onMinArea(st.min_area)
+    }
 
     setRefMode(st.ref_mode === 'step' ? 'step' : 'baseline')
     setChangeMode(st.change_mode)
@@ -643,11 +666,11 @@ export function MultiVersionCompareView({
     applySearchWithNextSelection(st.search || '', idsWillChange)
     setFocusedRow(null)
     setPendingFocusedPath(st.focused_path || '')
-    setActivePresetId(preset.id)
+    setActivePresetId(opts?.presetId ?? null)
 
-    if (missingCount > 0) {
+    if (opts?.presetName && missingCount > 0) {
       setPresetNotice(t('프리셋 ‘{{name}}’을 불러왔습니다. 삭제된 실행 {{missing}}건을 제외한 {{kept}}개 버전으로 표시합니다.', {
-        name: preset.name,
+        name: opts.presetName,
         missing: missingCount,
         kept: validUploadIds.length,
       }))
@@ -655,6 +678,29 @@ export function MultiVersionCompareView({
       setPresetNotice('')
     }
   }
+
+  const handleApplyPreset = (preset: MultiComparePreset) => {
+    applyStateSnapshot(preset.state, { persistLocal: true, presetId: preset.id, presetName: preset.name })
+  }
+
+  const buildCurrentPresetStateRef = useRef(buildCurrentPresetState)
+  buildCurrentPresetStateRef.current = buildCurrentPresetState
+  const blockIdRef = useRef(blockId)
+  blockIdRef.current = blockId
+  useEffect(() => {
+    if (!shareHandleRef) return
+    shareHandleRef.current = {
+      getBlockId: () => blockIdRef.current,
+      captureState: () => buildCurrentPresetStateRef.current(),
+    }
+    return () => { shareHandleRef.current = null }
+  }, [shareHandleRef])
+
+  useEffect(() => {
+    if (!sharedState || !projectReadyUploads.length) return
+    applyStateSnapshot(sharedState, { persistLocal: false, presetId: null })
+    onConsumeSharedState?.()
+  }, [sharedState, projectReadyUploads.length])
 
   const currentPreviewTags = useMemo(() => {
     const tags: string[] = []

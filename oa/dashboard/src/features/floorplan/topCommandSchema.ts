@@ -64,6 +64,7 @@ export type TopFloorplanAction =
       leafNamesOnly?: boolean
     }
   | { type: 'top.open_visio_import'; applyMode?: TopVisioApplyMode }
+  | { type: 'top.copy_share_link'; title?: string }
   // Tier 1: Undoable Plan Edits
   | { type: 'top.set_die'; widthUm?: number; heightUm?: number; targetUtilPct?: number; title?: string }
   | { type: 'top.create_blank_plan'; widthUm: number; heightUm: number; populate?: boolean }
@@ -252,6 +253,7 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.select_saved_plan': return i18n.t('저장 계획 불러오기 ({{planTitle}})', { planTitle: action.planTitle || action.planId || '' })
     case 'top.export_visio': return action.openDialog ? i18n.t('Visio(.vsdx) 내보내기 옵션 열기') : i18n.t('Visio(.vsdx) 내보내기{{pageSize}}', { pageSize: action.pageSize ? ` (${action.pageSize})` : '' })
     case 'top.open_visio_import': return i18n.t('Visio(.vsdx) 가져오기 창 열기{{applyMode}}', { applyMode: action.applyMode === 'merge' ? ` ${i18n.t('(병합 모드)')}` : '' })
+    case 'top.copy_share_link': return i18n.t('현재 TOP 화면 공유 링크 복사')
     case 'top.set_die': return i18n.t('Die 설정 ({{widthUm}}×{{heightUm}}µm)', { widthUm: action.widthUm ?? '-', heightUm: action.heightUm ?? '-' })
     case 'top.create_blank_plan': return i18n.t('백지 TOP 생성 ({{widthUm}}×{{heightUm}}µm)', { widthUm: action.widthUm, heightUm: action.heightUm })
     case 'top.reset_from_base_def': return i18n.t('기준 TOP DEF로 초기화')
@@ -386,6 +388,10 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
         type,
         applyMode: amRaw && VALID_VISIO_APPLY_MODES.has(amRaw) ? (amRaw as TopVisioApplyMode) : undefined,
       }
+    }
+    case 'top.copy_share_link': {
+      const title = cleanStr(r.title, 160)
+      return { type, ...(title ? { title } : {}) }
     }
     case 'top.set_die': {
       const widthUm = isFiniteNum(r.widthUm) ? Math.max(200, Math.min(100000, r.widthUm)) : undefined
