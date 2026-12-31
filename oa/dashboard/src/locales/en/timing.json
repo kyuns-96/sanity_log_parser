@@ -42,7 +42,7 @@
  "패스 그룹": "Path group",
  "전체 그룹": "All groups",
  "체크 / 그룹": "Check / group",
- "Cell / Net 비중": "Cell / Net share",
+ "Cell / Net 비중": "Cell / Net %",
  "상세": "Details",
  "검색 조건에 맞는 엔드포인트가 없습니다.": "No endpoints match your search.",
  "페이지 {{page}} / {{totalPages}}": "Page {{page}} / {{totalPages}}",
