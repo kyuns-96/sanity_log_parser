@@ -5,9 +5,10 @@ import { useTranslation } from 'react-i18next'
 export interface VersionCardPopoverData {
   rect: DOMRect
   slotTag?: string
+  defaultSlotTag?: string
+  isCustomTag?: boolean
   slotColor?: string
   isBaseline?: boolean
-  customName?: string
   fullVersionLabel: string
   netVer?: string
   revision?: string
@@ -53,7 +54,7 @@ export function VersionCardPopover({ data }: { data: VersionCardPopoverData | nu
   if (!data || typeof document === 'undefined') return null
 
   const showUploadSeparate = Boolean(data.uploadLabel && data.uploadLabel !== data.cornerLabel)
-  const hasBadges = Boolean(data.slotTag || data.layout || data.isPor || data.customName)
+  const hasBadges = Boolean(data.slotTag || data.layout || data.isPor)
 
   return createPortal(
     <div
@@ -76,21 +77,16 @@ export function VersionCardPopover({ data }: { data: VersionCardPopoverData | nu
               {data.isBaseline ? ` ${t('★ 기준')}` : ''}
             </span>
           )}
+          {data.isCustomTag && data.defaultSlotTag && (
+            <span className="mvp-pill is-custom">{t('기본 {{defaultTag}}', { defaultTag: data.defaultSlotTag })}</span>
+          )}
           {data.layout && <span className="mvp-pill">{data.layout}</span>}
           {data.isPor && <span className="mvp-pill is-por">PoR</span>}
-          {data.customName && <span className="mvp-pill is-custom">{t('표시 이름 지정됨')}</span>}
-        </div>
-      )}
-
-      {data.customName && (
-        <div className="mvp-block mvp-custom-block">
-          <span className="mvp-k">{t('표시 이름')}</span>
-          <strong className="mvp-custom-val">{data.customName}</strong>
         </div>
       )}
 
       <div className="mvp-block">
-        <span className="mvp-k">{data.customName ? t('원본 전체 이름') : t('전체 이름')}</span>
+        <span className="mvp-k">{t('전체 이름')}</span>
         <div className="mvp-full-name">{data.fullVersionLabel}</div>
       </div>
 
@@ -130,7 +126,9 @@ export function VersionCardPopover({ data }: { data: VersionCardPopoverData | nu
         )}
       </dl>
 
-      <p className="mvp-hint">{t('카드 이름을 클릭하면 이 화면의 표시 이름을 변경할 수 있습니다.')}</p>
+      {data.slotTag && (
+        <p className="mvp-hint">{t('V1·V2 태그를 클릭하면 비교 화면의 표시 태그를 직접 변경할 수 있습니다.')}</p>
+      )}
     </div>,
     document.body,
   )

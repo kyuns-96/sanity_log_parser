@@ -305,7 +305,9 @@ function MetricTrendCard({
                     textAnchor="middle"
                     className={`multi-chart-xlabel${isBase ? ' is-base' : ''}${isHovered ? ' is-hovered' : ''}`}
                   >
-                    {p.ver.tag}{isBase ? '★' : ''}
+                    {p.ver.tag.length > (versions.length <= 5 ? 14 : versions.length <= 8 ? 10 : 8)
+                      ? `${p.ver.tag.slice(0, (versions.length <= 5 ? 14 : versions.length <= 8 ? 10 : 8) - 1)}…`
+                      : p.ver.tag}{isBase ? '★' : ''}
                   </text>
                   <text
                     x={x}

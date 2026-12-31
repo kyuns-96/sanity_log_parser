@@ -5,7 +5,7 @@ import { Button } from '../components/workspace'
 import { TableExportActions } from '../components/TableExportActions'
 import { StableLabel } from '@/components/ui/stable-label'
 import { EffectiveFormulaHint, type LiveEpsItem } from '../EffectiveFormulaHint'
-import { INSTANCE_MIN, valueWidth } from '../comparison/columnWidths'
+import { headWidth, INSTANCE_MIN, valueWidth } from '../comparison/columnWidths'
 import { add, compare as compareFraction, display as displayFraction, divide, fraction, magnitude as absFraction, multiply, parseDecimal, subtract, type Fraction } from '../fraction'
 import { AREA_THRESHOLD, DEFAULT_COLUMNS, DEFAULT_MIN_AREA, MAX_COLUMNS, METRIC_CATALOG, METRIC_GROUPS, metricDef, type MetricDef } from '../metricCatalog'
 import { integerCell, numericCell, textCell, type ExportCell, type ExportCellTone, type ExportColumn, type ExportTable } from '../tableExport'
@@ -431,10 +431,10 @@ export function MultiVersionBrowser({
     const lastTrue = row.present.lastIndexOf(true)
     const contiguous = firstTrue >= 0 && row.present.slice(firstTrue, lastTrue + 1).every(Boolean)
     if (contiguous && firstTrue > 0 && lastTrue === versions.length - 1) {
-      return { kind: 'added', label: `+ V${firstTrue + 1}~` }
+      return { kind: 'added', label: `+ ${versions[firstTrue]?.tag || `V${firstTrue + 1}`}~` }
     }
     if (contiguous && firstTrue === 0 && lastTrue < versions.length - 1) {
-      return { kind: 'removed', label: `− V${lastTrue + 2}~` }
+      return { kind: 'removed', label: `− ${versions[lastTrue + 1]?.tag || `V${lastTrue + 2}`}~` }
     }
     return { kind: 'partial', label: t('{{count}}/{{versionCount}} 버전', { count, versionCount: versions.length }) }
   }
@@ -670,21 +670,23 @@ export function MultiVersionBrowser({
       : METRIC_CATALOG.map(m => m.id).filter(item => item === id || columns.includes(item)),
   )
 
+  const versionTagsKey = versions.map(v => v.tag).join('\0')
   const slotWidths = useMemo(() => {
     const widths = new Map<string, number>()
     for (const metric of metrics) {
       for (let slot = 0; slot < versions.length; slot++) {
-        let longest = 84
+        const tagW = headWidth(`${versions[slot]?.tag || ''}${slot === baselineIndex ? '★' : ''}`) + 28
+        let longest = Math.max(84, tagW)
         for (const line of rowLines) {
           const valStr = formatPlainNumberFromFraction(cellFraction(line.row, metric.id, slot), metric)
           const w = valueWidth(valStr) + 18
           if (w > longest) longest = w
         }
-        widths.set(`${metric.id}.${slot}`, Math.min(138, Math.max(88, longest)))
+        widths.set(`${metric.id}.${slot}`, Math.min(156, Math.max(88, longest)))
       }
     }
     return widths
-  }, [metrics, versions.length, rowLines, gateBases])
+  }, [metrics, versions.length, versionTagsKey, baselineIndex, rowLines, gateBases])
 
   const swingColWidth = 96
   const totalCols = 1 + metrics.length * versions.length + 1
@@ -978,7 +980,7 @@ export function MultiVersionBrowser({
                       <span className="multi-ver-head-inner">
                         <span className="multi-ver-head-tag">
                           <i style={{ background: ver.color }} aria-hidden="true" />
-                          {ver.tag}{isBase ? '★' : ''}
+                          <span className="multi-ver-head-tag-text">{ver.tag}{isBase ? '★' : ''}</span>
                         </span>
                         <span className="multi-ver-head-sub">{ver.shortLabel}</span>
                       </span>
@@ -1176,7 +1178,6 @@ export function MultiVersionBrowser({
                     >
                       <i style={{ background: ver.color }} aria-hidden="true" />
                       <strong>{ver.tag}</strong>
-                      {ver.customName && <span className="multi-detail-chip-name">{ver.customName}</span>}
                       <span>{valText}</span>
                       {!ev.isRefSlot && ev.subText && ev.subText !== '—' && (
                         <em className={ev.tone === 'muted' ? 'noise-muted' : ev.tone}>{ev.subText}</em>
