@@ -7,7 +7,7 @@ import { compare as compareFraction, display as displayFraction, divide, fractio
 import type { MetricDef } from '../metricCatalog'
 import type { MultiCompareRow, VersionColumnMeta } from './multiCompareApi'
 import { MetricStackedBarCard } from './MultiVersionStackedChart'
-import { MAX_ACTIVE_STACK_PRESETS, STACK_PRESETS, STACK_PRESET_MAP, type ChartViewMode, type StackPresetDef } from './stackPresets'
+import { MAX_ACTIVE_STACK_PRESETS, STACK_PRESETS, STACK_PRESET_MAP, type ChartViewMode, type StackCardOption, type StackPresetDef, type StackScaleMode } from './stackPresets'
 import { useTranslation } from 'react-i18next'
 
 export type GateBasisEntry = { factor: Fraction | null; note: string }
@@ -24,6 +24,8 @@ interface MultiVersionTrendChartProps {
   onToggleCollapsed: () => void
   activeStackPresets?: string[]
   onToggleStackPreset?: (presetId: string) => void
+  stackCardOptions?: Record<string, StackCardOption>
+  onStackCardOptionChange?: (presetId: string, patch: { scale_mode?: StackScaleMode; disabled_ids?: string[] }) => void
   chartViewMode?: ChartViewMode
   onChartViewMode?: (mode: ChartViewMode) => void
   loadingExtraMetrics?: boolean
@@ -372,6 +374,8 @@ export function MultiVersionTrendChart({
   onToggleCollapsed,
   activeStackPresets = [],
   onToggleStackPreset,
+  stackCardOptions,
+  onStackCardOptionChange,
   chartViewMode = 'both',
   onChartViewMode,
   loadingExtraMetrics = false,
@@ -470,18 +474,29 @@ export function MultiVersionTrendChart({
                 gateBases={gateBases}
               />
             ))}
-            {showStacks && activePresets.map(preset => (
-              <MetricStackedBarCard
-                key={preset.id}
-                row={row}
-                preset={preset}
-                versions={versions}
-                baselineIndex={baselineIndex}
-                gateBases={gateBases}
-                loadingExtra={loadingExtraMetrics}
-                onRemove={onToggleStackPreset ? () => onToggleStackPreset(preset.id) : undefined}
-              />
-            ))}
+            {showStacks && activePresets.map(preset => {
+              const cardOpt = stackCardOptions?.[preset.id]
+              return (
+                <MetricStackedBarCard
+                  key={preset.id}
+                  row={row}
+                  preset={preset}
+                  versions={versions}
+                  baselineIndex={baselineIndex}
+                  gateBases={gateBases}
+                  loadingExtra={loadingExtraMetrics}
+                  scaleMode={cardOpt?.scale_mode ?? 'primary'}
+                  onScaleModeChange={onStackCardOptionChange
+                    ? mode => onStackCardOptionChange(preset.id, { scale_mode: mode })
+                    : undefined}
+                  disabledIds={cardOpt?.disabled_ids ?? []}
+                  onDisabledIdsChange={onStackCardOptionChange
+                    ? ids => onStackCardOptionChange(preset.id, { disabled_ids: ids })
+                    : undefined}
+                  onRemove={onToggleStackPreset ? () => onToggleStackPreset(preset.id) : undefined}
+                />
+              )
+            })}
           </div>
         ) : (
           <div className="multi-stack-empty-hint">

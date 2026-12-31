@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ChevronDown, ChevronUp, Layers, Pencil, RotateCcw, Search, Star, X } from 'lucide-react'
 import { cornerKey, formatCornerLabel, isAreaOnlyUpload, text, uploadName, type Upload } from '../api'
 import { StableLabel } from '@/components/ui/stable-label'
@@ -22,6 +22,10 @@ interface MultiVersionSelectorProps {
   onBaselineIndexChange: (index: number) => void
   customTags: Record<string, string>
   onRenameVersionTag: (versionKey: string, nextTag: string) => void
+  cornerFilter?: string
+  onCornerFilterChange?: (corner: string) => void
+  skipAutoCornerRef?: React.MutableRefObject<boolean>
+  presetControl?: ReactNode
   collapsed: boolean
   onToggleCollapsed: () => void
 }
@@ -79,11 +83,24 @@ export function MultiVersionSelector({
   onBaselineIndexChange,
   customTags,
   onRenameVersionTag,
+  cornerFilter: controlledCornerFilter,
+  onCornerFilterChange,
+  skipAutoCornerRef,
+  presetControl,
   collapsed,
   onToggleCollapsed,
 }: MultiVersionSelectorProps) {
   const { t } = useTranslation()
-  const [cornerFilter, setCornerFilter] = useState('')
+  const [localCornerFilter, setLocalCornerFilter] = useState('')
+  const cornerFilter = controlledCornerFilter ?? localCornerFilter
+  const setCornerFilter = (next: string | ((prev: string) => string)) => {
+    if (onCornerFilterChange) {
+      const resolved = typeof next === 'function' ? next(cornerFilter) : next
+      onCornerFilterChange(resolved)
+    } else {
+      setLocalCornerFilter(next)
+    }
+  }
   const [versionQuery, setVersionQuery] = useState('')
   const [popover, setPopover] = useState<VersionCardPopoverData | null>(null)
   const [editing, setEditing] = useState<EditTarget | null>(null)
@@ -243,9 +260,17 @@ export function MultiVersionSelector({
     })
   }, [blockUploads, t])
 
-  // Pick the most widely covered corner automatically when switching blocks.
+  // Pick the most widely covered corner automatically when switching blocks,
+  // unless a saved screen preset just applied an explicit corner filter (including '' = all corners).
   useEffect(() => {
     setVersionQuery('')
+    if (skipAutoCornerRef?.current) {
+      skipAutoCornerRef.current = false
+      if (cornerFilter && !corners.some(c => c.key === cornerFilter)) {
+        setCornerFilter('')
+      }
+      return
+    }
     if (!corners.length) {
       setCornerFilter('')
       return
@@ -448,9 +473,12 @@ export function MultiVersionSelector({
           </div>
         )}
 
-        <Button variant="ghost" size="xs" className="multi-collapse-btn" disabled={selectedUploadIds.length < 2 && !collapsed} onClick={onToggleCollapsed}>
-          {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<StableLabel reserve={t('버전 선택 펼치기')}>{collapsed ? t('버전 선택 펼치기') : t('버전 선택 접기')}</StableLabel>
-        </Button>
+        <div className="multi-selector-top-right">
+          {presetControl}
+          <Button variant="ghost" size="xs" className="multi-collapse-btn" disabled={selectedUploadIds.length < 2 && !collapsed} onClick={onToggleCollapsed}>
+            {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<StableLabel reserve={t('버전 선택 펼치기')}>{collapsed ? t('버전 선택 펼치기') : t('버전 선택 접기')}</StableLabel>
+          </Button>
+        </div>
       </div>
 
       {!collapsed && (
