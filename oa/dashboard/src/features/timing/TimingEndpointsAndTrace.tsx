@@ -65,6 +65,17 @@ function StageRowItem({
   )
 }
 
+export interface TimingEndpointUiSnapshot {
+  scenario: string
+  checkType: string
+  pathGroup: string
+  violOnly: boolean
+  query: string
+  endpoint: string
+  showLaunchClk: boolean
+  showCaptureClk: boolean
+}
+
 export function TimingEndpointsAndTrace({
   pack,
   loading,
@@ -76,6 +87,12 @@ export function TimingEndpointsAndTrace({
   initialScenario,
   initialCheckType,
   initialPathGroup,
+  initialEndpoint,
+  initialViolOnly,
+  initialQuery,
+  initialShowLaunchClk,
+  initialShowCaptureClk,
+  onStateChange,
   onLookupSdc,
   onOpenInFloorplan,
 }: {
@@ -89,6 +106,12 @@ export function TimingEndpointsAndTrace({
   initialScenario?: string
   initialCheckType?: TimingCheckType | 'all'
   initialPathGroup?: string
+  initialEndpoint?: string
+  initialViolOnly?: boolean
+  initialQuery?: string
+  initialShowLaunchClk?: boolean
+  initialShowCaptureClk?: boolean
+  onStateChange?: (snap: TimingEndpointUiSnapshot) => void
   onLookupSdc: (ep: DecodedTimingEndpoint) => Promise<{ available: boolean; snippets: TimingSdcSnippet[]; reason?: string }>
   onOpenInFloorplan?: (ep: DecodedTimingEndpoint) => void
 }) {
@@ -96,12 +119,13 @@ export function TimingEndpointsAndTrace({
   const [scenario, setScenario] = useState(initialScenario || (hasEnvelope ? '__ALL_WORST__' : 'ALL'))
   const [checkType, setCheckType] = useState<string>(initialCheckType || 'all')
   const [pathGroup, setPathGroup] = useState(initialPathGroup || 'ALL')
-  const [violOnly, setViolOnly] = useState(true)
-  const [query, setQuery] = useState('')
+  const [violOnly, setViolOnly] = useState(initialViolOnly ?? true)
+  const [query, setQuery] = useState(initialQuery ?? '')
   const [page, setPage] = useState(0)
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null)
-  const [showLaunchClk, setShowLaunchClk] = useState(true)
-  const [showCaptureClk, setShowCaptureClk] = useState(true)
+  const [showLaunchClk, setShowLaunchClk] = useState(initialShowLaunchClk ?? true)
+  const [showCaptureClk, setShowCaptureClk] = useState(initialShowCaptureClk ?? true)
+  const [pendingEndpoint, setPendingEndpoint] = useState(initialEndpoint || '')
   const [sdcState, setSdcState] = useState<{
     loading: boolean
     loadedFor: number | null
@@ -115,8 +139,13 @@ export function TimingEndpointsAndTrace({
     if (initialScenario) setScenario(initialScenario)
     if (initialCheckType) setCheckType(initialCheckType)
     if (initialPathGroup) setPathGroup(initialPathGroup)
+    if (initialEndpoint) setPendingEndpoint(initialEndpoint)
+    if (typeof initialViolOnly === 'boolean') setViolOnly(initialViolOnly)
+    if (typeof initialQuery === 'string') setQuery(initialQuery)
+    if (typeof initialShowLaunchClk === 'boolean') setShowLaunchClk(initialShowLaunchClk)
+    if (typeof initialShowCaptureClk === 'boolean') setShowCaptureClk(initialShowCaptureClk)
     setPage(0)
-  }, [initialScenario, initialCheckType, initialPathGroup])
+  }, [initialScenario, initialCheckType, initialPathGroup, initialEndpoint, initialViolOnly, initialQuery, initialShowLaunchClk, initialShowCaptureClk])
 
   const scenarioOptions = availableScenarios.length > 0 ? availableScenarios : (pack?.scenarios || [])
 
@@ -138,15 +167,38 @@ export function TimingEndpointsAndTrace({
 
   useEffect(() => {
     setPage(0)
+    if (pendingEndpoint && filtered.length > 0) {
+      const hitIdx = filtered.findIndex(e => e.endpoint === pendingEndpoint)
+      if (hitIdx >= 0) {
+        setSelectedIdx(filtered[hitIdx].index)
+        setPage(Math.floor(hitIdx / PAGE_SIZE))
+        setPendingEndpoint('')
+        return
+      }
+      setPendingEndpoint('')
+    }
     if (filtered.length > 0 && (selectedIdx === null || !filtered.some(e => e.index === selectedIdx))) {
       setSelectedIdx(filtered[0].index)
     }
-  }, [filtered])
+  }, [filtered, pendingEndpoint])
 
   const selectedEp = useMemo(
     () => (pack && selectedIdx !== null ? pack.endpoints[selectedIdx] ?? null : null),
     [pack, selectedIdx],
   )
+
+  useEffect(() => {
+    onStateChange?.({
+      scenario,
+      checkType,
+      pathGroup,
+      violOnly,
+      query,
+      endpoint: selectedEp?.endpoint || pendingEndpoint || '',
+      showLaunchClk,
+      showCaptureClk,
+    })
+  }, [scenario, checkType, pathGroup, violOnly, query, selectedEp?.endpoint, pendingEndpoint, showLaunchClk, showCaptureClk])
   const selectedTrace = useMemo(
     () => (pack && selectedEp && selectedEp.trace_index !== null ? pack.traces[selectedEp.trace_index] ?? null : null),
     [pack, selectedEp],

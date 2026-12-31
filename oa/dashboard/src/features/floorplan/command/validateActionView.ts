@@ -1466,6 +1466,18 @@ export function validateViewCategoryAction(
         errors: [],
       }
     }
+
+    case 'view.copy_share_link': {
+      const title = asNonEmptyString(raw.title, 160)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(title ? { title } : {}),
+        },
+        errors: [],
+      }
+    }
     default:
       return null
   }

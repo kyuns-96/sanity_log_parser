@@ -18,6 +18,7 @@ import { SidebarResizer, useSidebarLayout } from '@/components/layout/SidebarRes
 import { modeUrl, useDashboardNavigation, useDashboardSidebarState } from '@/lib/dashboardMode'
 import { useWorkspaceNavigation } from './useWorkspaceNavigation'
 import { formatProjectOptionLabel, sortProjectsByPreferences, useAtlas } from '@/features/atlas/atlasContext'
+import { useShareLink } from '@/features/atlas/shareLinkContext'
 import { productionWorkbench, reportDisplayName, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
 import type { ReviewCase, WorkspaceEvent, WorkspaceOverview, WorkspacePor, WorkspaceReport, WorkspaceReports, WorkspaceSession, WorkspaceVersion, WorkspaceVersions } from './workspaceApi'
 import AIJobsButton from '@/features/ai/AIJobsButton'
@@ -118,6 +119,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
   const { t } = useTranslation()
   const navigateDashboard = useDashboardNavigation()
   const atlas = useAtlas()
+  const shareLink = useShareLink()
   const production = session.environment === 'PRODUCTION_SSO'
   const initial = useRef(new URLSearchParams(routeSearch ?? location.search))
   const [appliedRouteSearch, setAppliedRouteSearch] = useState(routeSearch)
@@ -145,6 +147,9 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
   const [refresh, setRefresh] = useState(0)
   const [selectedReport, setSelectedReport] = useState<WorkspaceReport | null>(null)
   const [workbenchId, setWorkbenchId] = useState(initial.current.get('review') || '')
+  const [activeGroupId, setActiveGroupId] = useState(initial.current.get('group') || '')
+  const workbenchShareCaptureRef = useRef<(() => Record<string, unknown>) | null>(null)
+  const [pendingWbState, setPendingWbState] = useState<Record<string, unknown> | null>(null)
   const reviewing = view === 'reports' && !!workbenchId
   const [showReportDetails, setShowReportDetails] = useState(false)
   const [includeHistory, setIncludeHistory] = useState(false)
@@ -280,6 +285,11 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
       setWorkbenchId(params.get('review') || '')
     } else if (!sameBaseScope) {
       setWorkbenchId('')
+    }
+    if (params.has('group')) {
+      setActiveGroupId(params.get('group') || '')
+    } else if (!sameBaseScope || !params.has('review')) {
+      setActiveGroupId('')
     }
     setAppliedRouteSearch(routeSearch)
   }, [routeSearch])
@@ -418,7 +428,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
       if ((current.get('project') || '') !== projectId || (current.get('block') || '') !== blockId || (current.get('version') || '') !== versionId) return
     } else if (!project || !block || !version) return
     const params = new URLSearchParams(atlas ? routeSearch : undefined)
-    for (const [key, value] of Object.entries({ project: projectId, block: blockId, version: versionId, tab: view, eco, item: itemId, review: view === 'reports' ? workbenchId : '' })) {
+    for (const [key, value] of Object.entries({ project: projectId, block: blockId, version: versionId, tab: view, eco, item: itemId, review: view === 'reports' ? workbenchId : '', group: view === 'reports' && workbenchId ? activeGroupId : '' })) {
       if (value) params.set(key, value); else params.delete(key)
     }
     if (itemId !== null) params.set('item', itemId)
@@ -427,10 +437,52 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
     if (atlas) {
       if (href !== location.pathname + location.search) atlas.replaceRoute(href)
     } else history.replaceState(null, '', href)
-  }, [projectId, blockId, versionId, view, eco, itemId, !!version, workbenchId, routeSearch, appliedRouteSearch])
+  }, [projectId, blockId, versionId, view, eco, itemId, !!version, workbenchId, activeGroupId, routeSearch, appliedRouteSearch])
+
+  useEffect(() => {
+    if (!shareLink || !atlas) return
+    const shared = shareLink.consumePendingShare('workbench')
+    if (!shared) return
+    const st = shared.state || {}
+    if (typeof st.family === 'string') setFamily(st.family)
+    if (typeof st.status === 'string') setStatus(st.status)
+    if (typeof st.search === 'string') setSearch(st.search)
+    if (typeof st.includeHistory === 'boolean') setIncludeHistory(st.includeHistory)
+    if (typeof st.showReportDetails === 'boolean') setShowReportDetails(st.showReportDetails)
+    if (st.workbench && typeof st.workbench === 'object') {
+      setPendingWbState(st.workbench as Record<string, unknown>)
+    }
+  }, [shareLink, shareLink?.pendingShare, atlas])
+
+  useEffect(() => {
+    if (!shareLink || !atlas) return
+    return shareLink.registerCollector('workbench', () => {
+      const params = new URLSearchParams({ page: 'workbench' })
+      for (const [key, value] of Object.entries({ project: projectId, block: blockId, version: versionId, tab: view, eco, item: itemId, review: view === 'reports' ? workbenchId : '', group: view === 'reports' && workbenchId ? activeGroupId : '' })) {
+        if (value) params.set(key, value)
+      }
+      if (itemId !== null) params.set('item', itemId)
+      const wbSnap = reviewing && workbenchShareCaptureRef.current ? workbenchShareCaptureRef.current() : undefined
+      return {
+        projectId: projectId || null,
+        blockId: blockId || null,
+        versionId: versionId || null,
+        href: `/?${params.toString()}`,
+        state: {
+          family,
+          status,
+          search,
+          includeHistory,
+          showReportDetails,
+          ...(wbSnap ? { workbench: wbSnap } : {}),
+        },
+      }
+    })
+  }, [shareLink, atlas, projectId, blockId, versionId, view, eco, itemId, workbenchId, activeGroupId, reviewing, family, status, search, includeHistory, showReportDetails])
 
   function resetSelection() {
     setWorkbenchId('')
+    setActiveGroupId('')
     detailRequest.current++; setSelectedReport(null); setReportLoading(false); setError(''); setNotice('')
     setItemId(null); setFamily(''); setStatus(''); setSearch(''); setOffset(0)
   }
@@ -620,7 +672,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
             {atlas && !effectiveBlock ? <div className="ws-empty"><Layers3 /><h3>{blockId ? t('선택한 블록의 로그를 조회할 수 없습니다.') : t('조회할 블록을 선택해 주세요.')}</h3><p>{t('위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.')}</p></div> : !effectiveBlock || (!activeVersions && !effectiveVersion) ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>{t('블록 버전을 불러오지 못했습니다.')}</h3><p>{t('위 오류를 확인하고 새로고침하세요.')}</p></div> : <Loading lines={4} /> : !effectiveVersion ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versionItems.length ? versionId ? t('선택한 버전의 로그를 조회할 수 없습니다.') : t('조회할 버전을 선택해 주세요.') : t('수신된 버전이 아직 없습니다.') : t('수신된 버전이 아직 없습니다.')}</h3><p>{atlas ? versionItems.length ? t('PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 NET_VER · REVISION · ECO_NUM을 선택해 주세요.') : t('VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.') : t('VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.')}</p></div> : <>
               {!reviewing && view === 'history' && activeVersions && <PorSummary por={activeVersions.por} />}
               {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{t('{{name}} · 변경 기록', { name: effectiveBlock.name })}</h2><p>{t('최신 50건 · 서버에 저장된 지정 이력')}</p></div><span className="ws-caption">{t('현재 개정 {{revision}}', { revision: por?.revision })}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{t('{{event}} · 개정 {{revision}}', { event: time(event.at), revision: event.revision })}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{dataText(event.reason)}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>{t('PoR 변경 이력을 불러오지 못했습니다.')}</h3><p>{t('위 오류를 확인하고 새로고침하세요.')}</p></div> : <div className="ws-empty"><History /><h3>{t('아직 PoR 지정 이력이 없습니다.')}</h3><p>{production ? t('프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.') : t('블록 담당자가 버전을 지정하면 이곳에 기록됩니다.')}</p><Button variant="outline" onClick={() => setView('reports')}>{t('버전 목록 보기')}<ArrowRight size={14} /></Button></div>}</section> : workbenchId ? (
-                <WorkspaceWorkbench context={{ projectName: effectiveProject.name, blockName: effectiveBlock.name, porLabel: por?.version ? `${por.version.net_ver} · ${por.version.layout}` : undefined }} siblingReports={reports?.items} onSelectReport={id => setWorkbenchId(id)} key={`${blockId}:${versionId}:${workbenchId}`} reportId={workbenchId} blockId={blockId} versionId={versionId} session={session} onBack={() => { setWorkbenchId(''); setRefresh(value => value+1) }} onExpired={onExpired} onChanged={value => {
+                <WorkspaceWorkbench context={{ projectName: effectiveProject.name, blockName: effectiveBlock.name, porLabel: por?.version ? `${por.version.net_ver} · ${por.version.layout}` : undefined }} siblingReports={reports?.items} onSelectReport={id => { setActiveGroupId(''); setWorkbenchId(id) }} key={`${blockId}:${versionId}:${workbenchId}`} reportId={workbenchId} blockId={blockId} versionId={versionId} session={session} onActiveGroupChange={setActiveGroupId} requestedGroupId={activeGroupId} shareCaptureRef={workbenchShareCaptureRef} initialSharedState={pendingWbState} onConsumeSharedState={() => setPendingWbState(null)} onBack={() => { setWorkbenchId(''); setActiveGroupId(''); setRefresh(value => value+1) }} onExpired={onExpired} onChanged={value => {
                   const summary = { cluster_revision: value.revision, confirmed: value.summary.confirmed, total: value.summary.total, reviewed: value.summary.reviewed, stale: value.summary.counts.STALE, groups: {}, removed: [] }
                   setReports(previous => previous ? { ...previous, items: previous.items.map(item => item.id === value.report.id ? { ...item, group_review_summary: summary } : item) } : previous)
                 }} />

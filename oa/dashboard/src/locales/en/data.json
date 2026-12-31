@@ -547,5 +547,7 @@
  "TOP 블록 조회": "Look up TOP blocks",
  "TOP 버스 조회": "Look up TOP buses",
  "TOP 카탈로그 조회": "Read TOP catalog",
- "TOP 자동 파티셔닝 후보안 조회": "Look up TOP auto partitioning candidates"
+ "TOP 자동 파티셔닝 후보안 조회": "Look up TOP auto partitioning candidates",
+ "공유 링크 복사": "Copy share link",
+ "TOP 공유 링크 복사": "Copy TOP share link"
 }

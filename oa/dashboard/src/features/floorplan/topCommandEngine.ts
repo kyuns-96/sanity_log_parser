@@ -105,6 +105,7 @@ export interface TopCommandHost {
   resetFromBaseDef: () => void
   exportVisio?: (opts?: Partial<TopVisioExportOptions> & { openDialog?: boolean }) => Promise<void> | void
   openVisioImport?: (mode?: TopVisioApplyMode) => void
+  copyShareLink?: (override?: { title?: string }) => Promise<{ ok: boolean; url?: string; copied?: boolean; hasUnsaved?: boolean; error?: string }>
   /** Visio page being sorted, if there is one. */
   getDrawingDigest?: () => Record<string, unknown> | null
   runDrawing?: (cmd: DrawingCommand) => Promise<{ ok: boolean; detail: string }>
@@ -756,6 +757,26 @@ export async function executeTopActions(
           }
           host.openVisioImport(action.applyMode)
           applied.push({ type: action.type, label })
+          break
+        }
+
+        case 'top.copy_share_link': {
+          if (!host.copyShareLink) {
+            skipped.push({ type: action.type, label, detail: i18n.t('공유 링크 핸들러가 연결되지 않았습니다.') })
+            break
+          }
+          const res = await host.copyShareLink(action.title ? { title: action.title } : undefined)
+          if (!res.ok) {
+            skipped.push({ type: action.type, label, detail: res.error || i18n.t('공유 링크를 생성하지 못했습니다.') })
+            break
+          }
+          applied.push({
+            type: action.type,
+            label,
+            detail: res.copied
+              ? i18n.t('공유 링크 복사 완료: {{url}}', { url: res.url || '' })
+              : i18n.t('공유 링크 생성 완료: {{url}}', { url: res.url || '' }),
+          })
           break
         }
 
@@ -1697,6 +1718,14 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
         ...(scaleMode ? { scaleMode } : {}),
         ...(noBus ? { includeBuses: false } : {}),
       }],
+    }
+  }
+
+  if (/(공유\s*링크|화면\s*링크|링크\s*(복사|공유|생성|만들)|share\s*link|copy\s*link|permalink)/i.test(text)) {
+    return {
+      mode: 'execute',
+      reply: i18n.t('현재 TOP 화면의 공유 링크를 복사합니다.'),
+      actions: [{ type: 'top.copy_share_link' }],
     }
   }
 

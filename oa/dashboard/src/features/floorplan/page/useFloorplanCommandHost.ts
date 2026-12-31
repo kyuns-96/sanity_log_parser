@@ -286,6 +286,7 @@ export interface UseFloorplanCommandHostParams {
   setCameraSync: import("react").Dispatch<import("react").SetStateAction<boolean>>
   handleApplyViewerPreset: (source: { name: string; preset_kind: ViewerPresetKind; views: ViewerPresetViewEntry[]; active_view_index: number; }, mode: ViewerPresetApplyMode, preserveCamera: boolean) => RebindReport | null
   openPublishDialog: () => void
+  copyShareLink?: (override?: { title?: string }) => Promise<{ ok: boolean; url?: string; copied?: boolean; hasUnsaved?: boolean; error?: string }>
   handleSaveReview: () => Promise<void>
   handleSaveProposal: (title: string, note: string) => Promise<void>
   setNotice: import("react").Dispatch<import("react").SetStateAction<string>>
@@ -506,6 +507,7 @@ export function useFloorplanCommandHost({
   setCameraSync,
   handleApplyViewerPreset,
   openPublishDialog,
+  copyShareLink,
   handleSaveReview,
   handleSaveProposal,
   setNotice,
@@ -858,6 +860,7 @@ export function useFloorplanCommandHost({
     setCameraSync,
     applyViewerPreset: handleApplyViewerPreset,
     openConfluenceDialog: openPublishDialog,
+    copyShareLink,
     saveReview: handleSaveReview,
     saveProposal: handleSaveProposal,
     setCleanSlateTcl,

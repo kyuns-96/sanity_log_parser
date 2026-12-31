@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import { Check, ChevronDown, ChevronRight, Crown, Ellipsis, FolderInput, LayoutDashboard, LayoutGrid, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Crown, Ellipsis, FolderInput, LayoutDashboard, LayoutGrid, Link2, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { findProjectTopBlock, formatProjectOptionLabel, isProjectTopBlock, type AtlasCatalog, type AtlasProjectPreferences } from '@/features/atlas/atlasContext'
@@ -75,6 +75,9 @@ export interface FloorplanTopbarProps {
   setTopReviewMode: Dispatch<SetStateAction<'planner' | 'viewer'>>
   detail: FloorplanVersionDetail | null
   openPublishDialog: () => void
+  onCopyShareLink?: () => void
+  copyingShare?: boolean
+  justCopiedShare?: boolean
   compareKpiDelta: CompareKpiDelta | null
   showStepProgression: boolean
   setShowStepProgression: Dispatch<SetStateAction<boolean>>
@@ -117,6 +120,9 @@ export function FloorplanTopbar({
   setTopReviewMode,
   detail,
   openPublishDialog,
+  onCopyShareLink,
+  copyingShare,
+  justCopiedShare,
   compareKpiDelta,
   showStepProgression,
   setShowStepProgression,
@@ -446,6 +452,18 @@ export function FloorplanTopbar({
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
+            )}
+            {onCopyShareLink && (detail || showTopPlannerWorkspace) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={Boolean(copyingShare)}
+                onClick={onCopyShareLink}
+                title={t('현재 화면의 범위·레이어·카메라 상태를 공유 링크로 복사')}
+              >
+                {copyingShare ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : justCopiedShare ? <Check size={14} aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
+                {justCopiedShare ? t('복사됨') : t('링크 공유')}
+              </Button>
             )}
             {/* Stays in place (disabled) in TOP planning, so the mode toggle beside it does not slide when pressed. */}
             {(detail || showTopPlannerWorkspace) && (

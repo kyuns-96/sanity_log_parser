@@ -1334,6 +1334,14 @@ def _sanitize_capture_snapshot(raw: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _sanitize_copy_share_link(raw: dict[str, Any]) -> dict[str, Any] | None:
+    out = _init_action_out(raw)
+    title = _clean_str(raw.get("title"), 160)
+    if title:
+        out["title"] = title
+    return out
+
+
 VIEW_ACTION_HANDLERS: dict[str, ActionHandler] = {
     "camera.fit": _sanitize_generic_fields,
     "camera.pan_zoom": _sanitize_camera_pan_zoom,
@@ -1410,4 +1418,5 @@ VIEW_ACTION_HANDLERS: dict[str, ActionHandler] = {
     "ppa.open_compare_split": _sanitize_noop_out,
     "tool.set": _sanitize_tool_set,
     "capture.snapshot": _sanitize_capture_snapshot,
+    "view.copy_share_link": _sanitize_copy_share_link,
 }

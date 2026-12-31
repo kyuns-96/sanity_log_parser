@@ -923,6 +923,12 @@ function parseClauseToPlan(
     return true
   }
 
+  // 19b. Share link copy
+  if (/(공유\s*링크|화면\s*링크|링크\s*(복사|공유|생성|만들)|share\s*link|copy\s*link|permalink)/i.test(t)) {
+    actions.push({ type: 'view.copy_share_link' })
+    return true
+  }
+
   // 20. Preset apply
   if (/(프리셋|preset)/i.test(t)) {
     const q = extractQuotedOrIdentifier(t, /(프리셋|preset|적용|불러와|열어|해줘)/gi)

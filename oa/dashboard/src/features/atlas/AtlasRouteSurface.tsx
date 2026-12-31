@@ -7,6 +7,7 @@ import type { AccessPage } from '@/features/access/accessApi'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import App from '@/features/review/BundleReviewApp'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
+import { clearPostLoginReturn } from '@/lib/postLoginReturn'
 import { AtlasReports } from './AtlasReports'
 import { useAtlas } from './atlasContext'
 import { useTranslation } from 'react-i18next'
@@ -47,6 +48,7 @@ export function AtlasRouteSurface({ page }: { page: AccessPage }) {
 
   async function logout() {
     setRouteError('')
+    clearPostLoginReturn(true)
     if (!await auth.logout()) return
     const url = new URL(location.href)
     url.searchParams.delete('demo')

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -23,6 +23,7 @@ from oa.atlas_area_sync import (
 from oa.atlas_catalog import AtlasCatalog, fail
 from oa.sanity_access import require_mutation_request
 from oa.sanity_workspace import WorkspaceStore
+from oa.share_links import ShareLinkStore
 
 ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -130,6 +131,16 @@ class PorAssign(Input):
     expected_revision: int = Field(ge=0, strict=True)
     request_id: UUID
     reason: str = Field(min_length=1, max_length=500)
+
+
+class ShareLinkCreate(Input):
+    page: Literal["home", "versions", "workbench", "review", "area-power", "timing", "floorplan", "admin"]
+    href: str = Field(min_length=1, max_length=2048)
+    project_id: ID | None = None
+    block_id: ID | None = None
+    version_id: ID | None = None
+    title: str = Field(default="", max_length=160)
+    state: dict[str, Any] = Field(default_factory=dict)
 
 
 def create_atlas_router(authorized_dependency):
@@ -416,5 +427,23 @@ def create_atlas_router(authorized_dependency):
     @router.post("/bind-area")
     def bind(body: BindArea, request: Request, actor=Depends(mutation)):
         return prepare_area(body, request, actor, bind=True)
+
+    @router.post("/share-links")
+    def create_share_link(body: ShareLinkCreate, actor=Depends(mutation)):
+        with context(actor) as store:
+            return ShareLinkStore(store).create(
+                page=body.page,
+                href=body.href,
+                project_id=body.project_id,
+                block_id=body.block_id,
+                version_id=body.version_id,
+                title=body.title,
+                state=body.state,
+            )
+
+    @router.get("/share-links/{share_id}")
+    def resolve_share_link(share_id: str, actor=Depends(authorized_dependency, scope="function")):
+        with context(actor, readonly=True) as store:
+            return ShareLinkStore(store).resolve(share_id)
 
     return router

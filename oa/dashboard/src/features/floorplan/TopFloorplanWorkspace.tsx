@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import type { ResponseFormat } from '@/lib/fetchJson'
 import { clamp, round1, round2 } from '@/lib/math'
 import { runAfterUnsavedCheck, setUnsavedWork } from '@/lib/unsavedWork'
+import { useShareLink } from '@/features/atlas/shareLinkContext'
 import { TOP_PLAN_WORK } from './page/useUnsavedReview'
 import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
@@ -49,6 +50,24 @@ import { useTopSelectionSet, useTopSubblockBundles } from './useTopSubblockBundl
 import { useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 
+export interface TopShareSnapshot {
+  planId: string
+  selectedInst: string
+  selectedBusId: string
+  protocolFilter: TopBusProtocol | 'ALL'
+  focusConnectedOnly: boolean
+  inspectorTab: TopInspectorTab
+  topTool: TopCanvasTool
+  topLayers: TopCanvasLayers
+  snapEnabled: boolean
+  snapGrid: number
+  isDirty: boolean
+}
+
+export interface TopShareHandle {
+  captureState: () => TopShareSnapshot
+}
+
 interface TopFloorplanWorkspaceProps {
   areaProjectId: string
   projectName: string
@@ -59,6 +78,11 @@ interface TopFloorplanWorkspaceProps {
   authRequest: <T>(path: string, body?: Record<string, unknown> | string, plain?: ResponseFormat, signal?: AbortSignal) => Promise<T>
   canWrite: boolean
   initialBlankSpec?: { dieW: number; dieH: number; populate: boolean } | null
+  initialPlanId?: string
+  onActivePlanIdChange?: (planId: string) => void
+  shareHandleRef?: MutableRefObject<TopShareHandle | null>
+  sharedState?: Record<string, unknown> | null
+  onConsumeSharedState?: () => void
   onNotify?: (msg: string) => void
   onError?: (msg: string) => void
 }
@@ -75,10 +99,16 @@ export function TopFloorplanWorkspace({
   authRequest,
   canWrite,
   initialBlankSpec,
+  initialPlanId,
+  onActivePlanIdChange,
+  shareHandleRef,
+  sharedState,
+  onConsumeSharedState,
   onNotify,
   onError,
 }: TopFloorplanWorkspaceProps) {
   const { t } = useTranslation()
+  const shareLink = useShareLink()
   const [topCatalog, setTopCatalog] = useState<TopCatalogData | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(true)
   const [loadedCatalogKey, setLoadedCatalogKey] = useState('')
@@ -232,7 +262,13 @@ export function TopFloorplanWorkspace({
     initializedKeyRef.current = initKey
 
     let initial: TopFloorplanPlan
-    if (initialBlankSpec && !baseScene) {
+    const wantedPlan = initialPlanId && topCatalog?.top_plans.length
+      ? topCatalog.top_plans.find(tp => tp.id === initialPlanId)
+      : undefined
+    if (wantedPlan) {
+      pendingAutoHydrateRef.current.clear()
+      initial = { ...wantedPlan }
+    } else if (initialBlankSpec && !baseScene) {
       initial = prepareAutoBoundPlan(
         buildBlankTopPlan(projectName, initialBlankSpec.dieW, initialBlankSpec.dieH, topCatalog, initialBlankSpec.populate),
         'blank',
@@ -264,7 +300,64 @@ export function TopFloorplanWorkspace({
     setSelectedInst(initial.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
     setFocusTarget(null)
-  }, [catalogLoading, loadedCatalogKey, areaProjectId, processName, baseFpVersionId, baseScene, topCatalog, projectName, initialBlankSpec, prepareAutoBoundPlan, pendingAutoHydrateRef, setSelectedInst])
+  }, [catalogLoading, loadedCatalogKey, areaProjectId, processName, baseFpVersionId, baseScene, topCatalog, projectName, initialBlankSpec, initialPlanId, prepareAutoBoundPlan, pendingAutoHydrateRef, setSelectedInst])
+
+  useEffect(() => {
+    onActivePlanIdChange?.(plan?.id || '')
+  }, [plan?.id, onActivePlanIdChange])
+
+  useEffect(() => {
+    if (!shareHandleRef) return
+    shareHandleRef.current = {
+      captureState: () => ({
+        planId: planRef.current?.id || '',
+        selectedInst,
+        selectedBusId,
+        protocolFilter,
+        focusConnectedOnly,
+        inspectorTab,
+        topTool,
+        topLayers,
+        snapEnabled,
+        snapGrid,
+        isDirty,
+      }),
+    }
+    return () => { shareHandleRef.current = null }
+  }, [shareHandleRef, selectedInst, selectedBusId, protocolFilter, focusConnectedOnly, inspectorTab, topTool, topLayers, snapEnabled, snapGrid, isDirty])
+
+  useEffect(() => {
+    if (!sharedState || catalogLoading || !planRef.current) return
+    const wantedId = typeof sharedState.planId === 'string' ? sharedState.planId : ''
+    if (wantedId && topCatalog?.top_plans.length) {
+      const hit = topCatalog.top_plans.find(tp => tp.id === wantedId)
+      if (hit && planRef.current.id !== hit.id) {
+        pendingAutoHydrateRef.current.clear()
+        const loaded = { ...hit }
+        planRef.current = loaded
+        setPlan(loaded)
+        setHistoryPast([])
+        setHistoryFuture([])
+        setIsDirty(false)
+      }
+    }
+    if (typeof sharedState.selectedInst === 'string') setSelectedInst(sharedState.selectedInst)
+    if (typeof sharedState.selectedBusId === 'string') setSelectedBusId(sharedState.selectedBusId)
+    if (typeof sharedState.protocolFilter === 'string') setProtocolFilter(sharedState.protocolFilter as TopBusProtocol | 'ALL')
+    if (typeof sharedState.focusConnectedOnly === 'boolean') setFocusConnectedOnly(sharedState.focusConnectedOnly)
+    if (sharedState.inspectorTab === 'subblocks' || sharedState.inspectorTab === 'buses' || sharedState.inspectorTab === 'summary') {
+      setInspectorTab(sharedState.inspectorTab)
+    }
+    if (sharedState.topTool === 'inspect' || sharedState.topTool === 'place' || sharedState.topTool === 'polygon' || sharedState.topTool === 'bus' || sharedState.topTool === 'ruler') {
+      setTopTool(sharedState.topTool)
+    }
+    if (sharedState.topLayers && typeof sharedState.topLayers === 'object' && !Array.isArray(sharedState.topLayers)) {
+      setTopLayers(prev => ({ ...prev, ...(sharedState.topLayers as Partial<TopCanvasLayers>) }))
+    }
+    if (typeof sharedState.snapEnabled === 'boolean') setSnapEnabled(sharedState.snapEnabled)
+    if (typeof sharedState.snapGrid === 'number' && Number.isFinite(sharedState.snapGrid)) setSnapGrid(sharedState.snapGrid)
+    onConsumeSharedState?.()
+  }, [sharedState, catalogLoading, topCatalog, onConsumeSharedState, pendingAutoHydrateRef, setSelectedInst])
 
   const dropModifiedAutoHydrateTargets = useCallback((prev: TopFloorplanPlan | null, next: TopFloorplanPlan) => {
     if (pendingAutoHydrateRef.current.size === 0 || !prev) return
@@ -830,6 +923,9 @@ export function TopFloorplanWorkspace({
       })
     },
     openVisioImport: mode => handleOpenVisioImport(mode ?? 'replace'),
+    copyShareLink: override => shareLink
+      ? shareLink.copyShareLink(override?.title ? { title: override.title } : undefined)
+      : Promise.resolve({ ok: false, error: t('공유 링크 기능을 사용할 수 없습니다.') }),
     getDrawingDigest: drawing.digest,
     runDrawing: async cmd => (cmd.op === 'apply' ? handleApplyDrawing(cmd.keepBlocks ?? false) : drawing.run(cmd)),
     notify: msg => onNotify?.(msg),

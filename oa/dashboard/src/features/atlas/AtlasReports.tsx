@@ -73,9 +73,47 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
   const blockId = atlas?.scope.blockId || ''
   const versionId = atlas?.scope.versionId || ''
   const [reports, setReports] = useState<Page<AtlasReport>>({ items: [], total: 0, offset: 0, limit: 25 })
-  const [offset, setOffset] = useState(0)
+  const [offset, setOffset] = useState(() => {
+    const raw = Number(new URLSearchParams(atlas?.routeSearch || '').get('offset') || 0)
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
+  })
   const [selected, setSelected] = useState<AtlasReport | null>(null)
+  const pendingReportIdRef = useRef(new URLSearchParams(atlas?.routeSearch || '').get('report') || '')
+  const [appliedRouteSearch, setAppliedRouteSearch] = useState(atlas?.routeSearch || '')
   const detailRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!atlas) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'review') return
+    const nextOff = Number(sp.get('offset') || 0)
+    const safeOff = Number.isFinite(nextOff) && nextOff > 0 ? Math.floor(nextOff) : 0
+    setOffset(prev => (prev === safeOff ? prev : safeOff))
+    const nextRep = sp.get('report') || ''
+    if (nextRep) {
+      pendingReportIdRef.current = nextRep
+      const match = reports.items.find(r => r.id === nextRep)
+      if (match) setSelected(match)
+    } else {
+      pendingReportIdRef.current = ''
+      setSelected(null)
+    }
+    setAppliedRouteSearch(atlas.routeSearch)
+  }, [atlas?.routeSearch])
+
+  useEffect(() => {
+    if (!atlas || appliedRouteSearch !== atlas.routeSearch) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'review') return
+    if (selected?.id) sp.set('report', selected.id)
+    else if (!pendingReportIdRef.current) sp.delete('report')
+    if (offset > 0) sp.set('offset', String(offset))
+    else sp.delete('offset')
+    const href = `/?${sp.toString()}`
+    if (href !== `/${atlas.routeSearch}`) {
+      try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
+    }
+  }, [atlas, selected?.id, offset, appliedRouteSearch])
   useEffect(() => {
     // Beside the list it is already in view; only the stacked layout has to scroll to it.
     const detail = detailRef.current
@@ -84,8 +122,14 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const prevScopeKeyRef = useRef(`${projectId}:${blockId}:${versionId}`)
   useLayoutEffect(() => {
-    setOffset(0); setSelected(null); setError('')
+    const scopeKey = `${projectId}:${blockId}:${versionId}`
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey
+      setOffset(0); setSelected(null); pendingReportIdRef.current = ''
+    }
+    setError('')
     setReports({ items: [], total: 0, offset: 0, limit: 25 })
   }, [projectId, blockId, versionId])
   useEffect(() => {
@@ -97,7 +141,14 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
     params.set('version_id', versionId)
     setLoading(true); setError('')
     auth.request<Page<AtlasReport>>(`/api/atlas/reports?${params}`, undefined, false, controller.signal)
-      .then(value => { if (!controller.signal.aborted) { setReports(value); setSelected(null) } })
+      .then(value => {
+        if (controller.signal.aborted) return
+        setReports(value)
+        const wantedId = pendingReportIdRef.current
+        const match = wantedId ? value.items.find(r => r.id === wantedId) ?? null : null
+        if (match) pendingReportIdRef.current = ''
+        setSelected(match)
+      })
       .catch(cause => { if (!controller.signal.aborted) { setReports({ items: [], total: 0, offset, limit: 25 }); setSelected(null); setError(cause instanceof Error ? cause.message : i18n.t('Sanity 보고서를 불러오지 못했습니다.')) } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()

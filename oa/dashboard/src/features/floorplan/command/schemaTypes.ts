@@ -401,6 +401,10 @@ export type FloorplanAction =
       includeLegend?: boolean
       pane?: PaneTarget
     }
+  | {
+      type: 'view.copy_share_link'
+      title?: string
+    }
 
   // ── B1. CMU Bounds & Placement Blockages (Tier 0 / Tier 1 — Undoable Draft) ──
   | { type: 'bound.add_from_tcl'; tcl: string; tool?: 'auto' | BoundSourceTool }

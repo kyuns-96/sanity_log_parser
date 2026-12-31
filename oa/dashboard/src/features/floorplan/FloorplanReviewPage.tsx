@@ -3,6 +3,7 @@ import { LoaderCircle, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import { isExplicitTopBlock, isProjectTopBlock, useAtlasScopedProject } from '@/features/atlas/atlasContext'
+import { useShareLink } from '@/features/atlas/shareLinkContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { Toast } from '@/components/ui/toast'
@@ -16,14 +17,23 @@ import type { ReuseDialogTab } from './ChecklistReuseDialog'
 import { StepProgressionPanel } from './StepProgressionPanel'
 import { rememberInspectorTab, rememberLayers, rememberedInspectorTab, rememberedLayers } from './page/viewMemory'
 import type { CanvasViewState } from './canvas/types'
-import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
+import { TopFloorplanWorkspace, type TopShareHandle } from './TopFloorplanWorkspace'
 import { AutoPlacementDock } from './AutoPlacementDock'
 import { normalizeDesignStep, type DesignStep } from './designSteps'
+import { DEFAULT_CTS_VIEW_STATE, type CtsViewState } from './ctsPack'
+import { DEFAULT_SCAN_VIEW_STATE, type ScanPanelTab, type ScanViewState } from './scanPack'
+import { DEFAULT_PMK_VIEW_STATE, type PmkViewState } from './pmkPack'
+import type { CellKindFilter } from './cellNamePack'
+import type { ViewerPresetViewEntry } from './viewerPresets'
+import { normalizeViewerCtsPanelTab, normalizeViewerInspectorTab } from './viewerPresets'
+import { createInitialWindowTab, type ViewerTabRecord } from './page/pageHelpers'
+import { buildDefaultHardMacroView } from './page/checklistViewDefaults'
 import {
   floorplanRequest,
   type AhbSramEntry,
   type ChecklistTemplateItem,
   type ChecklistVerdict,
+  type ChecklistViewConfig,
   type DatapathFlow,
   type FloorplanVersionDetail,
   type FloorplanWorkspaceData,
@@ -54,9 +64,32 @@ import i18n from '@/lib/i18n'
 export default function FloorplanReviewPage() {
   const { t } = useTranslation()
   const { atlas, projects, projectId, project, areaProjectId } = useAtlasScopedProject()
+  const shareLink = useShareLink()
   const auth = useDashboardAuth(true)
   const navigateDashboard = useDashboardNavigation()
   const blocks = project?.blocks || []
+
+  const initialUrlFpRef = useRef<string>(
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('fp') || '') : '',
+  )
+  const initialUrlCmpRef = useRef<string>(
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('cmp') || '') : '',
+  )
+  const initialUrlTopModeRef = useRef<'planner' | 'viewer' | null>(
+    typeof window !== 'undefined'
+      ? (() => {
+          const m = new URLSearchParams(window.location.search).get('mode')
+          return m === 'planner' || m === 'viewer' ? m : null
+        })()
+      : null,
+  )
+  const [activeTopPlanId, setActiveTopPlanId] = useState<string>(() =>
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('plan') || '') : '',
+  )
+  const topShareHandleRef = useRef<TopShareHandle | null>(null)
+  const [pendingTopShare, setPendingTopShare] = useState<Record<string, unknown> | null>(null)
+  const [pendingViewerShare, setPendingViewerShare] = useState<Record<string, unknown> | null>(null)
+  const suppressViewMemoryRef = useRef(false)
 
   const initialStaLinkRef = useRef<{ open: boolean; scenario?: string; check?: string; endpoint?: string } | null>(
     typeof window !== 'undefined'
@@ -179,6 +212,7 @@ export default function FloorplanReviewPage() {
     selectedBlockId: selectedBlock?.area_id || '',
     selectedBlockName: selectedBlock?.name,
     isTopBlock,
+    initialFpId: initialUrlFpRef.current,
     initialScopeVersionRef,
     initialUrlStepRef,
     porVersion: porVersionOf(selectedBlock),
@@ -482,13 +516,16 @@ export default function FloorplanReviewPage() {
 
   const userId = auth.session?.user_id || ''
   const [initialLayers] = useState(() => rememberedLayers(userId))
-  useEffect(() => rememberInspectorTab(userId, inspectorTab), [userId, inspectorTab])
+  useEffect(() => {
+    if (!suppressViewMemoryRef.current) rememberInspectorTab(userId, inspectorTab)
+  }, [userId, inspectorTab])
   const { isCurrentTabWindow } = tabsCtrl
   const syncCanvasViewState = checklistCtrl.handleCanvasViewStateChange
   const handleCanvasViewStateChange = useCallback((view: CanvasViewState) => {
     syncCanvasViewState(view)
     // A checklist or custom tab keeps its own layers; only the free viewer's become the user's.
-    if (isCurrentTabWindow()) rememberLayers(userId, view)
+    // Do not overwrite the user's saved personal defaults while displaying a shared snapshot.
+    if (isCurrentTabWindow() && !suppressViewMemoryRef.current) rememberLayers(userId, view)
   }, [syncCanvasViewState, isCurrentTabWindow, userId])
   // The URL owns the open block, so every switch goes through it. Only openHome leaves the viewer.
   const openScopeNow = useCallback((nextProjectId: string, blockId?: string) => {
@@ -497,9 +534,11 @@ export default function FloorplanReviewPage() {
       ? nextProject.blocks.find(b => b.area_id === blockId || b.id === blockId)
       : defaultBlockOf(userId, nextProject))
     if (!nextProject || !nextBlock) return
+    suppressViewMemoryRef.current = false
     setSelectedFpId('')
     setCompareFpId('')
     setSelectedUploadId('')
+    setActiveTopPlanId('')
     initialScopeVersionRef.current = ''
     initialUrlStepRef.current = null
     void atlas.selectScope({ projectId: nextProject.id, blockId: nextBlock.id, versionId: '' }).catch(() => undefined)
@@ -508,20 +547,23 @@ export default function FloorplanReviewPage() {
   const openScope = useCallback((nextProjectId: string, blockId?: string) =>
     runAfterUnsavedCheck(() => openScopeNow(nextProjectId, blockId)), [openScopeNow])
   const openHome = useCallback(() => runAfterUnsavedCheck(() => {
+    suppressViewMemoryRef.current = false
     void atlas.selectScope({ projectId, blockId: '', versionId: '' }).catch(() => undefined)
   }), [atlas.selectScope, projectId])
 
   const syncUrlStep = useCallback((nextStep: DesignStep | null) => {
     if (typeof window === 'undefined') return
     const url = new URL(window.location.href)
+    if (url.searchParams.get('page') !== 'floorplan') return
     url.searchParams.delete('step')
     if (nextStep) url.searchParams.set('eco', nextStep)
     else url.searchParams.delete('eco')
     // Through the router, so it can put this address back when a switch is cancelled.
-    atlas.replaceRoute(url.pathname + url.search)
+    try { atlas.replaceRoute(url.pathname + url.search) } catch { /* ignore mid-transition */ }
   }, [atlas.replaceRoute])
 
   const selectSnapshotNow = useCallback((nextId: string, nextStep: DesignStep | null, nativeVerId?: string | null) => {
+    suppressViewMemoryRef.current = false
     setSelectedFpId(nextId)
     setSelectedUploadId('')
     initialUrlStepRef.current = nextStep
@@ -537,6 +579,70 @@ export default function FloorplanReviewPage() {
   useEffect(() => {
     if (activeStep) syncUrlStep(activeStep)
   }, [activeStep, syncUrlStep])
+
+  // Apply URL params (`fp`, `cmp`, `mode`, `plan`) on initial load and route updates.
+  const appliedFpRouteRef = useRef('')
+  useEffect(() => {
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'floorplan') return
+    if (appliedFpRouteRef.current === atlas.routeSearch) return
+    appliedFpRouteRef.current = atlas.routeSearch
+    const urlFp = sp.get('fp') || ''
+    if (urlFp && urlFp !== selectedFpId) {
+      promotedPrimaryFpIdRef.current = urlFp
+      if (workspace?.versions.some(v => v.id === urlFp)) setSelectedFpId(urlFp)
+    }
+    const urlCmp = sp.get('cmp') || ''
+    if (urlCmp) initialUrlCmpRef.current = urlCmp
+    const urlMode = sp.get('mode')
+    if (urlMode === 'planner' || urlMode === 'viewer') {
+      initialUrlTopModeRef.current = urlMode
+      tabsCtrl.setTopReviewMode(urlMode)
+    }
+    const urlPlan = sp.get('plan') || ''
+    if (urlPlan) setActiveTopPlanId(urlPlan)
+  }, [atlas.routeSearch, workspace?.versions])
+
+  useEffect(() => {
+    if (!workspace || !initialUrlCmpRef.current) return
+    const wantedCmp = initialUrlCmpRef.current
+    initialUrlCmpRef.current = ''
+    if (workspace.versions.some(v => v.id === wantedCmp)) {
+      setCompareFpId(wantedCmp)
+    }
+  }, [workspace, setCompareFpId])
+
+  useEffect(() => {
+    if (initialUrlTopModeRef.current && activeIsTop) {
+      tabsCtrl.setTopReviewMode(initialUrlTopModeRef.current)
+      initialUrlTopModeRef.current = null
+    }
+  }, [activeIsTop])
+
+  // Keep Floorplan URL synced with `fp`, `cmp`, `mode`, and TOP `plan`.
+  useEffect(() => {
+    if (appliedFpRouteRef.current !== atlas.routeSearch) return
+    if (workspacePending || promotedPrimaryFpIdRef.current || initialUrlCmpRef.current || initialUrlTopModeRef.current) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'floorplan') return
+    if (!selectedBlock) return
+    if (selectedFpId) sp.set('fp', selectedFpId)
+    else if (!workspace || workspace.versions.length === 0) sp.delete('fp')
+    if (compareFpId) sp.set('cmp', compareFpId)
+    else sp.delete('cmp')
+    if (activeIsTop || tabsCtrl.blankTopSpec !== null) {
+      sp.set('mode', tabsCtrl.showTopPlannerWorkspace ? 'planner' : 'viewer')
+    } else {
+      sp.delete('mode')
+    }
+    if (tabsCtrl.showTopPlannerWorkspace && activeTopPlanId) sp.set('plan', activeTopPlanId)
+    else if (!tabsCtrl.showTopPlannerWorkspace) sp.delete('plan')
+    const href = `/?${sp.toString()}`
+    if (href !== `/${atlas.routeSearch}`) {
+      appliedFpRouteRef.current = `?${sp.toString()}`
+      try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
+    }
+  }, [selectedBlock, workspace, workspacePending, selectedFpId, compareFpId, activeIsTop, tabsCtrl.blankTopSpec, tabsCtrl.showTopPlannerWorkspace, activeTopPlanId, atlas.routeSearch, atlas.replaceRoute])
 
   const splitCtrl = useSplitWorkspaceController({
     secondaryControllersRef,
@@ -1019,6 +1125,9 @@ export default function FloorplanReviewPage() {
     setCameraSync,
     handleApplyViewerPreset: presetsCtrl.handleApplyViewerPreset,
     openPublishDialog,
+    copyShareLink: override => shareLink
+      ? shareLink.copyShareLink(override?.title ? { title: override.title } : undefined)
+      : Promise.resolve({ ok: false, error: t('공유 링크 기능을 사용할 수 없습니다.') }),
     handleSaveReview,
     handleSaveProposal,
     setNotice,
@@ -1064,6 +1173,221 @@ export default function FloorplanReviewPage() {
     }
     void navigateDashboard(url.pathname + url.search, auth.session?.user_id).catch(e => setError(String(e)))
   }, [projectId, selectedBlock?.id, selectedBlockId, navigateDashboard, auth.session?.user_id, setError])
+
+  // Capture exact Floorplan / TOP Planning screen state for server-stored share links.
+  useEffect(() => {
+    if (!shareLink) return
+    return shareLink.registerCollector('floorplan', () => {
+      const sp = new URLSearchParams({ page: 'floorplan' })
+      if (project?.id) sp.set('project', project.id)
+      if (selectedBlock?.id) sp.set('block', selectedBlock.id)
+      const nativeVerId = detail?.fp_version.native_version_id || activeVersionGroup?.nativeVersionId || atlas.scope.versionId || ''
+      if (nativeVerId) sp.set('version', nativeVerId)
+      if (activeStep) sp.set('eco', activeStep)
+      if (selectedFpId) sp.set('fp', selectedFpId)
+      if (compareFpId) sp.set('cmp', compareFpId)
+
+      if (tabsCtrl.showTopPlannerWorkspace) {
+        sp.set('mode', 'planner')
+        const topSnap = topShareHandleRef.current?.captureState()
+        if (topSnap?.planId) sp.set('plan', topSnap.planId)
+        return {
+          projectId: project?.id || null,
+          blockId: selectedBlock?.id || null,
+          versionId: nativeVerId || null,
+          href: `/?${sp.toString()}`,
+          hasUnsavedWork: Boolean(topSnap?.isDirty),
+          state: {
+            workspaceMode: 'top_planner',
+            topState: topSnap || {},
+          },
+        }
+      }
+
+      if (activeIsTop) sp.set('mode', 'viewer')
+      const curTabs = tabsCtrl.viewerTabsRef.current
+      const curActiveId = tabsCtrl.activeViewerTabIdRef.current
+      const curTab = curTabs.find(tab => tab.id === curActiveId)
+      const winTabs = curTabs.filter(tab => tab.kind === 'window').slice(0, 12)
+      let views: ViewerPresetViewEntry[] = []
+      let activeViewIndex = 0
+      if (curTab?.kind === 'window' && winTabs.length > 1) {
+        views = winTabs.map((tab, idx) => {
+          const isLive = tab.id === curActiveId
+          const rawCfg = isLive ? tabsCtrl.buildCurrentViewConfig(tab.id, tab.title) : (tab.viewState ?? buildDefaultHardMacroView())
+          return {
+            title: tab.title.trim().slice(0, 60) || `Window ${idx + 1}`,
+            inspector_tab: normalizeViewerInspectorTab(isLive ? tabsCtrl.inspectorTabRef.current : tab.inspectorTab),
+            cts_panel_tab: normalizeViewerCtsPanelTab(isLive ? ctsPanelTab : tab.ctsPanelTab),
+            config: rawCfg,
+          }
+        })
+        activeViewIndex = Math.max(0, winTabs.findIndex(tab => tab.id === curActiveId))
+      } else if (detail?.scene) {
+        const title = curTab?.kind === 'window'
+          ? curTab.title
+          : (tabsCtrl.activeChecklistBanner?.viewCaption || 'Shared View')
+        views = [{
+          title: title.trim().slice(0, 60) || 'Shared View',
+          inspector_tab: normalizeViewerInspectorTab(tabsCtrl.inspectorTabRef.current),
+          cts_panel_tab: normalizeViewerCtsPanelTab(ctsPanelTab),
+          config: tabsCtrl.buildCurrentViewConfig('share-1', title),
+        }]
+      }
+
+      return {
+        projectId: project?.id || null,
+        blockId: selectedBlock?.id || null,
+        versionId: nativeVerId || null,
+        href: `/?${sp.toString()}`,
+        hasUnsavedWork: reviewDirty || movesDirty,
+        state: {
+          workspaceMode: 'viewer',
+          fpId: selectedFpId,
+          compareFpId,
+          densityDeltaOn,
+          inspectorTab,
+          ctsPanelTab,
+          scanView,
+          scanPanelTab,
+          pmkView,
+          cellKindFilter,
+          vtSplitLlp,
+          showStepProgression: tabsCtrl.showStepProgression,
+          views,
+          activeViewIndex,
+        },
+      }
+    })
+  }, [
+    shareLink,
+    project?.id,
+    selectedBlock?.id,
+    detail?.fp_version.native_version_id,
+    detail?.scene,
+    activeVersionGroup?.nativeVersionId,
+    atlas.scope.versionId,
+    activeStep,
+    selectedFpId,
+    compareFpId,
+    densityDeltaOn,
+    activeIsTop,
+    tabsCtrl.showTopPlannerWorkspace,
+    tabsCtrl.showStepProgression,
+    tabsCtrl.activeChecklistBanner?.viewCaption,
+    inspectorTab,
+    ctsPanelTab,
+    scanView,
+    scanPanelTab,
+    pmkView,
+    cellKindFilter,
+    vtSplitLlp,
+    reviewDirty,
+    movesDirty,
+  ])
+
+  // Receive pending share snapshot when navigating to Floorplan via `/?share=<id>`.
+  useEffect(() => {
+    if (!shareLink) return
+    const shared = shareLink.consumePendingShare('floorplan')
+    if (!shared) return
+    const st = shared.state || {}
+    if (st.workspaceMode === 'top_planner') {
+      tabsCtrl.setTopReviewMode('planner')
+      if (st.topState && typeof st.topState === 'object') {
+        const ts = st.topState as Record<string, unknown>
+        if (typeof ts.planId === 'string' && ts.planId) setActiveTopPlanId(ts.planId)
+        setPendingTopShare(ts)
+      }
+      return
+    }
+    if (st.workspaceMode === 'viewer') {
+      if (isTopBlock || activeIsTop) tabsCtrl.setTopReviewMode('viewer')
+      const targetFp = typeof st.fpId === 'string' ? st.fpId : ''
+      if (targetFp && targetFp !== selectedFpId) {
+        promotedPrimaryFpIdRef.current = targetFp
+        if (workspace?.versions.some(v => v.id === targetFp)) setSelectedFpId(targetFp)
+      }
+      setPendingViewerShare(st)
+    }
+  }, [shareLink, shareLink?.pendingShare, isTopBlock, activeIsTop, selectedFpId, workspace?.versions])
+
+  // Apply Floorplan viewer share snapshot once target scene is loaded (without polluting user's localStorage).
+  useEffect(() => {
+    if (!pendingViewerShare || !detail?.scene) return
+    const targetFp = typeof pendingViewerShare.fpId === 'string' ? pendingViewerShare.fpId : ''
+    if (targetFp && detail.fp_version.id !== targetFp) return
+    const st = pendingViewerShare
+    setPendingViewerShare(null)
+    suppressViewMemoryRef.current = true
+
+    if (typeof st.compareFpId === 'string') setCompareFpId(st.compareFpId)
+    if (typeof st.densityDeltaOn === 'boolean') setDensityDeltaOn(st.densityDeltaOn)
+    if (typeof st.cellKindFilter === 'string') setCellKindFilter(st.cellKindFilter as CellKindFilter)
+    if (typeof st.vtSplitLlp === 'boolean') setVtSplitLlp(st.vtSplitLlp)
+    if (typeof st.showStepProgression === 'boolean') tabsCtrl.setShowStepProgression(st.showStepProgression)
+    if (st.scanView && typeof st.scanView === 'object') {
+      setScanView({ ...DEFAULT_SCAN_VIEW_STATE, ...(st.scanView as Partial<ScanViewState>) })
+    }
+    if (st.scanPanelTab === 'occ' || st.scanPanelTab === 'chains' || st.scanPanelTab === 'elements') {
+      setScanPanelTab(st.scanPanelTab as ScanPanelTab)
+    }
+    if (st.pmkView && typeof st.pmkView === 'object') {
+      const nextPmk = { ...DEFAULT_PMK_VIEW_STATE, ...(st.pmkView as Partial<PmkViewState>) }
+      setPmkView(nextPmk)
+      if (nextPmk.enabled) setPmkPackRequested(true)
+    }
+
+    const rawViews = Array.isArray(st.views) ? (st.views as ViewerPresetViewEntry[]) : []
+    if (rawViews.length > 1) {
+      tabsCtrl.cancelPendingViewTransition()
+      const nowTag = Date.now().toString(36)
+      const newWindows: ViewerTabRecord[] = rawViews.slice(0, 12).map((entry, idx) => {
+        const title = (entry.title || `Window ${idx + 1}`).trim().slice(0, 60) || `Window ${idx + 1}`
+        return {
+          id: `win-share-${nowTag}-${idx}`,
+          kind: 'window',
+          title,
+          viewState: { ...entry.config, caption: title },
+          inspectorTab: normalizeViewerInspectorTab(entry.inspector_tab),
+          ctsPanelTab: normalizeViewerCtsPanelTab(entry.cts_panel_tab),
+        }
+      })
+      const activeIdx = typeof st.activeViewIndex === 'number'
+        ? Math.max(0, Math.min(newWindows.length - 1, Math.floor(st.activeViewIndex)))
+        : 0
+      const targetWin = newWindows[activeIdx] || newWindows[0]
+      tabsCtrl.commitViewerTabs(newWindows, targetWin.id)
+      tabsCtrl.activateWindowTab(targetWin)
+    } else if (rawViews.length === 1) {
+      const entry = rawViews[0]
+      const cfg: ChecklistViewConfig = {
+        ...entry.config,
+        cts: entry.config.cts ? { ...DEFAULT_CTS_VIEW_STATE, ...(entry.config.cts as Partial<CtsViewState>) } : undefined,
+      }
+      tabsCtrl.cancelPendingViewTransition()
+      const firstWin = tabsCtrl.viewerTabsRef.current.find(tab => tab.kind === 'window') || createInitialWindowTab('layout')
+      const updatedWin: ViewerTabRecord = {
+        ...firstWin,
+        title: (entry.title || firstWin.title).trim().slice(0, 60) || firstWin.title,
+        viewState: cfg,
+        inspectorTab: normalizeViewerInspectorTab(st.inspectorTab ?? entry.inspector_tab),
+        ctsPanelTab: normalizeViewerCtsPanelTab(st.ctsPanelTab ?? entry.cts_panel_tab),
+      }
+      const nextTabs = tabsCtrl.viewerTabsRef.current.some(tab => tab.id === updatedWin.id)
+        ? tabsCtrl.viewerTabsRef.current.map(tab => (tab.id === updatedWin.id ? updatedWin : tab))
+        : [updatedWin, ...tabsCtrl.viewerTabsRef.current]
+      tabsCtrl.commitViewerTabs(nextTabs, updatedWin.id)
+      tabsCtrl.activateWindowTab(updatedWin)
+    }
+
+    if (st.inspectorTab === 'layout' || st.inspectorTab === 'cts' || st.inspectorTab === 'scan' || st.inspectorTab === 'metrics' || st.inspectorTab === 'review') {
+      setInspectorTab(st.inspectorTab)
+    }
+    if (st.ctsPanelTab === 'overview' || st.ctsPanelTab === 'sinks' || st.ctsPanelTab === 'tree') {
+      setCtsPanelTab(st.ctsPanelTab)
+    }
+  }, [pendingViewerShare, detail?.scene, detail?.fp_version.id])
 
   if (atlas.catalog && !selectedBlock && !atlas.block) {
     return (
@@ -1116,6 +1440,9 @@ export default function FloorplanReviewPage() {
         setTopReviewMode={tabsCtrl.setTopReviewMode}
         detail={detail}
         openPublishDialog={openPublishDialog}
+        onCopyShareLink={shareLink ? () => { void shareLink.copyShareLink() } : undefined}
+        copyingShare={shareLink?.copying}
+        justCopiedShare={shareLink?.justCopied}
         compareKpiDelta={compareKpiDelta}
         showStepProgression={tabsCtrl.showStepProgression}
         setShowStepProgression={tabsCtrl.setShowStepProgression}
@@ -1164,6 +1491,11 @@ export default function FloorplanReviewPage() {
           authRequest={auth.request}
           canWrite={canWrite}
           initialBlankSpec={tabsCtrl.blankTopSpec}
+          initialPlanId={activeTopPlanId}
+          onActivePlanIdChange={setActiveTopPlanId}
+          shareHandleRef={topShareHandleRef}
+          sharedState={pendingTopShare}
+          onConsumeSharedState={() => setPendingTopShare(null)}
           onNotify={msg => { setError(''); setNotice(msg) }}
           onError={msg => setError(msg)}
         />

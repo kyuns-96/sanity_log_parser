@@ -3114,5 +3114,8 @@
  "CTS Clock {{ctsClocksMatched}} 매칭{{ctsClocksMissed}}": "CTS clocks matched {{ctsClocksMatched}}{{ctsClocksMissed}}",
  "· {{ctsClocksMissed}} 미매칭": "· {{ctsClocksMissed}} not matched",
  "체크리스트 탭 보호": "Checklist tab protected",
- "뷰 프리셋 '{{presetName}}' ({{actionLabel}}){{details}}": "View preset '{{presetName}}' ({{actionLabel}}){{details}}"
+ "뷰 프리셋 '{{presetName}}' ({{actionLabel}}){{details}}": "View preset '{{presetName}}' ({{actionLabel}}){{details}}",
+ "현재 화면의 범위·레이어·카메라 상태를 공유 링크로 복사": "Copy a share link capturing the current scope, layers, and camera",
+ "링크 공유": "Share link",
+ "공유 링크 기능을 사용할 수 없습니다.": "Share link feature is unavailable."
 }

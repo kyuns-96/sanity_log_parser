@@ -78,6 +78,7 @@ export type ViewTabsSplitAndProbesActionType =
   | 'util.inspect_instance'
   | 'tool.set'
   | 'capture.snapshot'
+  | 'view.copy_share_link'
 
 export type ViewTabsSplitAndProbesAction = Extract<FloorplanAction, { type: ViewTabsSplitAndProbesActionType }>
 
@@ -113,6 +114,7 @@ const TABS_SPLIT_AND_PROBES_TYPES: ReadonlySet<FloorplanAction['type']> = new Se
   'util.inspect_instance',
   'tool.set',
   'capture.snapshot',
+  'view.copy_share_link',
 ])
 
 export function isViewTabsSplitAndProbesAction(action: FloorplanAction): action is ViewTabsSplitAndProbesAction {
@@ -783,6 +785,23 @@ export async function executeViewTabsSplitAndProbesAction(
       }
       state.capturedSnapshotDataUrl = shot.data_url
       record(true, i18n.t('{{bbox}}스냅샷 캡처 완료 ({{byteLength}} KB)', { bbox: action.bbox ? `${i18n.t('영역')} ` : '', byteLength: Math.round(shot.byte_length / 1024) }))
+      return
+    }
+
+    case 'view.copy_share_link': {
+      if (!host.copyShareLink) {
+        record(false, i18n.t('공유 링크 핸들러가 연결되지 않았습니다.'))
+        return
+      }
+      const res = await host.copyShareLink(action.title ? { title: action.title } : undefined)
+      if (!res.ok) {
+        record(false, res.error || i18n.t('공유 링크를 생성하지 못했습니다.'))
+        return
+      }
+      const detail = res.copied
+        ? i18n.t('공유 링크 복사 완료: {{url}}', { url: res.url || '' })
+        : i18n.t('공유 링크 생성 완료: {{url}}', { url: res.url || '' })
+      record(true, detail)
       return
     }
 

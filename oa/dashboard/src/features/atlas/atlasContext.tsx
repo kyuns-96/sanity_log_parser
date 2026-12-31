@@ -4,6 +4,7 @@ import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
+import { hasPendingPostLoginRestore } from '@/lib/postLoginReturn'
 import i18n from '@/lib/i18n'
 export { findProjectTopBlock, isExplicitTopBlock, isProjectTopBlock, sortProjectBlocks } from './topBlock'
 
@@ -268,9 +269,10 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
     if (!catalog || scope.projectId || !defaultProjectId || userClearedScopeRef.current) return
     const currentParams = new URLSearchParams(routeSearch)
     if (currentParams.get('page') === 'admin') return
+    if (currentParams.has('share') || hasPendingPostLoginRestore()) return
     if (!catalog.projects.some(item => item.id === defaultProjectId)) return
     const target = new URL(location.href)
-    if (target.searchParams.get('project')) return
+    if (target.searchParams.get('project') || target.searchParams.has('share')) return
     target.searchParams.set('project', defaultProjectId)
     try {
       replaceRoute(target.pathname + target.search)

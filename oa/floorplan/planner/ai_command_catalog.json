@@ -314,6 +314,10 @@
       "tier": 0,
       "hint": "스냅샷 캡처"
     },
+    "view.copy_share_link": {
+      "tier": 0,
+      "hint": "공유 링크 복사"
+    },
     "bound.add_from_tcl": {
       "tier": 1,
       "hint": "Tcl Bound 추가"
@@ -708,6 +712,10 @@
     "top.open_visio_import": {
       "tier": 0,
       "hint": "Visio(.vsdx) 가져오기 창 열기"
+    },
+    "top.copy_share_link": {
+      "tier": 0,
+      "hint": "TOP 공유 링크 복사"
     },
     "top.set_die": {
       "tier": 1,

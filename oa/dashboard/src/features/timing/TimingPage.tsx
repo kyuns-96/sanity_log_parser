@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { formatProjectOptionLabel, useAtlasScopedProject } from '@/features/atlas/atlasContext'
+import { useShareLink } from '@/features/atlas/shareLinkContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { Badge } from '@/components/ui/badge'
@@ -8,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Toast } from '@/components/ui/toast'
 import { fetchDatimPackOnDemand, hasEnvelopeParts, makeDatimTransport } from './timingBinaryPack'
 import { TimingQorMatrix } from './TimingQorMatrix'
-import { TimingEndpointsAndTrace } from './TimingEndpointsAndTrace'
+import { TimingEndpointsAndTrace, type TimingEndpointUiSnapshot } from './TimingEndpointsAndTrace'
 import { TimingTrendCompare } from './TimingTrendCompare'
 import { TimingSpecDialog, TimingUploadDialog } from './TimingDialogs'
 import type {
@@ -26,26 +27,68 @@ import { Trans, useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 
 type TimingTab = 'qor' | 'endpoints' | 'trend'
+function parseTimingTab(raw: string | null): TimingTab {
+  return raw === 'endpoints' || raw === 'trend' ? raw : 'qor'
+}
+function parseTimingCheck(raw: string | null): TimingCheckType | 'all' | undefined {
+  return raw === 'setup' || raw === 'hold' || raw === 'all' ? raw : undefined
+}
 
 export default function TimingPage() {
   const { t } = useTranslation()
   const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
+  const shareLink = useShareLink()
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
 
+  const initialSp = useMemo(() => new URLSearchParams(atlas.routeSearch), [])
   const [workspace, setWorkspace] = useState<TimingWorkspaceResponse | null>(null)
   const [selectedBlockId, setSelectedBlockId] = useState('')
   const [selectedVersionId, setSelectedVersionId] = useState('')
   const [baselineVersionId, setBaselineVersionId] = useState('')
   const [detail, setDetail] = useState<TimingVersionDetail | null>(null)
-  const [activeTab, setActiveTab] = useState<TimingTab>('qor')
+  const [activeTab, setActiveTab] = useState<TimingTab>(() => parseTimingTab(initialSp.get('tab')))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const [epJumpFilter, setEpJumpFilter] = useState<{ scenario?: string; checkType?: TimingCheckType | 'all'; pathGroup?: string }>({})
-  const [loadedScope, setLoadedScope] = useState<'envelope' | 'all' | string>('envelope')
+  const [epJumpFilter, setEpJumpFilter] = useState<{
+    scenario?: string
+    checkType?: TimingCheckType | 'all'
+    pathGroup?: string
+    endpoint?: string
+    violOnly?: boolean
+    query?: string
+    showLaunchClk?: boolean
+    showCaptureClk?: boolean
+  }>(() => ({
+    scenario: initialSp.get('scenario') || undefined,
+    checkType: parseTimingCheck(initialSp.get('check')),
+    pathGroup: initialSp.get('group') || undefined,
+    endpoint: initialSp.get('ep') || undefined,
+  }))
+  const [loadedScope, setLoadedScope] = useState<'envelope' | 'all' | string>(() => {
+    const sc = initialSp.get('scenario')
+    if (!sc || sc === '__ALL_WORST__') return 'envelope'
+    if (sc === 'ALL') return 'all'
+    return sc
+  })
   const [specDialogOpen, setSpecDialogOpen] = useState(false)
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
+  const [appliedRouteSearch, setAppliedRouteSearch] = useState(atlas.routeSearch)
+  const wantedBlockRef = useRef<string>(initialSp.get('block') || '')
+  const wantedVersionRef = useRef<string>(initialSp.get('version') || '')
+  const wantedBaselineRef = useRef<string>(initialSp.get('base') || '')
+  const epLiveRef = useRef<TimingEndpointUiSnapshot>({
+    scenario: initialSp.get('scenario') || '',
+    checkType: parseTimingCheck(initialSp.get('check')) || 'all',
+    pathGroup: initialSp.get('group') || 'ALL',
+    violOnly: true,
+    query: '',
+    endpoint: initialSp.get('ep') || '',
+    showLaunchClk: true,
+    showCaptureClk: true,
+  })
+  const [epSyncTick, setEpSyncTick] = useState(0)
 
   // Per-part ArrayBuffer cache + decoded view cache keyed by (artifact_id + scope)
   const partBufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map())
@@ -86,11 +129,43 @@ export default function TimingPage() {
   }, [workspace, selectedBlockId])
 
   useEffect(() => {
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'timing') return
+    const nextBlock = sp.get('block') || ''
+    const nextVer = sp.get('version') || ''
+    const nextBase = sp.get('base') || ''
+    const nextTab = parseTimingTab(sp.get('tab'))
+    if (nextBlock) wantedBlockRef.current = nextBlock
+    if (nextVer) wantedVersionRef.current = nextVer
+    if (nextBase) wantedBaselineRef.current = nextBase
+    setActiveTab(prev => (prev === nextTab ? prev : nextTab))
+    const sc = sp.get('scenario') || undefined
+    const ct = parseTimingCheck(sp.get('check'))
+    const pg = sp.get('group') || undefined
+    const ep = sp.get('ep') || undefined
+    if (sc || ct || pg || ep) {
+      setEpJumpFilter(prev => ({ ...prev, scenario: sc, checkType: ct, pathGroup: pg, endpoint: ep }))
+      if (sc) setLoadedScope(sc === '__ALL_WORST__' ? 'envelope' : sc === 'ALL' ? 'all' : sc)
+    }
+    setAppliedRouteSearch(atlas.routeSearch)
+  }, [atlas.routeSearch])
+
+  useEffect(() => {
     if (!workspace) return
+    const wanted = wantedBlockRef.current
+    if (wanted) {
+      const catBlk = project?.blocks.find(b => b.id === wanted || b.area_id === wanted)
+      const hit = workspace.blocks.find(b => b.id === wanted || (catBlk?.area_id && b.id === catBlk.area_id) || (catBlk && b.name === catBlk.name))
+      wantedBlockRef.current = ''
+      if (hit) {
+        if (hit.id !== selectedBlockId) setSelectedBlockId(hit.id)
+        return
+      }
+    }
     if (!selectedBlockId || !workspace.blocks.some(b => b.id === selectedBlockId)) {
       setSelectedBlockId(workspace.blocks[0]?.id || '')
     }
-  }, [workspace, selectedBlockId])
+  }, [workspace, selectedBlockId, project?.blocks])
 
   useEffect(() => {
     if (!blockVersions.length) {
@@ -98,6 +173,26 @@ export default function TimingPage() {
       setBaselineVersionId('')
       setDetail(null)
       return
+    }
+    const wantedVer = wantedVersionRef.current
+    const wantedBase = wantedBaselineRef.current
+    if (wantedVer) {
+      const matched = blockVersions.find(v => v.id === wantedVer || v.native_version_id === wantedVer || v.version_id === wantedVer)
+      wantedVersionRef.current = ''
+      if (matched) {
+        setSelectedVersionId(matched.id)
+        if (wantedBase) {
+          const baseHit = blockVersions.find(v => v.id === wantedBase || v.native_version_id === wantedBase || v.version_id === wantedBase)
+          wantedBaselineRef.current = ''
+          if (baseHit) setBaselineVersionId(baseHit.id)
+        }
+        return
+      }
+    }
+    if (wantedBase) {
+      const baseHit = blockVersions.find(v => v.id === wantedBase || v.native_version_id === wantedBase || v.version_id === wantedBase)
+      wantedBaselineRef.current = ''
+      if (baseHit) setBaselineVersionId(baseHit.id)
     }
     if (!blockVersions.some(v => v.id === selectedVersionId)) {
       const latest = blockVersions[blockVersions.length - 1]
@@ -139,10 +234,121 @@ export default function TimingPage() {
     return decoded
   }, [auth.request])
 
-  // Reset scope to fast `__ALL_WORST__` envelope whenever switching version
+  // Reset scope to fast `__ALL_WORST__` envelope whenever switching version (unless preserving a deep-link scenario).
+  const prevVersionIdRef = useRef(selectedVersionId)
   useEffect(() => {
-    setLoadedScope('envelope')
+    if (prevVersionIdRef.current && prevVersionIdRef.current !== selectedVersionId) {
+      setLoadedScope('envelope')
+    }
+    prevVersionIdRef.current = selectedVersionId
   }, [selectedVersionId])
+
+  // Keep Timing URL synced with block, version, baseline, tab, and active endpoint filters.
+  useEffect(() => {
+    if (appliedRouteSearch !== atlas.routeSearch || !workspace) return
+    if (wantedBlockRef.current || wantedVersionRef.current || wantedBaselineRef.current) return
+    if (workspace.blocks.length > 0 && !selectedBlockId) return
+    if (blockVersions.length > 0 && !selectedVersionId) return
+    const sp = new URLSearchParams(atlas.routeSearch)
+    if (sp.get('page') !== 'timing') return
+    if (projectId) sp.set('project', projectId)
+    const catBlk = project?.blocks.find(b => b.area_id === selectedBlockId || b.id === selectedBlockId)
+    const urlBlk = catBlk?.id || selectedBlockId
+    if (urlBlk) sp.set('block', urlBlk)
+    else sp.delete('block')
+    if (selectedVersionId) sp.set('version', selectedVersionId)
+    else sp.delete('version')
+    if (activeTab === 'trend' && baselineVersionId) sp.set('base', baselineVersionId)
+    else sp.delete('base')
+    if (activeTab === 'qor') sp.delete('tab')
+    else sp.set('tab', activeTab)
+    if (activeTab === 'endpoints') {
+      const ep = epLiveRef.current
+      if (ep.scenario && ep.scenario !== 'ALL' && ep.scenario !== '__ALL_WORST__') sp.set('scenario', ep.scenario)
+      else sp.delete('scenario')
+      if (ep.checkType && ep.checkType !== 'all') sp.set('check', ep.checkType)
+      else sp.delete('check')
+      if (ep.pathGroup && ep.pathGroup !== 'ALL') sp.set('group', ep.pathGroup)
+      else sp.delete('group')
+      if (ep.endpoint) sp.set('ep', ep.endpoint)
+      else sp.delete('ep')
+    } else {
+      sp.delete('scenario')
+      sp.delete('check')
+      sp.delete('group')
+      sp.delete('ep')
+    }
+    const href = `/?${sp.toString()}`
+    if (href !== `/${atlas.routeSearch}`) {
+      try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
+    }
+  }, [workspace, blockVersions.length, projectId, project?.blocks, selectedBlockId, selectedVersionId, baselineVersionId, activeTab, epSyncTick, atlas.routeSearch, appliedRouteSearch, atlas.replaceRoute])
+
+  // Consume shared snapshot for Timing page.
+  useEffect(() => {
+    if (!shareLink) return
+    const shared = shareLink.consumePendingShare('timing')
+    if (!shared) return
+    const st = shared.state || {}
+    if (typeof st.blockId === 'string' && st.blockId) wantedBlockRef.current = st.blockId
+    if (typeof st.versionId === 'string' && st.versionId) wantedVersionRef.current = st.versionId
+    if (typeof st.baselineVersionId === 'string' && st.baselineVersionId) wantedBaselineRef.current = st.baselineVersionId
+    if (typeof st.activeTab === 'string') setActiveTab(parseTimingTab(st.activeTab))
+    if (typeof st.loadedScope === 'string' && st.loadedScope) setLoadedScope(st.loadedScope)
+    setEpJumpFilter({
+      scenario: typeof st.scenario === 'string' && st.scenario ? st.scenario : undefined,
+      checkType: parseTimingCheck(typeof st.checkType === 'string' ? st.checkType : null),
+      pathGroup: typeof st.pathGroup === 'string' && st.pathGroup ? st.pathGroup : undefined,
+      endpoint: typeof st.endpoint === 'string' && st.endpoint ? st.endpoint : undefined,
+      violOnly: typeof st.violOnly === 'boolean' ? st.violOnly : undefined,
+      query: typeof st.query === 'string' ? st.query : undefined,
+      showLaunchClk: typeof st.showLaunchClk === 'boolean' ? st.showLaunchClk : undefined,
+      showCaptureClk: typeof st.showCaptureClk === 'boolean' ? st.showCaptureClk : undefined,
+    })
+  }, [shareLink, shareLink?.pendingShare])
+
+  // Register share snapshot collector for Timing page.
+  useEffect(() => {
+    if (!shareLink) return
+    return shareLink.registerCollector('timing', () => {
+      const catBlk = project?.blocks.find(b => b.area_id === selectedBlockId || b.id === selectedBlockId)
+      const activeVer = blockVersions.find(v => v.id === selectedVersionId)
+      const ep = epLiveRef.current
+      const sp = new URLSearchParams({ page: 'timing' })
+      if (projectId) sp.set('project', projectId)
+      if (catBlk?.id || selectedBlockId) sp.set('block', catBlk?.id || selectedBlockId)
+      if (selectedVersionId) sp.set('version', selectedVersionId)
+      if (activeTab === 'trend' && baselineVersionId) sp.set('base', baselineVersionId)
+      if (activeTab !== 'qor') sp.set('tab', activeTab)
+      if (activeTab === 'endpoints') {
+        if (ep.scenario && ep.scenario !== 'ALL' && ep.scenario !== '__ALL_WORST__') sp.set('scenario', ep.scenario)
+        if (ep.checkType && ep.checkType !== 'all') sp.set('check', ep.checkType)
+        if (ep.pathGroup && ep.pathGroup !== 'ALL') sp.set('group', ep.pathGroup)
+        if (ep.endpoint) sp.set('ep', ep.endpoint)
+      }
+      return {
+        projectId: projectId || null,
+        blockId: catBlk?.id || null,
+        versionId: activeVer?.native_version_id || null,
+        href: `/?${sp.toString()}`,
+        state: {
+          blockId: selectedBlockId,
+          versionId: selectedVersionId,
+          baselineVersionId,
+          activeTab,
+          loadedScope,
+          scenario: ep.scenario,
+          checkType: ep.checkType,
+          pathGroup: ep.pathGroup,
+          violOnly: ep.violOnly,
+          query: ep.query,
+          endpoint: ep.endpoint,
+          showLaunchClk: ep.showLaunchClk,
+          showCaptureClk: ep.showCaptureClk,
+        },
+      }
+    })
+  }, [shareLink, projectId, project?.blocks, blockVersions, selectedBlockId, selectedVersionId, baselineVersionId, activeTab, loadedScope])
 
   // Load current version's DATIM2 pack on demand (envelope first, scenario chunks on click)
   useEffect(() => {
@@ -412,6 +618,15 @@ export default function TimingPage() {
               initialScenario={epJumpFilter.scenario}
               initialCheckType={epJumpFilter.checkType}
               initialPathGroup={epJumpFilter.pathGroup}
+              initialEndpoint={epJumpFilter.endpoint}
+              initialViolOnly={epJumpFilter.violOnly}
+              initialQuery={epJumpFilter.query}
+              initialShowLaunchClk={epJumpFilter.showLaunchClk}
+              initialShowCaptureClk={epJumpFilter.showCaptureClk}
+              onStateChange={snap => {
+                epLiveRef.current = snap
+                setEpSyncTick(v => v + 1)
+              }}
               onLookupSdc={handleLookupSdc}
               onOpenInFloorplan={ep => openInFloorplan({ scenario: ep.scenario, checkType: ep.check_type, endpoint: ep.endpoint })}
             />
