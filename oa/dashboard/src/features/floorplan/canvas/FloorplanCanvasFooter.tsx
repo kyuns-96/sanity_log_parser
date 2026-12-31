@@ -83,7 +83,7 @@ export function FloorplanCanvasFooter({
             <span key={kind}><i className={`fp-swatch k-${kind}`} aria-hidden="true" />{KIND_LABEL[kind]}</span>
           ))}
         </div>
-        <span className="fp-status-hint">{TOOL_HINT[tool]}</span>
+        <span className="fp-status-hint" title={TOOL_HINT[tool]}>{TOOL_HINT[tool]}</span>
         <div className="fp-readout">
           <span>X, Y <b ref={readoutRef}>—</b> µm</span>
           {densityDeltaResult ? (

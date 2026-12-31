@@ -108,7 +108,7 @@ export function WorkbenchTriageLaunchpad({
               onClick={onRunProfileAI}
             >
               {triageBusy === 'profile-ai' ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
-              <StableLabel reserve={t('프로파일 AI 분석 중…')}>{triageBusy === 'profile-ai' ? t('프로파일 AI 분석 중…') : t('프로파일 AI 분류 실행')}</StableLabel>
+              <StableLabel reserve={[t('프로파일 AI 분석 중…'), t('프로파일 AI 분류 실행')]}>{triageBusy === 'profile-ai' ? t('프로파일 AI 분석 중…') : t('프로파일 AI 분류 실행')}</StableLabel>
             </Button>
           </article>
 
@@ -130,7 +130,7 @@ export function WorkbenchTriageLaunchpad({
               onClick={onProposeAI}
             >
               {aiRunning || aiSubmitting ? <LoaderCircle size={15} className="animate-spin" /> : <Layers3 size={15} />}
-              <StableLabel reserve={t('배치 AI 실행 중…')}>{aiRunning || aiSubmitting ? t('배치 AI 실행 중…') : t('정밀 배치 AI 시작')}</StableLabel>
+              <StableLabel reserve={[t('배치 AI 실행 중…'), t('정밀 배치 AI 시작')]}>{aiRunning || aiSubmitting ? t('배치 AI 실행 중…') : t('정밀 배치 AI 시작')}</StableLabel>
             </Button>
           </article>
         </div>

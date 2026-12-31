@@ -16,9 +16,9 @@ const HEAD_FONT = '600 12px "Pretendard Variable", Pretendard, sans-serif'
 export const valueWidth = (shownText: string) =>
   Math.ceil(shownText.length * DIGIT) + (/[▲▼]/.test(shownText) ? 5 : 0)
 
-// State labels are short Korean words (about 12px a glyph) after a 13px dot.
+// State labels are short words after a 13px dot: about 12px a Korean glyph, 7px a Latin one.
 export const stateWidth = (label: string) =>
-  13 + [...label].reduce((sum, glyph) => sum + (glyph === ' ' ? 4 : 12), 0) + CELL_SLACK
+  13 + [...label].reduce((sum, glyph) => sum + (glyph === ' ' ? 4 : glyph < '\u0250' ? 7 : 12), 0) + CELL_SLACK
 
 const measuredHeads = new Map<string, number>()
 let ruler: CanvasRenderingContext2D | null | undefined

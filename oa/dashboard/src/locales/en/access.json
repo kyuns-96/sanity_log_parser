@@ -30,7 +30,7 @@
  "승인을 기다리는 요청이 없습니다.": "No requests are awaiting approval.",
  "프로젝트 등록": "Register project",
  "프로젝트를 만든 뒤 담당 블록을 추가하세요.": "Create a project, then add its blocks.",
- "블록 등록": "Register block",
+ "블록 등록": "Add block",
  "선택한 프로젝트에 검토 단위를 등록하세요.": "Register the units to review in the selected project.",
  "등록된 프로젝트·블록": "Registered projects and blocks",
  "{{count}}개 프로젝트": "{{count}} projects",

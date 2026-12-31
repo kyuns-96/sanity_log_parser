@@ -476,7 +476,7 @@ export function MultiVersionSelector({
         <div className="multi-selector-top-right">
           {presetControl}
           <Button variant="ghost" size="xs" className="multi-collapse-btn" disabled={selectedUploadIds.length < 2 && !collapsed} onClick={onToggleCollapsed}>
-            {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<StableLabel reserve={t('버전 선택 펼치기')}>{collapsed ? t('버전 선택 펼치기') : t('버전 선택 접기')}</StableLabel>
+            {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<StableLabel reserve={[t('버전 선택 펼치기'), t('버전 선택 접기')]}>{collapsed ? t('버전 선택 펼치기') : t('버전 선택 접기')}</StableLabel>
           </Button>
         </div>
       </div>

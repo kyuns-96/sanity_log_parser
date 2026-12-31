@@ -426,7 +426,7 @@ export default function VersionInventoryPage() {
         ) : (
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-border bg-muted/40 text-muted-foreground">
+              <tr className="whitespace-nowrap border-b border-border bg-muted/40 text-muted-foreground">
                 <th className="w-8 px-3 py-2.5"></th>
                 <th className="px-3 py-2.5">{t('블록')}</th>
                 <th className="px-3 py-2.5">NET_VER · REVISION · ECO</th>
@@ -460,7 +460,7 @@ export default function VersionInventoryPage() {
                       <td className="whitespace-nowrap px-3 py-2.5 font-medium">{item.block_name}</td>
                       <td className="px-3 py-2.5">
                         <div
-                          className="flex max-w-[26rem] flex-wrap items-center gap-1.5"
+                          className="flex min-w-[19rem] max-w-[26rem] flex-wrap items-center gap-1.5"
                           title={[item.net_ver, item.revision, item.eco_num, item.layout].filter(Boolean).join(' · ')}
                         >
                           <strong className="max-w-full truncate">{item.net_ver}</strong>
@@ -532,7 +532,7 @@ export default function VersionInventoryPage() {
                       </td>
                       <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
                         {physSteps.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1">
+                          <div className="flex min-w-[5.5rem] flex-wrap items-center gap-1">
                             {physSteps.map(st => {
                               const spec = getStageSpec(st.eco_num || st.step)
                               const verdictColor = st.overall_verdict === 'PASS'

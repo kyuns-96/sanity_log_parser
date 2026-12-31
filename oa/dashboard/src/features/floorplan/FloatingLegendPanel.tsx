@@ -141,7 +141,7 @@ export function FloatingLegendPanel({
   defaultHeight,
   defaultMaxWidth = 320,
   defaultMaxHeightRatio = 0.45,
-  collapsedMaxWidth = 280,
+  collapsedMaxWidth = 320,
   minWidth = 220,
   minHeight = 110,
   zIndex = 10,

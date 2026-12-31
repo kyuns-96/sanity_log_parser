@@ -81,7 +81,7 @@ export function VtTargetAndHeatmapBlock({
             onClick={() => onToggleDensityMap('vt_ratio')}
           >
             <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.vt_ratio.gradientCss }} aria-hidden="true" />
-            <StableLabel reserve={t('Vth 히트맵 켜짐')}>{activeDensityMap === 'vt_ratio' ? t('Vth 히트맵 켜짐') : t('Vth 히트맵 보기')}</StableLabel>
+            <StableLabel reserve={[t('Vth 히트맵 켜짐'), t('Vth 히트맵 보기')]}>{activeDensityMap === 'vt_ratio' ? t('Vth 히트맵 켜짐') : t('Vth 히트맵 보기')}</StableLabel>
           </button>
         </div>
       )}
@@ -356,7 +356,7 @@ export function DriveStrengthCard({
             onClick={() => onToggleDensityMap('drive_strength')}
           >
             <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.drive_strength.gradientCss }} aria-hidden="true" />
-            <StableLabel reserve={t('전력밀도 맵 켜짐')}>{activeDensityMap === 'drive_strength' ? t('전력밀도 맵 켜짐') : t('전력밀도 맵 보기')}</StableLabel>
+            <StableLabel reserve={[t('전력밀도 맵 켜짐'), t('전력밀도 맵 보기')]}>{activeDensityMap === 'drive_strength' ? t('전력밀도 맵 켜짐') : t('전력밀도 맵 보기')}</StableLabel>
           </button>
         </div>
       )}

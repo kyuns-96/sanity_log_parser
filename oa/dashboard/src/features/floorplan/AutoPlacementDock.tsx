@@ -850,7 +850,7 @@ export function AutoPlacementDock({
                   <div className="fp-ap-cand-actions">
                     <Button size="sm" disabled={savingGolden} onClick={() => handleToggleGolden(true)}>
                       <Award size={13} />
-                      <StableLabel reserve={t('Golden 등록·갱신')}>{savingGolden ? t('추출 중…') : currentGoldenItem ? t('Golden 프로파일 갱신') : t('현재 FP Golden 등록')}</StableLabel>
+                      <StableLabel reserve={[t('Golden 등록·갱신'), t('현재 FP Golden 등록')]}>{savingGolden ? t('추출 중…') : currentGoldenItem ? t('Golden 프로파일 갱신') : t('현재 FP Golden 등록')}</StableLabel>
                     </Button>
                     {currentGoldenItem && (
                       <Button size="sm" variant="outline" disabled={savingGolden} onClick={() => handleToggleGolden(false)}>

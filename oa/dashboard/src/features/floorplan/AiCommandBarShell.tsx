@@ -1401,7 +1401,7 @@ export function AiCommandBarShell<
       defaultHeight={defaultHeight}
       defaultMaxWidth={720}
       defaultMaxHeightRatio={0.82}
-      collapsedMaxWidth={280}
+      collapsedMaxWidth={320}
       minWidth={350}
       minHeight={220}
       zIndex={zIndex}

@@ -228,6 +228,7 @@
   padding: 4px 8px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-recessed);
+  container-type: inline-size;
 }
 .fp-pane-header.is-focused {
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface-recessed));
@@ -366,6 +367,17 @@
 .fp-pane-mode-seg button[aria-pressed='true'] {
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--accent);
+}
+/* A narrow pane keeps the project, block and version readable: only the current view shows its name. */
+@container (max-width: 860px) {
+  .fp-pane-mode-seg button:not([aria-pressed='true']) > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 .fp-pane-mode-seg button:disabled {
   opacity: 0.4;

@@ -655,7 +655,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
           </Button>
         )}
         <Button variant="ghost" size="xs" aria-expanded={setupShown} disabled={!comparisonId && !selectedCurrent} onClick={() => setSetupOpen(value => !value)}>
-          {setupShown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}<StableLabel reserve={t('실행 선택 펼치기')}>{setupShown ? t('실행 선택 접기') : t('실행 선택 펼치기')}</StableLabel>
+          {setupShown ? <ChevronUp size={14} /> : <ChevronDown size={14} />}<StableLabel reserve={[t('실행 선택 펼치기'), t('실행 선택 접기')]}>{setupShown ? t('실행 선택 접기') : t('실행 선택 펼치기')}</StableLabel>
         </Button>
       </div>
       {setupShown ? <div className="compare-sides">

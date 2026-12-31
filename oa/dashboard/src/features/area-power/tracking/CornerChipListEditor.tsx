@@ -99,7 +99,7 @@ export function CornerChipListEditor({
           </Button>
           {allowPvtDetail && (
             <button type="button" className="tracking-link-inline" onClick={() => setShowDetail(v => !v)}>
-              <StableLabel reserve={t('세부 조건 숨기기')}>{showDetail ? t('세부 조건 숨기기') : t('전압·온도 지정')}</StableLabel>
+              <StableLabel reserve={[t('세부 조건 숨기기'), t('전압·온도 지정')]}>{showDetail ? t('세부 조건 숨기기') : t('전압·온도 지정')}</StableLabel>
             </button>
           )}
         </div>

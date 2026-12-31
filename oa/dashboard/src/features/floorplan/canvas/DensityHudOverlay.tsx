@@ -587,7 +587,7 @@ export function DensityHudOverlay({
                     }
                     onClick={() => setDriveRelativeScale(v => !v)}
                   >
-                    <StableLabel reserve={t('자동 스케일')}>{driveRelativeScale ? t('자동 스케일') : t('절대 기준')}</StableLabel>
+                    <StableLabel reserve={[t('자동 스케일'), t('절대 기준')]}>{driveRelativeScale ? t('자동 스케일') : t('절대 기준')}</StableLabel>
                   </button>
                   <button
                     type="button"

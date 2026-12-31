@@ -688,8 +688,8 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
                         {reports.groups.length > 0 && <div className="ws-report-filters"><div className="ws-search"><Search size={15} /><Input aria-label={t('Sanity 보고서 검색')} value={search} placeholder={t('보고서, 항목, 규칙 검색')} onChange={e => { setSearch(e.target.value); setOffset(0) }} /></div>
                           {availableFamilies.length > 1 && <select aria-label={t('도구 필터')} value={family} onChange={e => { setFamily(e.target.value); setOffset(0) }}><option value="">{t('모든 도구')}</option>{availableFamilies.map(tool => <option key={tool} value={tool}>{formatFamilyLabel(tool)}</option>)}</select>}
                           <select aria-label={t('결과 필터')} value={status} onChange={e => { setStatus(e.target.value); setOffset(0) }}><option value="">{t('모든 결과')}</option>{['PASS', 'FAIL', 'UNKNOWN', 'MISSING'].map(value => <option key={value} value={value}>{labels[value]}</option>)}</select>
-                          <Button variant="ghost" size="sm" aria-pressed={showReportDetails} onClick={() => setShowReportDetails(value => !value)}><StableLabel reserve={t('기본 열 보기')}>{showReportDetails ? t('기본 열 보기') : t('상세 열 보기')}</StableLabel></Button>
-                          <Button variant="outline" size="sm" aria-pressed={includeHistory} onClick={() => { setIncludeHistory(v => !v); setOffset(0) }}><StableLabel reserve={t('최신 제출만 보기')}>{includeHistory ? t('최신 제출만 보기') : t('제출 이력 포함')}</StableLabel></Button>
+                          <Button variant="ghost" size="sm" aria-pressed={showReportDetails} onClick={() => setShowReportDetails(value => !value)}><StableLabel reserve={[t('기본 열 보기'), t('상세 열 보기')]}>{showReportDetails ? t('기본 열 보기') : t('상세 열 보기')}</StableLabel></Button>
+                          <Button variant="outline" size="sm" aria-pressed={includeHistory} onClick={() => { setIncludeHistory(v => !v); setOffset(0) }}><StableLabel reserve={[t('최신 제출만 보기'), t('제출 이력 포함')]}>{includeHistory ? t('최신 제출만 보기') : t('제출 이력 포함')}</StableLabel></Button>
                         </div>}
                       </header>
                     })()}

@@ -316,7 +316,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         {production && group && data.can_review && !proposal && <Button size="sm" variant="outline" onClick={propose} disabled={!!busy || !choice?.available || aiRunning || recoverableUnknown}><Sparkles size={14} />{aiRunning || busy === 'proposal' ? t('AI 판정 중…') : t('AI 판정')}</Button>}
         {data.can_review && (['PASS', 'FAIL', 'DEFER'] as Judgment[]).filter(value => !canAcceptProposal || value !== proposal?.conclusion).map(value => <Button key={value} size="sm" variant="ghost" className={`ws-decide-choice ws-decide-${value.toLowerCase()}`} disabled={!!busy || (!data.ready && value !== 'DEFER')}
           title={t('{{labels}}로 판정 — 근거를 적고 저장합니다', { labels: labels[value] })} onClick={() => { edit(); setConclusion(value); if (value === 'DEFER') setExceptionEnabled(false); if (!reason.trim() && proposal?.reason && value === proposal.conclusion) setReason(proposal.reason); setReasonEditing(true); setMore(true); window.setTimeout(() => document.getElementById(`${inputId}-reason`)?.focus(), 0) }}>{labels[value]}</Button>)}
-        {data.can_review && <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(value => !value)}><StableLabel reserve={t('상세')}>{more ? t('접기') : t('상세')}</StableLabel></Button>}
+        {data.can_review && <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(value => !value)}><StableLabel reserve={[t('상세'), t('접기')]}>{more ? t('접기') : t('상세')}</StableLabel></Button>}
       </div>
     </div> : <>
     <header className="ws-studio-panel-heading"><div><h3>{t('판정과 근거')}</h3></div>{group && <Badge variant="outline">{t('분류 r{{clusterRevision}}', { clusterRevision: group.cluster_revision })}</Badge>}</header>
@@ -344,7 +344,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
           </div>
           <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void runQuickAnalyze()}>
             {busy === 'quick' ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}
-            <StableLabel reserve={t('다시 분석')}>{busy === 'quick' ? t('분석 중…') : quickAnalysis ? t('다시 분석') : t('빠른 분석')}</StableLabel>
+            <StableLabel reserve={[t('다시 분석'), t('빠른 분석')]}>{busy === 'quick' ? t('분석 중…') : quickAnalysis ? t('다시 분석') : t('빠른 분석')}</StableLabel>
           </Button>
         </header>
         {quickAnalysis && (

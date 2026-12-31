@@ -3,14 +3,14 @@
 .atlas-sidebar { position:fixed; inset:0 auto 0 0; width:var(--atlas-sidebar-width); z-index:40; display:flex; flex-direction:column; padding:26px 15px 0; border-right:1px solid var(--line); background:var(--sidebar-surface); transition:width 180ms ease, padding 180ms ease; }
 .atlas-brand-row { display:flex; align-items:center; justify-content:space-between; padding:0 40px 0 9px; }
 .atlas-brand-row .console-brand-name { font-size:19px; }
-.atlas-sidebar nav { display:grid; align-content:start; gap:10px; min-height:0; overflow-y:auto; margin-top:20px; padding-bottom:16px; }
+.atlas-sidebar nav { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:10px; min-height:0; overflow-y:auto; margin-top:20px; padding-bottom:16px; }
 .atlas-sidebar nav a { position:relative; display:flex; align-items:center; gap:11px; min-height:36px; padding:7px 13px; border-radius:7px; text-decoration:none; color:var(--text-secondary); font-size:var(--text-body); font-weight:550; }
 .atlas-sidebar nav a:hover { background:var(--surface-soft); color:var(--ink); }
 .atlas-sidebar nav a[aria-current=page] { color:var(--accent); background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
 .atlas-sidebar nav a.is-navigating { color:var(--accent); background:var(--accent-soft); opacity:.8; cursor:progress; }
 .atlas-sidebar nav svg { flex-shrink:0; }
 .atlas-nav-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.atlas-nav-group { display:grid; gap:3px; }
+.atlas-nav-group { display:grid; grid-template-columns:minmax(0,1fr); gap:3px; }
 .atlas-nav-group + .atlas-nav-group { padding-top:10px; border-top:1px solid var(--line); }
 .atlas-profile { display:flex; align-items:center; gap:4px; padding:10px 0 12px; border-top:1px solid var(--line); }
 .atlas-account-trigger { display:flex; flex:1; align-items:center; gap:9px; min-width:0; padding:5px 8px 5px 6px; border:0; border-radius:8px; background:transparent; color:var(--ink); text-align:left; cursor:pointer; }
@@ -96,7 +96,8 @@
 .atlas-picker-column > header { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:52px; padding:9px 12px 9px 18px; border-bottom:1px solid var(--line); }
 .atlas-home .atlas-picker-column h2 { display:flex; align-items:baseline; gap:8px; margin:0; font-size:var(--text-lead); }
 .atlas-picker-column h2 span { color:var(--text-muted); font-size:var(--text-caption); font-weight:500; }
-.atlas-picker-column > header .atlas-button { min-height:32px; padding:5px 10px; }
+.atlas-picker-column > header .atlas-button { min-height:32px; padding:5px 10px; white-space:nowrap; }
+.atlas-picker-column > header > div:last-child { gap:6px; }
 .atlas-picker-column ul { display:grid; gap:2px; max-height:calc(100dvh - 330px); min-height:120px; margin:0; padding:8px; overflow-y:auto; list-style:none; }
 .atlas-picker-item { width:100%; display:flex; align-items:center; gap:12px; min-height:50px; padding:9px 12px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--ink); font:inherit; text-align:left; cursor:pointer; }
 .atlas-picker-item:hover { background:var(--surface-soft); }
@@ -323,7 +324,7 @@
 .atlas-excluded-hint { color:var(--text-muted); font-size:var(--text-caption); }
 
 .atlas-access-tabs { display:flex; gap:4px; padding:4px; margin:0 0 12px; border:1px solid var(--line); border-radius:9px; background:var(--surface-soft); }
-.atlas-access-tabs button { flex:1; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:36px; padding:6px 12px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--text-data); font-weight:600; cursor:pointer; }
+.atlas-access-tabs button { flex:1 1 auto; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:36px; padding:6px 12px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--text-data); font-weight:600; cursor:pointer; }
 .atlas-access-tabs button:hover { color:var(--ink); }
 .atlas-access-tabs button.is-active { background:var(--surface); border-color:var(--line); color:var(--ink); box-shadow:0 1px 3px rgb(15 23 42 / 8%); }
 .atlas-access-tabs button span { color:var(--text-muted); font-size:var(--text-caption); }
