@@ -258,6 +258,7 @@ export interface PtTimingControlCommand {
   showWaypoints?: boolean
   reportText?: string
   importMode?: 'replace' | 'append'
+  timeUnit?: 'ps' | 'ns'
   stageIndex?: number
   scenario?: string
   mode?: string

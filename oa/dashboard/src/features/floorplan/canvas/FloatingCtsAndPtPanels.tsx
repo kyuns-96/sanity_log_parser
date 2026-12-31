@@ -37,6 +37,7 @@ import {
   type ResolvedPtTimingPath,
 } from '../ptTiming'
 import { STA_ROOT_CAUSE_LABELS, type StaHeatmapMetric, type StaRootCause } from '../staFloorplanAnalysis'
+import { formatNsValue, formatPsAsNsCompact } from '../../timing/timingUnits'
 import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import type { BistVisualGroup, CellLabelMode, CellLegendItem } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
@@ -414,8 +415,8 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                     {t('DB STA · {{scenarioCount}}시나리오', { scenarioCount: staCtrl.scenarioCount })}
                   </span>
                   <span className="fp-sta-db-kpi">
-                    {staCtrl.setupWnsPs !== null && <>S <b>{staCtrl.setupWnsPs.toFixed(0)}ps</b>({staCtrl.setupNvp})</>}
-                    {staCtrl.holdWnsPs !== null && <> · H <b>{staCtrl.holdWnsPs.toFixed(0)}ps</b>({staCtrl.holdNvp})</>}
+                    {staCtrl.setupWnsPs !== null && <>S <b>{formatPsAsNsCompact(staCtrl.setupWnsPs, { space: false })}</b>({staCtrl.setupNvp})</>}
+                    {staCtrl.holdWnsPs !== null && <> · H <b>{formatPsAsNsCompact(staCtrl.holdWnsPs, { space: false })}</b>({staCtrl.holdNvp})</>}
                   </span>
                   {staCtrl.onOpenTimingPage && (
                     <button
@@ -791,9 +792,9 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                                 {rs.stage.isCommonPoint && <Star size={10} className="fp-pt-cp-star" aria-label="Common Point" />}
                                 {shortPtName(rs.stage.point, 24)}
                               </span>
-                              <span className="fp-pt-stage-num">{rs.stage.incr !== null ? rs.stage.incr.toFixed(1) : '—'}</span>
+                              <span className="fp-pt-stage-num">{rs.stage.incr !== null ? formatNsValue(rs.stage.incr, { unit: false }) : '—'}</span>
                               <span className="fp-pt-stage-num is-arr">
-                                {rs.stage.arrival !== null ? rs.stage.arrival.toFixed(1) : '—'}
+                                {rs.stage.arrival !== null ? formatNsValue(rs.stage.arrival, { unit: false }) : '—'}
                                 {rs.stage.edge ? ` ${rs.stage.edge}` : ''}
                               </span>
                             </button>

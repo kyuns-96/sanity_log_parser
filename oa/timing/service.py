@@ -29,6 +29,7 @@ from common.timing import (
     build_qor_from_endpoints,
     encode_timing_pack,
     evaluate_timing_spec,
+    normalize_histogram_labels,
     parse_endpoints_csv,
     parse_native_report_qor,
     parse_native_report_timing,
@@ -146,7 +147,8 @@ def get_timing_workspace(
         p = tr.get("payload") or {}
         bid = str(tr["block_id"]) if tr.get("block_id") else ""
         vid = str(tr["version_id"]) if tr.get("version_id") else ""
-        kpi = p.get("kpi") or {}
+        kpi = dict(p.get("kpi") or {})
+        kpi["histogram_labels"] = normalize_histogram_labels(kpi.get("histogram_labels"))
         spec_entry = spec_by_block.get(bid)
         spec_eval = evaluate_timing_spec(kpi, spec_entry["spec"] if spec_entry else None)
         versions.append({
@@ -212,7 +214,8 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
                 (row["project_id"], bid),
             ).fetchone()
     p = row.get("payload") or {}
-    kpi = p.get("kpi") or {}
+    kpi = dict(p.get("kpi") or {})
+    kpi["histogram_labels"] = normalize_histogram_labels(kpi.get("histogram_labels"))
     spec_payload = (spec_row.get("payload") or {}) if spec_row else None
     return {
         "id": str(row["id"]),

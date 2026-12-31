@@ -392,7 +392,7 @@
  "최근 갱신": "Last updated",
  "빠른 이동": "Quick links",
  "전용": "Only",
- "Setup WNS {{setupWnsPs}}ps / NVP {{setupNvp}} · Hold WNS {{holdWnsPs}}ps · DRV {{count}}건": "Setup WNS {{setupWnsPs}}ps / NVP {{setupNvp}} · Hold WNS {{holdWnsPs}}ps · DRV {{count}}",
+ "Setup WNS {{setupWnsNs}}ns / NVP {{setupNvp}} · Hold WNS {{holdWnsNs}}ns · DRV {{count}}건": "Setup WNS {{setupWnsNs}}ns / NVP {{setupNvp}} · Hold WNS {{holdWnsNs}}ns · DRV {{count}}",
  "{{label}} ({{titleKo}}) · 판정 {{overallVerdict}}{{hasCtsPack}}{{toolName}} — 클릭해 리뷰 열기": "{{label}} ({{titleKo}}) · Verdict {{overallVerdict}}{{hasCtsPack}}{{toolName}} — click to open the review",
  "로그": "Logs",
  "타이밍": "Timing",

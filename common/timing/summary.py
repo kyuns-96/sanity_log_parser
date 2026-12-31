@@ -12,6 +12,15 @@ from common.timing.models import (
 )
 
 
+def normalize_histogram_labels(labels: Sequence[str] | None) -> list[str]:
+    """Ensure Slack histogram labels always use canonical ns labels (including legacy ps DB rows)."""
+    if not labels or len(labels) != len(SLACK_HISTOGRAM_LABELS):
+        return list(SLACK_HISTOGRAM_LABELS)
+    if any("ps" in str(lbl).lower() for lbl in labels):
+        return list(SLACK_HISTOGRAM_LABELS)
+    return [str(lbl) for lbl in labels]
+
+
 def bucket_slack_ps(slack_ps: float) -> int | None:
     """Map violating slack (< 0 ps) to one of the 6 standard histogram buckets."""
     if slack_ps >= 0:
@@ -138,19 +147,24 @@ def evaluate_timing_spec(kpi: dict[str, Any], spec: TimingSpecInput | dict[str, 
     sp = spec if isinstance(spec, TimingSpecInput) else TimingSpecInput.model_validate(spec)
     violations: list[dict[str, Any]] = []
 
-    def _chk_min(metric: str, actual: float | None, limit: float, unit: str) -> None:
-        if actual is not None and actual < limit:
-            violations.append({"metric": metric, "actual": actual, "limit": limit, "unit": unit})
+    def _chk_min_ns(metric: str, actual_ps: float | None, limit_ps: float) -> None:
+        if actual_ps is not None and actual_ps < limit_ps:
+            violations.append({
+                "metric": metric,
+                "actual": round(actual_ps / 1000.0, 4),
+                "limit": round(limit_ps / 1000.0, 4),
+                "unit": "ns",
+            })
 
     def _chk_max(metric: str, actual: int | None, limit: int, unit: str) -> None:
         if actual is not None and actual > limit:
             violations.append({"metric": metric, "actual": actual, "limit": limit, "unit": unit})
 
-    _chk_min("setup_wns_ps", kpi.get("setup_wns_ps"), sp.setup_wns_limit_ps, "ps")
-    _chk_min("setup_tns_ps", kpi.get("setup_tns_ps"), sp.setup_tns_limit_ps, "ps")
+    _chk_min_ns("setup_wns_ns", kpi.get("setup_wns_ps"), sp.setup_wns_limit_ps)
+    _chk_min_ns("setup_tns_ns", kpi.get("setup_tns_ps"), sp.setup_tns_limit_ps)
     _chk_max("setup_nvp", kpi.get("setup_nvp"), sp.setup_nvp_limit, "paths")
-    _chk_min("hold_wns_ps", kpi.get("hold_wns_ps"), sp.hold_wns_limit_ps, "ps")
-    _chk_min("hold_tns_ps", kpi.get("hold_tns_ps"), sp.hold_tns_limit_ps, "ps")
+    _chk_min_ns("hold_wns_ns", kpi.get("hold_wns_ps"), sp.hold_wns_limit_ps)
+    _chk_min_ns("hold_tns_ns", kpi.get("hold_tns_ps"), sp.hold_tns_limit_ps)
     _chk_max("hold_nvp", kpi.get("hold_nvp"), sp.hold_nvp_limit, "paths")
     _chk_max("drv_tran_count", kpi.get("drv_tran_count"), sp.max_tran_limit_count, "nets")
     _chk_max("drv_cap_count", kpi.get("drv_cap_count"), sp.max_cap_limit_count, "nets")

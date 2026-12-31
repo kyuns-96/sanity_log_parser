@@ -932,15 +932,25 @@ pub fn parse_timing_endpoints_csv_rs<'py>(
             let idx_lclk = find_col(&["launch_clock", "start_clock"]);
             let idx_cclk = find_col(&["capture_clock", "end_clock"]);
             let idx_unit = find_col(&["unit"]);
+            let find_metric = |ps_name: &str, ns_name: &str, gen_name: &str| -> (Option<usize>, Option<bool>) {
+                if let Some(p) = find_col(&[ps_name]) {
+                    (Some(p), Some(false))
+                } else if let Some(p) = find_col(&[ns_name]) {
+                    (Some(p), Some(true))
+                } else {
+                    (find_col(&[gen_name]), None)
+                }
+            };
             let has_slack_ps = headers.iter().any(|h| h == "slack_ps");
-            let idx_slack = find_col(&["slack_ps", "slack"]);
-            let idx_arr = find_col(&["arrival_ps", "arrival"]);
-            let idx_req = find_col(&["required_ps", "required"]);
-            let idx_cdly = find_col(&["cell_delay_ps", "cell_delay"]);
-            let idx_ndly = find_col(&["net_delay_ps", "net_delay"]);
-            let idx_skew = find_col(&["skew_ps", "skew"]);
-            let idx_unc = find_col(&["uncertainty_ps", "uncertainty"]);
-            let idx_crpr = find_col(&["crpr_ps", "crpr"]);
+            let has_slack_ns = headers.iter().any(|h| h == "slack_ns");
+            let (idx_slack, unit_slack) = find_metric("slack_ps", "slack_ns", "slack");
+            let (idx_arr, unit_arr) = find_metric("arrival_ps", "arrival_ns", "arrival");
+            let (idx_req, unit_req) = find_metric("required_ps", "required_ns", "required");
+            let (idx_cdly, unit_cdly) = find_metric("cell_delay_ps", "cell_delay_ns", "cell_delay");
+            let (idx_ndly, unit_ndly) = find_metric("net_delay_ps", "net_delay_ns", "net_delay");
+            let (idx_skew, unit_skew) = find_metric("skew_ps", "skew_ns", "skew");
+            let (idx_unc, unit_unc) = find_metric("uncertainty_ps", "uncertainty_ns", "uncertainty");
+            let (idx_crpr, unit_crpr) = find_metric("crpr_ps", "crpr_ns", "crpr");
             let idx_depth = find_col(&["logic_depth", "stages", "levels"]);
             let def_is_ns = default_unit.eq_ignore_ascii_case("ns");
 
@@ -966,6 +976,8 @@ pub fn parse_timing_endpoints_csv_rs<'py>(
                 let pg = get_s(idx_pg);
                 let is_ns = if has_slack_ps {
                     false
+                } else if has_slack_ns {
+                    true
                 } else {
                     let u = get_s(idx_unit);
                     if u.is_empty() {
@@ -983,14 +995,14 @@ pub fn parse_timing_endpoints_csv_rs<'py>(
                     ep.to_string(),
                     get_s(idx_lclk).to_string(),
                     get_s(idx_cclk).to_string(),
-                    to_ps(parse_opt_f64_str(get_s(idx_slack))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_arr))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_req))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_cdly))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_ndly))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_skew))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_unc))?, is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_crpr))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_slack))?, unit_slack.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_arr))?, unit_arr.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_req))?, unit_req.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_cdly))?, unit_cdly.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_ndly))?, unit_ndly.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_skew))?, unit_skew.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_unc))?, unit_unc.unwrap_or(is_ns)),
+                    to_ps(parse_opt_f64_str(get_s(idx_crpr))?, unit_crpr.unwrap_or(is_ns)),
                     depth,
                 ));
             }
@@ -1255,10 +1267,65 @@ fn parse_stage_numbers(
     ))
 }
 
+fn rhs_has_unit_token(rhs_low: &str, tok: &str) -> bool {
+    let bytes = rhs_low.as_bytes();
+    let tb = tok.as_bytes();
+    let n = bytes.len();
+    let m = tb.len();
+    if m == 0 || n < m {
+        return false;
+    }
+    for i in 0..=n - m {
+        if &bytes[i..i + m] == tb {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+            let right_ok = i + m == n || !bytes[i + m].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn detect_report_time_unit_line(trimmed: &str) -> Option<bool> {
+    let sep = trimmed.find(':').or_else(|| trimmed.find('='))?;
+    let lhs = trimmed[..sep].trim().to_ascii_lowercase();
+    let lhs_norm: String = lhs.split_whitespace().collect::<Vec<_>>().join("_");
+    if lhs_norm != "time_unit" {
+        return None;
+    }
+    let rhs = trimmed[sep + 1..].to_ascii_lowercase();
+    if rhs_has_unit_token(&rhs, "ps") || rhs.contains("e-12") {
+        return Some(false);
+    }
+    if rhs_has_unit_token(&rhs, "ns") || rhs.contains("e-09") || rhs.contains("e-9") {
+        return Some(true);
+    }
+    None
+}
+
+fn detect_report_cap_unit_line(trimmed: &str) -> Option<bool> {
+    let sep = trimmed.find(':').or_else(|| trimmed.find('='))?;
+    let lhs = trimmed[..sep].trim().to_ascii_lowercase();
+    let lhs_norm: String = lhs.split_whitespace().collect::<Vec<_>>().join("_");
+    if lhs_norm != "capacitance_unit" {
+        return None;
+    }
+    let rhs = trimmed[sep + 1..].to_ascii_lowercase();
+    if rhs_has_unit_token(&rhs, "ff") || rhs.contains("e-15") {
+        return Some(false);
+    }
+    if rhs_has_unit_token(&rhs, "pf") || rhs.contains("e-12") {
+        return Some(true);
+    }
+    None
+}
+
 struct PtReportParser<'a> {
     scenario: &'a str,
     default_check_type: &'a str,
     is_ns: bool,
+    explicit_cap_unit: bool,
     cap_is_pf: bool,
     max_traces: usize,
     endpoints: Vec<EpTuple>,
@@ -1302,6 +1369,7 @@ impl<'a> PtReportParser<'a> {
         max_traces: usize,
     ) -> Self {
         let is_ns = time_unit.eq_ignore_ascii_case("ns");
+        let explicit_cap_unit = !cap_unit.is_empty();
         let cap_is_pf = if cap_unit.is_empty() {
             is_ns
         } else {
@@ -1311,6 +1379,7 @@ impl<'a> PtReportParser<'a> {
             scenario,
             default_check_type,
             is_ns,
+            explicit_cap_unit,
             cap_is_pf,
             max_traces,
             endpoints: Vec::new(),
@@ -1541,6 +1610,16 @@ impl<'a> PtReportParser<'a> {
             return;
         }
         if !self.active {
+            if let Some(det_is_ns) = detect_report_time_unit_line(t) {
+                self.is_ns = det_is_ns;
+                if !self.explicit_cap_unit {
+                    self.cap_is_pf = det_is_ns;
+                }
+            } else if !self.explicit_cap_unit {
+                if let Some(det_cap_pf) = detect_report_cap_unit_line(t) {
+                    self.cap_is_pf = det_cap_pf;
+                }
+            }
             return;
         }
         if self.expect_start_cont && tb.first() == Some(&b'(') {

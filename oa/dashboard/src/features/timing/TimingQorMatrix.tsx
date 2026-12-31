@@ -4,12 +4,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { inferModeCorner } from './timingBinaryPack'
+import { formatNsValue, formatPsAsNs, formatPsAsNsCompact, normalizeHistogramLabelsToNs } from './timingUnits'
 import type { TimingCheckType, TimingPathGroupQor, TimingVersionDetail } from './types'
 import { useTranslation } from 'react-i18next'
 
-function fmtPs(v: number | null | undefined): string {
-  if (v === null || v === undefined) return '—'
-  return `${v > 0 ? '+' : ''}${v.toFixed(1)} ps`
+function fmtNs(vPs: number | null | undefined): string {
+  return formatPsAsNs(vPs, { showPlus: true })
 }
 
 function slackToneClass(v: number | null | undefined): string {
@@ -122,7 +122,7 @@ export function TimingQorMatrix({
     })
   }, [detail.qor_rows, checkFilter, scenarioFilter])
 
-  const histLabels = detail.kpi.histogram_labels || ['0..-10ps', '-10..-25ps', '-25..-50ps', '-50..-100ps', '-100..-250ps', '<-250ps']
+  const histLabels = normalizeHistogramLabelsToNs(detail.kpi.histogram_labels)
   const activeHist = checkFilter === 'hold' ? detail.kpi.hold_histogram : detail.kpi.setup_histogram
   const maxBucket = Math.max(1, ...(activeHist || [0]))
   const canUseMatrix = matrixModel.modes.length >= 1 && matrixModel.corners.length >= 2
@@ -221,7 +221,7 @@ export function TimingQorMatrix({
             <table className="tm-mcmm-table">
               <thead>
                 <tr>
-                  <th className="tm-mcmm-corner-th">Mode \ Corner</th>
+                  <th className="tm-mcmm-corner-th">Mode \ Corner (ns)</th>
                   {matrixModel.corners.map(c => (
                     <th key={c} className="tm-mcmm-col-th" title={c}>
                       <div className="tm-mono tm-mcmm-col-name">{c}</div>
@@ -267,20 +267,20 @@ export function TimingQorMatrix({
                           <button
                             type="button"
                             className="tm-mcmm-cell-btn"
-                            title={`${agg.scenario}\nSetup WNS: ${fmtPs(agg.setupWns)} (NVP ${agg.setupNvp})\nHold WNS: ${fmtPs(agg.holdWns)} (NVP ${agg.holdNvp})`}
+                            title={`${agg.scenario}\nSetup WNS: ${fmtNs(agg.setupWns)} (NVP ${agg.setupNvp})\nHold WNS: ${fmtNs(agg.holdWns)} (NVP ${agg.holdNvp})`}
                             onClick={() => onSelectScenarioGroup(agg.scenario, targetCheck, 'ALL')}
                           >
                             {(matrixMetric === 'both' || matrixMetric === 'setup') && agg.setupWns !== null && (
                               <div className="tm-mcmm-line">
                                 <span className="tm-mcmm-tag">S</span>
-                                <strong className="tm-mono">{agg.setupWns.toFixed(0)}</strong>
+                                <strong className="tm-mono">{formatPsAsNsCompact(agg.setupWns, { unit: false })}</strong>
                                 <span className="tm-mcmm-nvp">({agg.setupNvp})</span>
                               </div>
                             )}
                             {(matrixMetric === 'both' || matrixMetric === 'hold') && agg.holdWns !== null && (
                               <div className="tm-mcmm-line">
                                 <span className="tm-mcmm-tag is-hold">H</span>
-                                <strong className="tm-mono">{agg.holdWns.toFixed(0)}</strong>
+                                <strong className="tm-mono">{formatPsAsNsCompact(agg.holdWns, { unit: false })}</strong>
                                 <span className="tm-mcmm-nvp">({agg.holdNvp})</span>
                               </div>
                             )}
@@ -326,8 +326,8 @@ export function TimingQorMatrix({
                         </Badge>
                       </TableCell>
                       <TableCell className="tm-mono">{row.path_group}</TableCell>
-                      <TableCell className={`tm-num tm-mono ${slackToneClass(row.wns_ps)}`}>{fmtPs(row.wns_ps)}</TableCell>
-                      <TableCell className={`tm-num tm-mono ${slackToneClass(row.tns_ps)}`}>{fmtPs(row.tns_ps)}</TableCell>
+                      <TableCell className={`tm-num tm-mono ${slackToneClass(row.wns_ps)}`}>{fmtNs(row.wns_ps)}</TableCell>
+                      <TableCell className={`tm-num tm-mono ${slackToneClass(row.tns_ps)}`}>{fmtNs(row.tns_ps)}</TableCell>
                       <TableCell className="tm-num tm-mono">{row.nvp.toLocaleString()}</TableCell>
                       <TableCell className="tm-num tm-mono tm-muted">
                         {effMhz ? `${effMhz} / ${tgtMhz} MHz` : '—'}
@@ -413,14 +413,29 @@ export function TimingQorMatrix({
             <p className="tm-muted">{detail.spec_eval.has_spec ? t('모든 설정된 Timing/DRV 목표를 충족합니다.') : t('블록 Spec 미설정 상태입니다. 상단 Spec 설정 버튼으로 기준을 등록하세요.')}</p>
           ) : (
             <ul className="tm-spec-viol-list">
-              {detail.spec_eval.violations.map(v => (
-                <li key={v.metric}>
-                  <span className="tm-mono">{v.metric}</span>
-                  <span>
-                    <b className="tm-val-crit">{v.actual}</b> {t('/ 목표 {{limit}} {{unit}}', { limit: v.limit, unit: v.unit })}
-                  </span>
-                </li>
-              ))}
+              {detail.spec_eval.violations.map(v => {
+                const isLegacyPs = v.unit === 'ps'
+                const actualDisp = isLegacyPs
+                  ? formatPsAsNs(v.actual, { unit: false })
+                  : v.unit === 'ns'
+                    ? formatNsValue(v.actual, { unit: false })
+                    : String(v.actual)
+                const limitDisp = isLegacyPs
+                  ? formatPsAsNs(v.limit, { unit: false })
+                  : v.unit === 'ns'
+                    ? formatNsValue(v.limit, { unit: false })
+                    : String(v.limit)
+                const unitDisp = isLegacyPs ? 'ns' : v.unit
+                const metricDisp = isLegacyPs ? v.metric.replace(/_ps$/, '_ns') : v.metric
+                return (
+                  <li key={v.metric}>
+                    <span className="tm-mono">{metricDisp}</span>
+                    <span>
+                      <b className="tm-val-crit">{actualDisp}</b> {t('/ 목표 {{limit}} {{unit}}', { limit: limitDisp, unit: unitDisp })}
+                    </span>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

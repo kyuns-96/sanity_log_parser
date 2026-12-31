@@ -646,7 +646,7 @@ export function useFloorplanImperativeHandle({
         if (cmd.action === 'import_text') {
           const raw = (cmd.reportText || '').trim()
           if (!raw) return { ok: false, detail: i18n.t('파싱할 PrimeTime 리포트 텍스트가 비어 있습니다.') }
-          const parsed = parsePrimeTimeTimingReport(raw)
+          const parsed = parsePrimeTimeTimingReport(raw, cmd.timeUnit ?? 'ps')
           if (!parsed.paths.length) return { ok: false, detail: i18n.t('유효한 PrimeTime 경로를 파싱하지 못했습니다.') }
           aux.handleApplyPtPaths(parsed.paths, cmd.importMode === 'append' ? 'append' : 'replace')
           return { ok: true, detail: i18n.t('PT 타이밍 경로 {{count}}개 임포트 ({{format}})', { count: parsed.paths.length, format: parsed.format }) }

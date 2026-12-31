@@ -33,6 +33,7 @@ import {
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
 import i18n from '@/lib/i18n'
 import { drcMessage } from '../drc/drcMessage'
+import { formatPsAsNsCompact, psToNs } from '../../timing/timingUnits'
 
 /* -------------------------------------------------------------------------- */
 /* Local Read-Only Query Runner                                               */
@@ -1760,7 +1761,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const aux = pane?.canvasHandle?.getCanvasAuxState()
       const limited = paths.slice(0, query.limit ?? 30)
       const staInfo = aux?.hasDbSta
-        ? ` ${i18n.t('· DB STA({{staScenarioCount}}시나리오, S WNS {{staSetupWnsPs}}ps / H WNS {{staHoldWnsPs}}ps, 히트맵:{{staHeatmapMetric}})', { staScenarioCount: aux.staScenarioCount, staSetupWnsPs: aux.staSetupWnsPs ?? '—', staHoldWnsPs: aux.staHoldWnsPs ?? '—', staHeatmapMetric: aux.staHeatmapMetric })}`
+        ? ` ${i18n.t('· DB STA({{staScenarioCount}}시나리오, S WNS {{staSetupWnsNs}}ns / H WNS {{staHoldWnsNs}}ns, 히트맵:{{staHeatmapMetric}})', { staScenarioCount: aux.staScenarioCount, staSetupWnsNs: aux.staSetupWnsPs !== null ? formatPsAsNsCompact(aux.staSetupWnsPs, { unit: false }) : '—', staHoldWnsNs: aux.staHoldWnsPs !== null ? formatPsAsNsCompact(aux.staHoldWnsPs, { unit: false }) : '—', staHeatmapMetric: aux.staHeatmapMetric })}`
         : ''
       return {
         queryType: query.type,
@@ -1778,8 +1779,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           path_group: rp.path.pathGroup || '',
           startpoint: rp.path.startpoint,
           endpoint: rp.path.endpoint,
-          slack: rp.path.slack,
-          skew_ps: rp.path.skewPs ?? null,
+          slack_ns: rp.path.slack,
+          skew_ns: rp.path.skewPs !== undefined ? psToNs(rp.path.skewPs) : null,
           status: rp.path.status,
           resolved: rp.resolved,
           manhattan_um: rp.manhattanUm !== null ? Number(rp.manhattanUm.toFixed(1)) : null,

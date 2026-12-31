@@ -20,6 +20,7 @@ import { useShareLink } from './shareLinkContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { getStageSpec, type DesignStep } from '@/features/floorplan/designSteps'
+import { formatPsAsNs, formatPsAsNsCompact } from '@/features/timing/timingUnits'
 import WorkspaceRemoval from '@/features/workspace/WorkspaceRemoval'
 import { formatFamilyLabel, getSanityItemMeta } from '@/features/workspace/sanityItemRegistry'
 import { Button } from '@/components/ui/button'
@@ -520,10 +521,10 @@ export default function VersionInventoryPage() {
                                   ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                                   : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                             }`}
-                            title={t('Setup WNS {{setupWnsPs}}ps / NVP {{setupNvp}} · Hold WNS {{holdWnsPs}}ps · DRV {{count}}건', { setupWnsPs: item.timing.setup_wns_ps ?? '—', setupNvp: item.timing.setup_nvp, holdWnsPs: item.timing.hold_wns_ps ?? '—', count: item.timing.drv_total_count })}
+                            title={t('Setup WNS {{setupWnsNs}}ns / NVP {{setupNvp}} · Hold WNS {{holdWnsNs}}ns · DRV {{count}}건', { setupWnsNs: formatPsAsNs(item.timing.setup_wns_ps, { unit: false }), setupNvp: item.timing.setup_nvp, holdWnsNs: formatPsAsNs(item.timing.hold_wns_ps, { unit: false }), count: item.timing.drv_total_count })}
                             onClick={() => void openScoped('timing', item)}
                           >
-                            WNS {item.timing.setup_wns_ps != null ? `${item.timing.setup_wns_ps.toFixed(0)}ps` : '—'} · NVP {item.timing.setup_nvp}
+                            WNS {item.timing.setup_wns_ps != null ? formatPsAsNsCompact(item.timing.setup_wns_ps, { space: false }) : '—'} · NVP {item.timing.setup_nvp}
                           </button>
                         ) : (
                           <span className="text-muted-foreground">—</span>
