@@ -12,15 +12,20 @@ import { TimingQorMatrix } from './TimingQorMatrix'
 import { TimingEndpointsAndTrace, type TimingEndpointUiSnapshot } from './TimingEndpointsAndTrace'
 import { TimingTrendCompare } from './TimingTrendCompare'
 import { TimingSpecDialog, TimingUploadDialog } from './TimingDialogs'
-import type {
-  DecodedTimingEndpoint,
-  DecodedTimingPack,
-  TimingCheckType,
-  TimingPackRef,
-  TimingSdcSnippet,
-  TimingSpec,
-  TimingVersionDetail,
-  TimingWorkspaceResponse,
+import {
+  formatSignoffSlack,
+  type DecodedTimingEndpoint,
+  type DecodedTimingPack,
+  type SignoffCategoryKey,
+  type SignoffCellMetric,
+  type TimingCheckType,
+  type TimingPackRef,
+  type TimingSdcSnippet,
+  type TimingSpec,
+  type TimingUnitMode,
+  type TimingVersionDetail,
+  type TimingVersionItem,
+  type TimingWorkspaceResponse,
 } from './types'
 import './timing.css'
 import { Trans, useTranslation } from 'react-i18next'
@@ -32,6 +37,43 @@ function parseTimingTab(raw: string | null): TimingTab {
 }
 function parseTimingCheck(raw: string | null): TimingCheckType | 'all' | undefined {
   return raw === 'setup' || raw === 'hold' || raw === 'all' ? raw : undefined
+}
+
+interface TimingRevisionGroup {
+  key: string
+  label: string
+  versions: TimingVersionItem[]
+}
+
+function buildRevisionKey(v: TimingVersionItem): string {
+  if (v.net_ver || v.revision || v.layout) {
+    return `${v.net_ver || ''}\0${v.revision || ''}\0${v.layout || ''}`
+  }
+  return `__legacy__\0${v.id}`
+}
+
+function buildRevisionLabel(v: TimingVersionItem): string {
+  const parts = [v.net_ver, v.revision, v.layout].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : v.version_label
+}
+
+function buildEcoLabel(v: TimingVersionItem): string {
+  return v.eco_num || v.design_stage || v.version_label
+}
+
+function pickSummaryMetric(
+  detail: TimingVersionDetail,
+  cat: SignoffCategoryKey,
+): { cell: SignoffCellMetric | null; isUniq: boolean } {
+  const u = detail.signoff_summary?.total_uniq?.[cat] ?? detail.kpi.signoff_total_uniq?.[cat]
+  if (u && (u.wns !== null || u.tns !== null || u.nvp !== null)) {
+    return { cell: u, isUniq: true }
+  }
+  const tot = detail.signoff_summary?.total?.[cat] ?? detail.kpi.signoff_total?.[cat]
+  if (tot && (tot.wns !== null || tot.tns !== null || tot.nvp !== null)) {
+    return { cell: tot, isUniq: false }
+  }
+  return { cell: null, isUniq: false }
 }
 
 export default function TimingPage() {
@@ -48,6 +90,7 @@ export default function TimingPage() {
   const [baselineVersionId, setBaselineVersionId] = useState('')
   const [detail, setDetail] = useState<TimingVersionDetail | null>(null)
   const [activeTab, setActiveTab] = useState<TimingTab>(() => parseTimingTab(initialSp.get('tab')))
+  const [unitMode, setUnitMode] = useState<TimingUnitMode>('ps')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -55,6 +98,7 @@ export default function TimingPage() {
     scenario?: string
     checkType?: TimingCheckType | 'all'
     pathGroup?: string
+    pathClass?: 'all' | 'io' | 'r2r'
     endpoint?: string
     violOnly?: boolean
     query?: string
@@ -127,6 +171,28 @@ export default function TimingPage() {
     if (!selectedBlockId) return workspace.versions
     return workspace.versions.filter(v => v.block_id === selectedBlockId)
   }, [workspace, selectedBlockId])
+
+  const revisionGroups = useMemo<TimingRevisionGroup[]>(() => {
+    const map = new Map<string, TimingRevisionGroup>()
+    for (const v of blockVersions) {
+      const key = buildRevisionKey(v)
+      const existing = map.get(key)
+      if (existing) existing.versions.push(v)
+      else map.set(key, { key, label: buildRevisionLabel(v), versions: [v] })
+    }
+    return Array.from(map.values())
+  }, [blockVersions])
+
+  const selectedVersionObj = useMemo(
+    () => blockVersions.find(v => v.id === selectedVersionId) ?? null,
+    [blockVersions, selectedVersionId],
+  )
+  const activeRevisionGroup = useMemo(
+    () => (selectedVersionObj
+      ? revisionGroups.find(g => g.key === buildRevisionKey(selectedVersionObj)) ?? revisionGroups[revisionGroups.length - 1] ?? null
+      : revisionGroups[revisionGroups.length - 1] ?? null),
+    [revisionGroups, selectedVersionObj],
+  )
 
   useEffect(() => {
     const sp = new URLSearchParams(atlas.routeSearch)
@@ -256,7 +322,8 @@ export default function TimingPage() {
     const urlBlk = catBlk?.id || selectedBlockId
     if (urlBlk) sp.set('block', urlBlk)
     else sp.delete('block')
-    if (selectedVersionId) sp.set('version', selectedVersionId)
+    const urlVer = selectedVersionObj?.native_version_id || selectedVersionId
+    if (urlVer) sp.set('version', urlVer)
     else sp.delete('version')
     if (activeTab === 'trend' && baselineVersionId) sp.set('base', baselineVersionId)
     else sp.delete('base')
@@ -282,7 +349,7 @@ export default function TimingPage() {
     if (href !== `/${atlas.routeSearch}`) {
       try { atlas.replaceRoute(href) } catch { /* ignore mid-transition */ }
     }
-  }, [workspace, blockVersions.length, projectId, project?.blocks, selectedBlockId, selectedVersionId, baselineVersionId, activeTab, epSyncTick, atlas.routeSearch, appliedRouteSearch, atlas.replaceRoute])
+  }, [workspace, blockVersions.length, projectId, project?.blocks, selectedBlockId, selectedVersionId, selectedVersionObj?.native_version_id, baselineVersionId, activeTab, epSyncTick, atlas.routeSearch, appliedRouteSearch, atlas.replaceRoute])
 
   // Consume shared snapshot for Timing page.
   useEffect(() => {
@@ -393,6 +460,23 @@ export default function TimingPage() {
   const selectedBlock = workspace?.blocks.find(b => b.id === selectedBlockId)
   const blockSpec = selectedBlockId ? workspace?.specs[selectedBlockId]?.spec ?? null : null
 
+  function handleRevisionChange(revKey: string) {
+    const grp = revisionGroups.find(g => g.key === revKey)
+    if (!grp || !grp.versions.length) return
+    const nextVer = grp.versions[grp.versions.length - 1]
+    setSelectedVersionId(nextVer.id)
+    const idx = blockVersions.findIndex(v => v.id === nextVer.id)
+    if (idx > 0) setBaselineVersionId(blockVersions[idx - 1].id)
+  }
+
+  function handleVersionSelect(verId: string) {
+    setSelectedVersionId(verId)
+    const idx = blockVersions.findIndex(v => v.id === verId)
+    if (idx > 0 && blockVersions[idx - 1].id !== verId) {
+      setBaselineVersionId(blockVersions[idx - 1].id)
+    }
+  }
+
   async function handleSaveSpec(spec: TimingSpec) {
     if (!areaProjectId || !selectedBlockId) return
     await auth.request(`/api/timing/projects/${encodeURIComponent(areaProjectId)}/blocks/${encodeURIComponent(selectedBlockId)}/spec`, {
@@ -410,6 +494,7 @@ export default function TimingPage() {
     tool_name: string
     time_unit: 'ps' | 'ns'
     scenario: string
+    summary_csv?: string
     qor_csv?: string
     timing_report_text?: string
   }) {
@@ -469,6 +554,30 @@ export default function TimingPage() {
   }
 
   const kpi = detail?.kpi
+  const sR2r = detail ? pickSummaryMetric(detail, 'setup_r2r') : { cell: null, isUniq: false }
+  const sIo = detail ? pickSummaryMetric(detail, 'setup_io') : { cell: null, isUniq: false }
+  const hR2r = detail ? pickSummaryMetric(detail, 'hold_r2r') : { cell: null, isUniq: false }
+  const hIo = detail ? pickSummaryMetric(detail, 'hold_io') : { cell: null, isUniq: false }
+  const clkMttv = detail ? pickSummaryMetric(detail, 'clk_mttv') : { cell: null, isUniq: false }
+  const dataMttv = detail ? pickSummaryMetric(detail, 'data_mttv') : { cell: null, isUniq: false }
+  const maxCap = detail ? pickSummaryMetric(detail, 'max_cap') : { cell: null, isUniq: false }
+  const cpc = detail ? pickSummaryMetric(detail, 'cpc') : { cell: null, isUniq: false }
+  const gnoise = detail ? pickSummaryMetric(detail, 'gnoise') : { cell: null, isUniq: false }
+
+  const drvSiTotalNvp =
+    (clkMttv.cell?.nvp ?? 0)
+    + (dataMttv.cell?.nvp ?? 0)
+    + (maxCap.cell?.nvp ?? 0)
+    + (cpc.cell?.nvp ?? 0)
+    + (gnoise.cell?.nvp ?? 0)
+  const holdWorstWns =
+    hR2r.cell?.wns !== null && hR2r.cell?.wns !== undefined && hIo.cell?.wns !== null && hIo.cell?.wns !== undefined
+      ? Math.min(hR2r.cell.wns, hIo.cell.wns)
+      : (hR2r.cell?.wns ?? hIo.cell?.wns ?? kpi?.hold_wns_ps ?? null)
+  const holdNvpTotal =
+    hR2r.cell?.nvp !== null || hIo.cell?.nvp !== null
+      ? (hR2r.cell?.nvp ?? 0) + (hIo.cell?.nvp ?? 0)
+      : (kpi?.hold_nvp ?? 0)
 
   return (
     <main className="tm-page" id="atlas-content">
@@ -493,6 +602,7 @@ export default function TimingPage() {
           </Button>
         </div>
       </header>
+
       <section className="atlas-scope atlas-scope-inline" aria-label={t('조회 범위')}>
         <div className="atlas-scope-fields">
           {projects.length > 0 && (
@@ -513,13 +623,22 @@ export default function TimingPage() {
               {workspace.blocks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select></label>
           )}
-          {blockVersions.length > 0 && (
-            <label>{t('버전 · Stage')}<select
-              aria-label={t('버전 · Stage 선택')}
-              value={selectedVersionId}
-              onChange={e => setSelectedVersionId(e.target.value)}
+          {revisionGroups.length > 0 && (
+            <label>Revision<select
+              aria-label={t('Revision 선택')}
+              value={activeRevisionGroup?.key || ''}
+              onChange={e => handleRevisionChange(e.target.value)}
             >
-              {blockVersions.map(v => <option key={v.id} value={v.id}>{v.version_label}</option>)}
+              {revisionGroups.map(g => <option key={g.key} value={g.key}>{g.label}</option>)}
+            </select></label>
+          )}
+          {activeRevisionGroup && activeRevisionGroup.versions.length > 0 && (
+            <label>ECO<select
+              aria-label={t('ECO 버전 선택')}
+              value={selectedVersionId}
+              onChange={e => handleVersionSelect(e.target.value)}
+            >
+              {activeRevisionGroup.versions.map(v => <option key={v.id} value={v.id}>{buildEcoLabel(v)}</option>)}
             </select></label>
           )}
         </div>
@@ -530,76 +649,92 @@ export default function TimingPage() {
 
       {kpi && detail ? (
         <>
-          <section className="tm-kpi-ribbon" aria-label={t('핵심 Timing KPI')}>
+          <section className="tm-kpi-ribbon tm-kpi-compact" aria-label={t('핵심 Timing KPI')}>
             <div className="tm-kpi-card">
-              <span className="tm-kpi-lbl">Setup WNS / TNS</span>
-              <strong className={(kpi.setup_wns_ps ?? 0) < -50 ? 'tm-val-crit' : (kpi.setup_wns_ps ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}>
-                {kpi.setup_wns_ps !== null ? `${kpi.setup_wns_ps.toFixed(1)} ps` : '—'}
+              <span className="tm-kpi-lbl">
+                setup(r2r) <em className="tm-kpi-src">{sR2r.isUniq ? 'Total(uniq)' : 'Total'}</em>
+              </span>
+              <strong className={(sR2r.cell?.wns ?? 0) < -50 ? 'tm-val-crit' : (sR2r.cell?.wns ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}>
+                {formatSignoffSlack(sR2r.cell?.wns, 'setup_r2r', unitMode, { showUnit: true })}
               </strong>
               <small className="tm-muted">
-                TNS {kpi.setup_tns_ps !== null ? `${kpi.setup_tns_ps.toFixed(0)} ps` : '—'} · NVP {kpi.setup_nvp.toLocaleString()}
+                TNS {formatSignoffSlack(sR2r.cell?.tns, 'setup_r2r', unitMode, { compactTns: true, showUnit: true })} · NVP {sR2r.cell?.nvp !== null && sR2r.cell?.nvp !== undefined ? sR2r.cell.nvp.toLocaleString() : '—'}
               </small>
             </div>
             <div className="tm-kpi-card">
-              <span className="tm-kpi-lbl">Hold WNS / NVP</span>
-              <strong className={(kpi.hold_wns_ps ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}>
-                {kpi.hold_wns_ps !== null ? `${kpi.hold_wns_ps.toFixed(1)} ps` : '—'}
+              <span className="tm-kpi-lbl">
+                setup(io) <em className="tm-kpi-src">{sIo.isUniq ? 'Total(uniq)' : 'Total'}</em>
+              </span>
+              <strong className={(sIo.cell?.wns ?? 0) < -50 ? 'tm-val-crit' : (sIo.cell?.wns ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}>
+                {formatSignoffSlack(sIo.cell?.wns, 'setup_io', unitMode, { showUnit: true })}
               </strong>
               <small className="tm-muted">
-                TNS {kpi.hold_tns_ps !== null ? `${kpi.hold_tns_ps.toFixed(0)} ps` : '—'} · NVP {kpi.hold_nvp.toLocaleString()}
+                TNS {formatSignoffSlack(sIo.cell?.tns, 'setup_io', unitMode, { compactTns: true, showUnit: true })} · NVP {sIo.cell?.nvp !== null && sIo.cell?.nvp !== undefined ? sIo.cell.nvp.toLocaleString() : '—'}
               </small>
             </div>
             <div className="tm-kpi-card">
-              <span className="tm-kpi-lbl">{t('유효 주파수 (Eff / Target)')}</span>
-              <strong>
-                {kpi.effective_freq_mhz ? `${kpi.effective_freq_mhz} MHz` : '—'}
+              <span className="tm-kpi-lbl">
+                hold(r2r / io) <em className="tm-kpi-src">{hR2r.isUniq || hIo.isUniq ? 'Total(uniq)' : 'Total'}</em>
+              </span>
+              <strong className={(holdWorstWns ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}>
+                {formatSignoffSlack(holdWorstWns, 'hold_r2r', unitMode, { showUnit: true })}
               </strong>
               <small className="tm-muted">
-                {t('목표 {{targetFreqMhz}} · {{scenarioCount}} 시나리오', { targetFreqMhz: kpi.target_freq_mhz ? `${kpi.target_freq_mhz} MHz` : t('미지정'), scenarioCount: kpi.scenario_count })}
+                r2r NVP {hR2r.cell?.nvp ?? '—'} · io NVP {hIo.cell?.nvp ?? '—'} ({t('합 {{count}}', { count: holdNvpTotal.toLocaleString() })})
               </small>
             </div>
             <div className="tm-kpi-card">
-              <span className="tm-kpi-lbl">DRV (Tran / Cap / FO / MPW)</span>
-              <strong className={kpi.drv_total_count > 0 ? 'tm-val-warn' : 'tm-val-ok'}>
-                {t('{{count}}건', { count: kpi.drv_total_count.toLocaleString() })}
+              <span className="tm-kpi-lbl">
+                MTTV · Cap · CPC · gnoise <em className="tm-kpi-src">{detail.signoff_summary?.uniq_source !== 'unavailable' ? 'Total(uniq)' : 'Total'}</em>
+              </span>
+              <strong className={drvSiTotalNvp > 0 ? 'tm-val-warn' : 'tm-val-ok'}>
+                {t('{{count}}건', { count: drvSiTotalNvp.toLocaleString() })}
               </strong>
               <small className="tm-muted">
-                Tran {kpi.drv_tran_count} · Cap {kpi.drv_cap_count} · FO {kpi.drv_fanout_count} · MPW {kpi.mpw_count}
+                clk {clkMttv.cell?.nvp ?? '—'} · data {dataMttv.cell?.nvp ?? '—'} · cap {maxCap.cell?.nvp ?? '—'} · cpc {cpc.cell?.nvp ?? '—'} · gn {gnoise.cell?.nvp ?? '—'}
               </small>
             </div>
             <div className="tm-kpi-card">
               <span className="tm-kpi-lbl">{t('목표 Spec 판정')}</span>
               <strong className={detail.spec_eval.status === 'PASS' ? 'tm-val-ok' : 'tm-val-crit'}>
                 {detail.spec_eval.status === 'PASS' ? (
-                  <span className="tm-inline-icon"><CheckCircle2 size={18} /> PASS</span>
+                  <span className="tm-inline-icon"><CheckCircle2 size={17} /> PASS</span>
                 ) : (
-                  <span className="tm-inline-icon"><AlertTriangle size={18} /> FAIL</span>
+                  <span className="tm-inline-icon"><AlertTriangle size={17} /> FAIL</span>
                 )}
               </strong>
               <small className="tm-muted">
-                {t('{{toolName}} {{toolVersion}} · 위반 항목 {{count}}건', { toolName: detail.tool_name, toolVersion: detail.tool_version || '', count: detail.spec_eval.violations.length })}
+                {t('{{count}}개 Mode×Corner · {{toolName}}', { count: detail.signoff_summary?.rows.length ?? kpi.scenario_count, toolName: detail.tool_name })}
               </small>
             </div>
           </section>
 
           <nav className="tm-tabs" aria-label={t('Timing 분석 탭')}>
             <button type="button" className={`tm-tab${activeTab === 'qor' ? ' is-active' : ''}`} onClick={() => setActiveTab('qor')}>
-              {t('QoR · 시나리오 매트릭스')}
+              {t('Overall · Signoff 요약표')}
             </button>
             <button type="button" className={`tm-tab${activeTab === 'endpoints' ? ' is-active' : ''}`} onClick={() => setActiveTab('endpoints')}>
               {t('위반 엔드포인트 · Path Trace ({{endpointCount}})', { endpointCount: detail.timing_pack?.endpoint_count ?? 0 })}
             </button>
             <button type="button" className={`tm-tab${activeTab === 'trend' ? ' is-active' : ''}`} onClick={() => setActiveTab('trend')}>
-              {t('Stage · ECO 추이 & PPA Diff ({{blockVersionCount}})', { blockVersionCount: blockVersions.length })}
+              {t('추이 · Total(uniq) & ECO Diff ({{blockVersionCount}})', { blockVersionCount: blockVersions.length })}
             </button>
           </nav>
 
           {activeTab === 'qor' && (
             <TimingQorMatrix
               detail={detail}
-              onSelectScenarioGroup={(sc, ct, pg) => {
-                setEpJumpFilter({ scenario: sc, checkType: ct, pathGroup: pg })
-                setLoadedScope(sc === 'ALL' ? (hasEnvelopeParts(detail.timing_pack) ? 'envelope' : 'all') : sc)
+              unitMode={unitMode}
+              onUnitModeChange={setUnitMode}
+              onSelectScenarioGroup={(sc, ct, pg, pathFilter) => {
+                setEpJumpFilter({ scenario: sc, checkType: ct, pathGroup: pg, pathClass: pathFilter || 'all' })
+                setLoadedScope(
+                  sc === '__ALL_WORST__'
+                    ? (hasEnvelopeParts(detail.timing_pack) ? 'envelope' : 'all')
+                    : sc === 'ALL'
+                      ? (hasEnvelopeParts(detail.timing_pack) ? 'envelope' : 'all')
+                      : sc,
+                )
                 setActiveTab('endpoints')
               }}
               onOpenFloorplan={opts => openInFloorplan(opts)}
@@ -618,6 +753,7 @@ export default function TimingPage() {
               initialScenario={epJumpFilter.scenario}
               initialCheckType={epJumpFilter.checkType}
               initialPathGroup={epJumpFilter.pathGroup}
+              initialPathClass={epJumpFilter.pathClass}
               initialEndpoint={epJumpFilter.endpoint}
               initialViolOnly={epJumpFilter.violOnly}
               initialQuery={epJumpFilter.query}
@@ -637,6 +773,9 @@ export default function TimingPage() {
               versions={blockVersions}
               currentId={selectedVersionId}
               baselineId={baselineVersionId}
+              unitMode={unitMode}
+              onUnitModeChange={setUnitMode}
+              onSelectVersion={handleVersionSelect}
               onSelectBaseline={setBaselineVersionId}
               currentPack={currentPack}
               baselinePack={baselinePack}

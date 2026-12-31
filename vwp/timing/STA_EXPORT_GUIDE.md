@@ -63,7 +63,8 @@ atlas_sta_out/
   <mode>/
     <corner>/
       meta.json      # scenario/mode/corner/pvt/rc/time_unit/파일 포인터
-      qor.tsv        # 전 Path Group WNS/TNS/NVP + DRV 요약
+      qor.tsv        # 전 Path Group setup/hold + clk_mttv/data_mttv/max_cap/cpc/gnoise (WNS/TNS/NVP)
+      violators.tsv  # clk_mttv/data_mttv/max_cap/cpc/gnoise 핀별 위반 목록 (교차 시나리오 Total(uniq) 산출용)
       qor.rpt        # 원본 report_qor (참고용)
       setup.rpt.gz   # full_clock_expanded Setup 전체 (Launch + Data + Capture)
       hold.rpt.gz    # full_clock_expanded Hold 전체 (Launch + Data + Capture)
@@ -104,7 +105,7 @@ bin/timing \
 
 | 분류 | 옵션 | 기본값 / 설명 |
 |---|---|---|
-| 입력 소스 | `--sta-dir`, `--qor-csv`, `--endpoints-csv`, `--paths-jsonl`, `--qor-report`, `--timing-report` | 모두 반복 지정 가능(`--qor-report`/`--timing-report`는 `SCENARIO=path` 지원) |
+| 입력 소스 | `--sta-dir`, `--summary-csv`, `--qor-csv`, `--endpoints-csv`, `--paths-jsonl`, `--qor-report`, `--timing-report` | 모두 반복 지정 가능(`--summary-csv`는 9개 대분류×WNS/TNS/NVP 및 `Total`/`Total(uniq)` 포함 광폭 CSV/TSV 직접 업로드, `--qor-report`/`--timing-report`는 `SCENARIO=path` 지원) |
 | 도구·단위 | `--tool`, `--tool-version`, `--time-unit ps\|ns` | `--tool primetime`, `--time-unit ps` |
 | 파싱·팩 형식 | `--workers`, `--max-traces`, `--pack-version 2\|1`, `--out-pack`, `--dry-run` | `--max-traces 50000`, `--pack-version 2`(`DATIM2` CAS 기본, `1`=`DATIM1` 레거시) |
 | 역델타·CAS 캐시 | `--[no-]reverse-delta`, `--reverse-delta-stride`, `--cas-cache-dir`, `--no-cas-cache` | `--reverse-delta` 기본 활성, 로컬 L0 CAS 디스크 캐시 제어 |

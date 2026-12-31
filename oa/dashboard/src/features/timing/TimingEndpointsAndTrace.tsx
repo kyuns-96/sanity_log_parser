@@ -5,12 +5,13 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import type {
-  DecodedTimingEndpoint,
-  DecodedTimingPack,
-  DecodedTimingStage,
-  TimingCheckType,
-  TimingSdcSnippet,
+import {
+  isIoEndpoint,
+  type DecodedTimingEndpoint,
+  type DecodedTimingPack,
+  type DecodedTimingStage,
+  type TimingCheckType,
+  type TimingSdcSnippet,
 } from './types'
 import { useTranslation } from 'react-i18next'
 import { dataText } from '@/lib/dataText'
@@ -87,6 +88,7 @@ export function TimingEndpointsAndTrace({
   initialScenario,
   initialCheckType,
   initialPathGroup,
+  initialPathClass,
   initialEndpoint,
   initialViolOnly,
   initialQuery,
@@ -106,6 +108,7 @@ export function TimingEndpointsAndTrace({
   initialScenario?: string
   initialCheckType?: TimingCheckType | 'all'
   initialPathGroup?: string
+  initialPathClass?: 'all' | 'io' | 'r2r'
   initialEndpoint?: string
   initialViolOnly?: boolean
   initialQuery?: string
@@ -119,6 +122,7 @@ export function TimingEndpointsAndTrace({
   const [scenario, setScenario] = useState(initialScenario || (hasEnvelope ? '__ALL_WORST__' : 'ALL'))
   const [checkType, setCheckType] = useState<string>(initialCheckType || 'all')
   const [pathGroup, setPathGroup] = useState(initialPathGroup || 'ALL')
+  const [pathClass, setPathClass] = useState<'all' | 'io' | 'r2r'>(initialPathClass || 'all')
   const [violOnly, setViolOnly] = useState(initialViolOnly ?? true)
   const [query, setQuery] = useState(initialQuery ?? '')
   const [page, setPage] = useState(0)
@@ -139,13 +143,14 @@ export function TimingEndpointsAndTrace({
     if (initialScenario) setScenario(initialScenario)
     if (initialCheckType) setCheckType(initialCheckType)
     if (initialPathGroup) setPathGroup(initialPathGroup)
+    if (initialPathClass) setPathClass(initialPathClass)
     if (initialEndpoint) setPendingEndpoint(initialEndpoint)
     if (typeof initialViolOnly === 'boolean') setViolOnly(initialViolOnly)
     if (typeof initialQuery === 'string') setQuery(initialQuery)
     if (typeof initialShowLaunchClk === 'boolean') setShowLaunchClk(initialShowLaunchClk)
     if (typeof initialShowCaptureClk === 'boolean') setShowCaptureClk(initialShowCaptureClk)
     setPage(0)
-  }, [initialScenario, initialCheckType, initialPathGroup, initialEndpoint, initialViolOnly, initialQuery, initialShowLaunchClk, initialShowCaptureClk])
+  }, [initialScenario, initialCheckType, initialPathGroup, initialPathClass, initialEndpoint, initialViolOnly, initialQuery, initialShowLaunchClk, initialShowCaptureClk])
 
   const scenarioOptions = availableScenarios.length > 0 ? availableScenarios : (pack?.scenarios || [])
 
@@ -157,13 +162,18 @@ export function TimingEndpointsAndTrace({
       if (scenario !== 'ALL' && scenario !== '__ALL_WORST__' && ep.scenario !== scenario) return false
       if (checkType !== 'all' && ep.check_type !== checkType) return false
       if (pathGroup !== 'ALL' && ep.path_group !== pathGroup) return false
+      if (pathClass !== 'all') {
+        const io = isIoEndpoint(ep.path_group, ep.startpoint, ep.endpoint)
+        if (pathClass === 'io' && !io) return false
+        if (pathClass === 'r2r' && io) return false
+      }
       if (needle) {
         const hay = `${ep.endpoint} ${ep.startpoint} ${ep.launch_clock} ${ep.capture_clock} ${ep.path_group} ${ep.scenario}`.toLowerCase()
         if (!hay.includes(needle)) return false
       }
       return true
     })
-  }, [pack, scenario, checkType, pathGroup, violOnly, query])
+  }, [pack, scenario, checkType, pathGroup, pathClass, violOnly, query])
 
   useEffect(() => {
     setPage(0)
@@ -331,6 +341,11 @@ export function TimingEndpointsAndTrace({
           <select className="tm-select" value={checkType} onChange={e => setCheckType(e.target.value)} aria-label={t('체크 타입')}>
             <option value="all">Setup + Hold</option>
             {pack.checkTypes.map(c => <option key={c} value={c}>{c.toUpperCase()}</option>)}
+          </select>
+          <select className="tm-select" value={pathClass} onChange={e => setPathClass(e.target.value as 'all' | 'io' | 'r2r')} aria-label={t('IO / R2R 분류')}>
+            <option value="all">{t('전체 (IO + R2R)')}</option>
+            <option value="r2r">R2R</option>
+            <option value="io">IO</option>
           </select>
           <select className="tm-select" value={pathGroup} onChange={e => setPathGroup(e.target.value)} aria-label={t('패스 그룹')}>
             <option value="ALL">{t('전체 그룹')}</option>

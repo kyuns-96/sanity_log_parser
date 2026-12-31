@@ -47,9 +47,11 @@ from common.floorplan.cas_delta import (
 from common.floorplan.net_route_pack import pack_cas_chunk_batch, unpack_cas_chunk_batch
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
 from common.timing import (
+    SignoffSummaryTable,
     TimingDrvSummary,
     TimingPathGroupQor,
     aggregate_timing_kpis,
+    build_signoff_summary,
     is_datim2_manifest,
     unpack_timing_pack_header,
     unpack_timing_pack_v2_manifest,
@@ -82,6 +84,7 @@ class TimingSummaryIngestInput(_ScopeBase):
     time_unit: Literal["ps", "ns"] = "ps"
     qor_rows: list[TimingPathGroupQor] = Field(default_factory=list, max_length=20000)
     drv_rows: list[TimingDrvSummary] = Field(default_factory=list, max_length=2000)
+    signoff_summary: SignoffSummaryTable | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -91,6 +94,7 @@ class TimingPackIngestInput(_ScopeBase):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     qor_rows: list[TimingPathGroupQor] | None = Field(default=None, max_length=20000)
     drv_rows: list[TimingDrvSummary] | None = Field(default=None, max_length=2000)
+    signoff_summary: SignoffSummaryTable | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     rev_chain_len: int = Field(default=0, ge=0, le=64)
 
@@ -139,6 +143,7 @@ def _upsert_timing_summary(
     timing_pack_meta: dict[str, Any] | None,
     extra_meta: dict[str, Any],
     actor: str,
+    signoff_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     tm_key = _timing_version_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
     advisory_lock(conn, tm_key)
@@ -148,8 +153,23 @@ def _upsert_timing_summary(
     eff_qor = qor_rows if qor_rows is not None else list(prev_p.get("qor_rows") or [])
     eff_drv = drv_rows if drv_rows is not None else list(prev_p.get("drv_rows") or [])
     eff_pack = timing_pack_meta if timing_pack_meta is not None else prev_p.get("timing_pack")
+    merged_meta = {**(prev_p.get("metadata") or {}), **(extra_meta or {})}
+    scenario_meta = merged_meta.get("scenario_meta") if isinstance(merged_meta.get("scenario_meta"), dict) else None
+    eff_signoff_in = signoff_summary if signoff_summary is not None else prev_p.get("signoff_summary")
+    signoff_tbl = build_signoff_summary(
+        eff_qor,
+        eff_drv,
+        scenario_meta=scenario_meta,
+        explicit_signoff=eff_signoff_in,
+    )
+    eff_signoff_dict = signoff_tbl.model_dump(mode="python")
 
-    kpi = aggregate_timing_kpis(eff_qor, eff_drv)
+    kpi = aggregate_timing_kpis(
+        eff_qor,
+        eff_drv,
+        scenario_meta=scenario_meta,
+        signoff_summary=signoff_tbl,
+    )
     stage = scope["stage"]
     fp_ver_tag = format_catalog_fp_ver(
         net_ver=scope["net_ver"],
@@ -181,10 +201,11 @@ def _upsert_timing_summary(
         "tool_name": tool_name,
         "tool_version": tool_version,
         "kpi": kpi,
+        "signoff_summary": eff_signoff_dict,
         "qor_rows": eff_qor,
         "drv_rows": eff_drv,
         "timing_pack": eff_pack,
-        "metadata": {**(prev_p.get("metadata") or {}), **(extra_meta or {})},
+        "metadata": merged_meta,
     }
 
     if existing is not None:
@@ -230,9 +251,9 @@ def ingest_timing_summary(
     body: TimingSummaryIngestInput,
     actor: str,
 ) -> dict[str, Any]:
-    """Validate and persist Tier 1 Timing QoR/DRV summary (Zero-DDL)."""
-    if not body.qor_rows and not body.drv_rows:
-        raise DomainError("At least one QoR row or DRV row is required.", code="invalid_timing_input", status_code=422)
+    """Validate and persist Tier 1 Timing QoR/DRV/Signoff summary (Zero-DDL)."""
+    if not body.qor_rows and not body.drv_rows and body.signoff_summary is None:
+        raise DomainError("At least one QoR row, DRV row, or signoff summary is required.", code="invalid_timing_input", status_code=422)
     scope = resolve_floorplan_scope(
         db,
         project=body.project,
@@ -254,6 +275,7 @@ def ingest_timing_summary(
     )
     qor_dicts = [r.model_dump(mode="python") for r in body.qor_rows]
     drv_dicts = [r.model_dump(mode="python") for r in body.drv_rows]
+    signoff_dict = body.signoff_summary.model_dump(mode="python") if body.signoff_summary is not None else None
     with db.connect() as conn:
         return _upsert_timing_summary(
             db,
@@ -266,6 +288,7 @@ def ingest_timing_summary(
             timing_pack_meta=None,
             extra_meta=body.metadata,
             actor=actor,
+            signoff_summary=signoff_dict,
         )
 
 
@@ -849,6 +872,7 @@ def ingest_timing_pack(
 
         qor_dicts = [r.model_dump(mode="python") for r in body.qor_rows] if body.qor_rows is not None else None
         drv_dicts = [r.model_dump(mode="python") for r in body.drv_rows] if body.drv_rows is not None else None
+        signoff_dict = body.signoff_summary.model_dump(mode="python") if body.signoff_summary is not None else None
         return _upsert_timing_summary(
             db,
             conn,
@@ -860,6 +884,7 @@ def ingest_timing_pack(
             timing_pack_meta=pack_ref,
             extra_meta=body.metadata,
             actor=actor,
+            signoff_summary=signoff_dict,
         )
 
 

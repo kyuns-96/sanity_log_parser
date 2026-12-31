@@ -21,19 +21,23 @@ from common.area_power.jsonutil import digest, dumps
 from common.design_steps import design_step_order
 from oa.common_artifacts import read_authorized_artifact_binary
 from common.timing import (
+    SignoffSummaryTable,
     TimingDrvSummary,
     TimingEndpointRow,
     TimingPathGroupQor,
     TimingPathTrace,
     TimingSpecInput,
     build_qor_from_endpoints,
+    build_signoff_summary,
     encode_timing_pack,
     evaluate_timing_spec,
+    is_wide_signoff_csv,
     parse_endpoints_csv,
     parse_native_report_qor,
     parse_native_report_timing,
     parse_paths_jsonl,
     parse_qor_csv,
+    parse_signoff_summary_csv,
 )
 from common.timing.ingest import (
     TimingPackIngestInput,
@@ -51,6 +55,33 @@ def _iso(val: Any) -> str | None:
 
 def _tm_spec_dedupe_key(project_id: UUID, block_id: UUID) -> bytes:
     return digest(dumps(["tm_spec", str(project_id), str(block_id)]))
+
+
+def _resolve_signoff_and_kpi(p: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Ensure every tm_summary record (including legacy rows) exposes signoff_summary and signoff_* KPIs."""
+    kpi = dict(p.get("kpi") or {})
+    meta = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
+    scenario_meta = meta.get("scenario_meta") if isinstance(meta.get("scenario_meta"), dict) else None
+    stored_signoff = p.get("signoff_summary")
+    if isinstance(stored_signoff, dict) and "rows" in stored_signoff:
+        signoff_dict = stored_signoff
+    else:
+        signoff_tbl = build_signoff_summary(
+            p.get("qor_rows") or [],
+            p.get("drv_rows") or [],
+            scenario_meta=scenario_meta,
+        )
+        signoff_dict = signoff_tbl.model_dump(mode="python")
+
+    if "signoff_total" not in kpi:
+        kpi["signoff_total"] = signoff_dict.get("total") or {}
+    if "signoff_total_uniq" not in kpi:
+        kpi["signoff_total_uniq"] = signoff_dict.get("total_uniq") or {}
+    if "signoff_uniq_source" not in kpi:
+        kpi["signoff_uniq_source"] = signoff_dict.get("uniq_source") or "unavailable"
+    if "signoff_units" not in kpi:
+        kpi["signoff_units"] = signoff_dict.get("units") or {}
+    return signoff_dict, kpi
 
 
 def get_timing_workspace(
@@ -146,7 +177,7 @@ def get_timing_workspace(
         p = tr.get("payload") or {}
         bid = str(tr["block_id"]) if tr.get("block_id") else ""
         vid = str(tr["version_id"]) if tr.get("version_id") else ""
-        kpi = p.get("kpi") or {}
+        _, kpi = _resolve_signoff_and_kpi(p)
         spec_entry = spec_by_block.get(bid)
         spec_eval = evaluate_timing_spec(kpi, spec_entry["spec"] if spec_entry else None)
         versions.append({
@@ -212,7 +243,7 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
                 (row["project_id"], bid),
             ).fetchone()
     p = row.get("payload") or {}
-    kpi = p.get("kpi") or {}
+    signoff_summary, kpi = _resolve_signoff_and_kpi(p)
     spec_payload = (spec_row.get("payload") or {}) if spec_row else None
     return {
         "id": str(row["id"]),
@@ -231,6 +262,7 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
         "tool_name": p.get("tool_name") or "primetime",
         "tool_version": p.get("tool_version"),
         "kpi": kpi,
+        "signoff_summary": signoff_summary,
         "spec": spec_payload,
         "spec_eval": evaluate_timing_spec(kpi, spec_payload),
         "qor_rows": p.get("qor_rows") or [],
@@ -407,6 +439,7 @@ class TimingWebUploadInput(BaseModel):
     register_version: bool = False
     tool_name: str = Field(default="primetime", min_length=1, max_length=100)
     time_unit: Literal["ps", "ns"] = "ps"
+    summary_csv: str | None = None
     qor_csv: str | None = None
     qor_report_text: str | None = None
     endpoints_csv: str | None = None
@@ -499,11 +532,18 @@ def ingest_timing_web_upload(
     drv_rows: list[TimingDrvSummary] = []
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
+    explicit_signoff: SignoffSummaryTable | None = None
 
+    if body.summary_csv:
+        explicit_signoff = parse_signoff_summary_csv(body.summary_csv.encode("utf-8"), default_unit=body.time_unit)
     if body.qor_csv:
-        q, d = parse_qor_csv(body.qor_csv.encode("utf-8"), default_unit=body.time_unit)
-        qor_rows.extend(q)
-        drv_rows.extend(d)
+        qor_bytes = body.qor_csv.encode("utf-8")
+        if explicit_signoff is None and is_wide_signoff_csv(qor_bytes):
+            explicit_signoff = parse_signoff_summary_csv(qor_bytes, default_unit=body.time_unit)
+        else:
+            q, d = parse_qor_csv(qor_bytes, default_unit=body.time_unit)
+            qor_rows.extend(q)
+            drv_rows.extend(d)
     if body.qor_report_text:
         q, d = parse_native_report_qor(body.qor_report_text, scenario=body.scenario, time_unit=body.time_unit)
         qor_rows.extend(q)
@@ -521,8 +561,15 @@ def ingest_timing_web_upload(
 
     if not qor_rows and endpoints:
         qor_rows = build_qor_from_endpoints(endpoints)
-    if not qor_rows and not drv_rows and not endpoints and not traces:
+    if not qor_rows and not drv_rows and not endpoints and not traces and explicit_signoff is None:
         raise DomainError("No valid timing data found in upload.", code="invalid_timing_input", status_code=422)
+
+    signoff_summary = build_signoff_summary(
+        qor_rows,
+        drv_rows,
+        endpoints,
+        explicit_signoff=explicit_signoff,
+    )
 
     scope_kwargs = {
         "project": canonical_project,
@@ -545,6 +592,7 @@ def ingest_timing_web_upload(
             sha256=pack_sha,
             qor_rows=qor_rows,
             drv_rows=drv_rows,
+            signoff_summary=signoff_summary,
         )
         return ingest_timing_pack(raw_db, settings, pack_bytes, f"{body.block}_web.datim", req, actor)
     req_sum = TimingSummaryIngestInput(
@@ -552,6 +600,7 @@ def ingest_timing_web_upload(
         time_unit="ps",
         qor_rows=qor_rows,
         drv_rows=drv_rows,
+        signoff_summary=signoff_summary,
     )
     return ingest_timing_summary(raw_db, settings, req_sum, actor)
 

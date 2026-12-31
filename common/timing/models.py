@@ -1,11 +1,13 @@
-"""Canonical Pydantic contracts for Timing / STA QoR, Endpoints, Path Traces, and Target Specs.
+"""Canonical Pydantic contracts for Timing / STA QoR, Signoff Summary Matrix, Endpoints, Path Traces, and Target Specs.
 
 Zero-DDL storage contracts:
-- Tier 1 QoR summary & target specs live in `di_area_power_tracking_record` (`tm_summary`, `tm_spec`).
-- Tier 2/3 binary packs (`DATIM1`) live in `di_design_artifact` (`artifact_kind='timing_map'`).
+- Tier 1 QoR summary, 9-category Signoff Matrix (`Total` + `Total(uniq)`), & target specs live in
+  `di_area_power_tracking_record` (`tm_summary`, `tm_spec`).
+- Tier 2/3 binary packs (`DATIM1`/`DATIM2`) live in `di_design_artifact` (`artifact_kind='timing_map'`).
 """
 from __future__ import annotations
 
+import math
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,6 +22,15 @@ CheckType = Literal[
     "drv_fanout",
     "mpw",
     "clock_gating",
+    "setup_io",
+    "setup_r2r",
+    "hold_io",
+    "hold_r2r",
+    "clk_mttv",
+    "data_mttv",
+    "max_cap",
+    "cpc",
+    "gnoise",
 ]
 
 ALLOWED_CHECK_TYPES: tuple[str, ...] = (
@@ -32,7 +43,64 @@ ALLOWED_CHECK_TYPES: tuple[str, ...] = (
     "drv_fanout",
     "mpw",
     "clock_gating",
+    "setup_io",
+    "setup_r2r",
+    "hold_io",
+    "hold_r2r",
+    "clk_mttv",
+    "data_mttv",
+    "max_cap",
+    "cpc",
+    "gnoise",
 )
+
+SignoffCategoryKey = Literal[
+    "setup_io",
+    "setup_r2r",
+    "hold_io",
+    "hold_r2r",
+    "clk_mttv",
+    "data_mttv",
+    "max_cap",
+    "cpc",
+    "gnoise",
+]
+
+SIGNOFF_CATEGORY_KEYS: tuple[SignoffCategoryKey, ...] = (
+    "setup_io",
+    "setup_r2r",
+    "hold_io",
+    "hold_r2r",
+    "clk_mttv",
+    "data_mttv",
+    "max_cap",
+    "cpc",
+    "gnoise",
+)
+
+SIGNOFF_CATEGORY_LABELS: dict[str, str] = {
+    "setup_io": "setup(io)",
+    "setup_r2r": "setup(r2r)",
+    "hold_io": "hold(io)",
+    "hold_r2r": "hold(r2r)",
+    "clk_mttv": "clk_mttv",
+    "data_mttv": "data_mttv",
+    "max_cap": "max_cap",
+    "cpc": "cpc",
+    "gnoise": "gnoise",
+}
+
+SIGNOFF_CATEGORY_DEFAULT_UNITS: dict[str, str] = {
+    "setup_io": "ps",
+    "setup_r2r": "ps",
+    "hold_io": "ps",
+    "hold_r2r": "ps",
+    "clk_mttv": "ps",
+    "data_mttv": "ps",
+    "max_cap": "fF",
+    "cpc": "ps",
+    "gnoise": "mV",
+}
 
 SLACK_HISTOGRAM_LABELS: tuple[str, ...] = (
     "0..-10ps",
@@ -46,6 +114,60 @@ SLACK_HISTOGRAM_LABELS: tuple[str, ...] = (
 
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class SignoffCellMetric(_StrictModel):
+    """WNS / TNS / NVP triplet for one signoff category cell."""
+
+    wns: float | None = None
+    tns: float | None = None
+    nvp: int | None = Field(default=None, ge=0)
+
+    @field_validator("wns", "tns")
+    @classmethod
+    def _finite_opt(cls, v: float | None) -> float | None:
+        if v is None:
+            return None
+        if not math.isfinite(v):
+            raise ValueError("Signoff timing metric must be finite.")
+        return round(float(v), 3)
+
+
+class SignoffRow(_StrictModel):
+    """One (mode, corner) scenario row in the 9-category STA Signoff Summary Matrix."""
+
+    scenario: str = Field(min_length=1, max_length=200)
+    mode: str = Field(min_length=1, max_length=100)
+    corner: str = Field(min_length=1, max_length=160)
+    pvt: str | None = Field(default=None, max_length=160)
+    rc: str | None = Field(default=None, max_length=100)
+    metrics: dict[SignoffCategoryKey, SignoffCellMetric] = Field(default_factory=dict)
+
+
+class SignoffSummaryTable(_StrictModel):
+    """Complete Overall STA Signoff Table: Mode x Corner rows + Total + Total(uniq)."""
+
+    rows: list[SignoffRow] = Field(default_factory=list, max_length=5000)
+    total: dict[SignoffCategoryKey, SignoffCellMetric] = Field(default_factory=dict)
+    total_uniq: dict[SignoffCategoryKey, SignoffCellMetric] = Field(default_factory=dict)
+    uniq_source: Literal["explicit", "computed_endpoints", "unavailable"] = "unavailable"
+    units: dict[SignoffCategoryKey, str] = Field(default_factory=dict)
+
+
+class TimingViolatorPoint(_StrictModel):
+    """Lightweight per-endpoint/pin violation record used to compute exact cross-scenario Total(uniq)."""
+
+    scenario: str = Field(min_length=1, max_length=200)
+    category: SignoffCategoryKey
+    endpoint: str = Field(min_length=1, max_length=1024)
+    slack: float
+
+    @field_validator("slack")
+    @classmethod
+    def _finite_slack(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("Violator slack must be finite.")
+        return round(float(v), 3)
 
 
 class TimingPathGroupQor(_StrictModel):
@@ -67,7 +189,6 @@ class TimingPathGroupQor(_StrictModel):
     @field_validator("wns_ps", "tns_ps")
     @classmethod
     def _finite_ps(cls, v: float) -> float:
-        import math
         if not math.isfinite(v):
             raise ValueError("Timing metric must be finite.")
         return round(float(v), 3)
