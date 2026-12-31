@@ -12,6 +12,21 @@ const choices = [
   { value: 'dark', get label() { return i18n.t('다크 모드') }, icon: Moon },
 ] as const
 
+/** The theme choices, for any open dropdown menu. */
+export function ColorModeChoices() {
+  const { t } = useTranslation()
+  const { preference } = useSyncExternalStore(subscribeColorMode, getColorMode)
+  return <>
+    <DropdownMenu.Label className="color-mode-label">{t('화면 테마')}</DropdownMenu.Label>
+    <DropdownMenu.RadioGroup value={preference} onValueChange={value => setColorMode(value as ColorMode)}>
+      {choices.map(({ value, label, icon: ChoiceIcon }) => <DropdownMenu.RadioItem className="color-mode-option" key={value} value={value}>
+        <ChoiceIcon size={16} aria-hidden="true" /><span>{label}</span>
+        <DropdownMenu.ItemIndicator className="color-mode-selected"><Check size={15} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+      </DropdownMenu.RadioItem>)}
+    </DropdownMenu.RadioGroup>
+  </>
+}
+
 export function ColorModeControl() {
   const { t } = useTranslation()
   const { preference, resolved } = useSyncExternalStore(subscribeColorMode, getColorMode)
@@ -24,13 +39,7 @@ export function ColorModeControl() {
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <DropdownMenu.Content className="color-mode-menu" align="end" sideOffset={7} collisionPadding={12}>
-        <DropdownMenu.Label className="color-mode-label">{t('화면 테마')}</DropdownMenu.Label>
-        <DropdownMenu.RadioGroup value={preference} onValueChange={value => setColorMode(value as ColorMode)}>
-          {choices.map(({ value, label, icon: ChoiceIcon }) => <DropdownMenu.RadioItem className="color-mode-option" key={value} value={value}>
-            <ChoiceIcon size={16} aria-hidden="true" /><span>{label}</span>
-            <DropdownMenu.ItemIndicator className="color-mode-selected"><Check size={15} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-          </DropdownMenu.RadioItem>)}
-        </DropdownMenu.RadioGroup>
+        <ColorModeChoices />
       </DropdownMenu.Content>
     </DropdownMenu.Portal>
   </DropdownMenu.Root>
