@@ -148,7 +148,6 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
   cellOpacity,
   handlersRef,
 }: HardMacrosSvgLayerProps) {
-  const { t } = useTranslation()
   const px = (n: number) => n * k
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
   const clipW = clipRect.x1 - clipRect.x0

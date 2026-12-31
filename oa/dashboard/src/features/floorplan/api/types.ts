@@ -9,7 +9,6 @@ import type { DensityMapMode } from '../densityMap'
 import type { DesignStep } from '../designSteps'
 import type { ChecklistCopiedFrom, DataChainGroupRule } from '../checklistReuse'
 import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
-import i18n from '@/lib/i18n'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 

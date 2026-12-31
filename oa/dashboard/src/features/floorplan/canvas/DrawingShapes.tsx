@@ -1,6 +1,5 @@
 import { memo } from 'react'
 import type { DrawingShape } from '../topDrawing'
-import { useTranslation } from 'react-i18next'
 
 /** Path data of a page shape, flipped to SVG's downward y. */
 export function shapePath(shape: DrawingShape, pageHeight: number): string {
@@ -62,7 +61,6 @@ export const DrawingShapes = memo(function DrawingShapes({ shapes, pageHeight, o
   pageHeight: number
   outline?: boolean
 }) {
-  const { t } = useTranslation()
   return (
     <g className={outline ? 'fp-drw-outline' : 'fp-drw-shapes'} pointerEvents="none">
       {shapes.map(s => (
