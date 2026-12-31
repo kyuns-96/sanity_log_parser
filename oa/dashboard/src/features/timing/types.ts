@@ -8,6 +8,142 @@ export type TimingCheckType =
   | 'drv_fanout'
   | 'mpw'
   | 'clock_gating'
+  | 'setup_io'
+  | 'setup_r2r'
+  | 'hold_io'
+  | 'hold_r2r'
+  | 'clk_mttv'
+  | 'data_mttv'
+  | 'max_cap'
+  | 'cpc'
+  | 'gnoise'
+  | 'min_pulse'
+
+export type SignoffCategoryKey =
+  | 'setup_io'
+  | 'setup_r2r'
+  | 'hold_io'
+  | 'hold_r2r'
+  | 'clk_mttv'
+  | 'data_mttv'
+  | 'max_cap'
+  | 'cpc'
+  | 'gnoise'
+  | 'min_pulse'
+
+export type TimingUnitMode = 'ps' | 'ns'
+
+export interface SignoffCategorySpec {
+  key: SignoffCategoryKey
+  label: string
+  group: 'timing' | 'drv' | 'clock_si'
+  kind: 'time' | 'cap' | 'voltage'
+  /** Matching check type for drilling into Endpoints tab (null for non-path DRV/SI checks). */
+  endpointCheck: 'setup' | 'hold' | null
+  endpointPathFilter: 'io' | 'r2r' | null
+}
+
+export const SIGNOFF_CATEGORIES: readonly SignoffCategorySpec[] = [
+  { key: 'setup_io', label: 'setup(io)', group: 'timing', kind: 'time', endpointCheck: 'setup', endpointPathFilter: 'io' },
+  { key: 'setup_r2r', label: 'setup(r2r)', group: 'timing', kind: 'time', endpointCheck: 'setup', endpointPathFilter: 'r2r' },
+  { key: 'hold_io', label: 'hold(io)', group: 'timing', kind: 'time', endpointCheck: 'hold', endpointPathFilter: 'io' },
+  { key: 'hold_r2r', label: 'hold(r2r)', group: 'timing', kind: 'time', endpointCheck: 'hold', endpointPathFilter: 'r2r' },
+  { key: 'clk_mttv', label: 'clk_mttv', group: 'drv', kind: 'time', endpointCheck: null, endpointPathFilter: null },
+  { key: 'data_mttv', label: 'data_mttv', group: 'drv', kind: 'time', endpointCheck: null, endpointPathFilter: null },
+  { key: 'max_cap', label: 'max_cap', group: 'drv', kind: 'cap', endpointCheck: null, endpointPathFilter: null },
+  { key: 'cpc', label: 'cpc', group: 'clock_si', kind: 'time', endpointCheck: null, endpointPathFilter: null },
+  { key: 'gnoise', label: 'gnoise', group: 'clock_si', kind: 'voltage', endpointCheck: null, endpointPathFilter: null },
+  { key: 'min_pulse', label: 'min_pulse', group: 'clock_si', kind: 'time', endpointCheck: null, endpointPathFilter: null },
+] as const
+
+export interface SignoffCellMetric {
+  wns: number | null
+  tns: number | null
+  nvp: number | null
+}
+
+export interface SignoffRow {
+  scenario: string
+  mode: string
+  corner: string
+  pvt?: string | null
+  rc?: string | null
+  metrics: Partial<Record<SignoffCategoryKey, SignoffCellMetric>>
+}
+
+export interface SignoffSummaryTable {
+  rows: SignoffRow[]
+  total: Partial<Record<SignoffCategoryKey, SignoffCellMetric>>
+  total_uniq: Partial<Record<SignoffCategoryKey, SignoffCellMetric>>
+  uniq_source: 'explicit' | 'computed_endpoints' | 'unavailable'
+  units?: Partial<Record<SignoffCategoryKey, string>>
+}
+
+export function signoffCategoryUnitLabel(catKey: SignoffCategoryKey, unitMode: TimingUnitMode): string {
+  if (catKey === 'max_cap') return unitMode === 'ns' ? 'pF' : 'fF'
+  if (catKey === 'gnoise') return unitMode === 'ns' ? 'V' : 'mV'
+  return unitMode
+}
+
+export function scaleSignoffMetricValue(
+  val: number | null | undefined,
+  _catKey: SignoffCategoryKey,
+  unitMode: TimingUnitMode,
+): number | null {
+  if (val === null || val === undefined || !Number.isFinite(val)) return null
+  if (unitMode === 'ns') {
+    // Canonical storage is ps / fF / mV; ns view displays ns / pF / V.
+    return val / 1000
+  }
+  return val
+}
+
+export function formatSignoffSlack(
+  val: number | null | undefined,
+  catKey: SignoffCategoryKey,
+  unitMode: TimingUnitMode,
+  opts?: { compactTns?: boolean; showUnit?: boolean },
+): string {
+  const scaled = scaleSignoffMetricValue(val, catKey, unitMode)
+  if (scaled === null) return '—'
+  let numStr: string
+  if (unitMode === 'ns') {
+    const abs = Math.abs(scaled)
+    if (opts?.compactTns && abs >= 100) numStr = scaled.toFixed(1)
+    else if (opts?.compactTns && abs >= 10) numStr = scaled.toFixed(2)
+    else numStr = scaled.toFixed(3)
+  } else {
+    const abs = Math.abs(scaled)
+    if (opts?.compactTns) {
+      numStr = abs >= 1000 ? scaled.toFixed(0) : (abs >= 100 ? scaled.toFixed(0) : scaled.toFixed(1))
+    } else {
+      numStr = abs >= 1000 ? scaled.toFixed(0) : scaled.toFixed(1)
+    }
+  }
+  // Avoid displaying "-0.0" / "-0.000"
+  if (/^-0(?:\.0+)?$/.test(numStr)) numStr = numStr.slice(1)
+  if (opts?.showUnit) {
+    return `${numStr} ${signoffCategoryUnitLabel(catKey, unitMode)}`
+  }
+  return numStr
+}
+
+export function isIoEndpoint(pathGroup: string, startpoint?: string, endpoint?: string): boolean {
+  const pg = (pathGroup || '').trim()
+  if (pg) {
+    if (/(?:^|[^a-z0-9])(reg2reg|r2r|reg2mem|mem2reg|mem2mem|reg2macro|macro2reg|core|internal)(?:[^a-z0-9]|$)/i.test(pg)) {
+      return false
+    }
+    if (/(?:^|[^a-z0-9])(io|in2reg|reg2out|in2out|i2r|r2o|i2o|input|inputs|output|outputs|feedthrough|ft|pad|port)(?:[^a-z0-9]|$)/i.test(pg)) {
+      return true
+    }
+  }
+  const sp = (startpoint || '').trim()
+  const ep = (endpoint || '').trim()
+  if (sp && (sp === '(input)' || !sp.includes('/'))) return true
+  if (ep && !ep.includes('/')) return true
+  return false
+}
 
 export interface TimingPathGroupQor {
   scenario: string
@@ -58,10 +194,16 @@ export interface TimingKpi {
   drv_cap_count: number
   drv_fanout_count: number
   mpw_count: number
+  cpc_count?: number
+  gnoise_count?: number
   drv_total_count: number
   histogram_labels: string[]
   setup_histogram: number[]
   hold_histogram: number[]
+  signoff_total?: Partial<Record<SignoffCategoryKey, SignoffCellMetric>>
+  signoff_total_uniq?: Partial<Record<SignoffCategoryKey, SignoffCellMetric>>
+  signoff_uniq_source?: 'explicit' | 'computed_endpoints' | 'unavailable'
+  signoff_units?: Partial<Record<SignoffCategoryKey, string>>
 }
 
 export interface TimingSpec {
@@ -180,6 +322,7 @@ export interface TimingVersionDetail {
   tool_name: string
   tool_version?: string | null
   kpi: TimingKpi
+  signoff_summary?: SignoffSummaryTable | null
   spec?: TimingSpec | null
   spec_eval: TimingSpecEval
   qor_rows: TimingPathGroupQor[]

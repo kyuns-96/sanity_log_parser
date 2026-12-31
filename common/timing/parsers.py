@@ -19,13 +19,24 @@ from common.area_power.errors import DomainError
 from common.floorplan._rust_accel import get_rust_accel
 from common.timing.models import (
     ALLOWED_CHECK_TYPES,
+    SIGNOFF_CATEGORY_DEFAULT_UNITS,
+    SIGNOFF_CATEGORY_KEYS,
+    SignoffCategoryKey,
+    SignoffCellMetric,
+    SignoffRow,
+    SignoffSummaryTable,
     TimingDrvSummary,
     TimingEndpointRow,
     TimingPathGroupQor,
     TimingPathStage,
     TimingPathTrace,
+    TimingViolatorPoint,
 )
-from common.timing.summary import bucket_slack_ps
+from common.timing.summary import (
+    bucket_slack_ps,
+    build_signoff_summary,
+    normalize_signoff_category,
+)
 
 
 DEFAULT_MAX_STA_REPORT_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB streaming per-report ceiling
@@ -163,40 +174,397 @@ def _to_ps(value: float, unit: str) -> float:
     return round(value * 1000.0, 3) if unit == "ns" else round(value, 3)
 
 
+def _to_canonical_metric(
+    value: float,
+    category: str,
+    unit: str,
+    *,
+    cap_unit: str = "ff",
+    volt_unit: str = "mv",
+) -> float:
+    u = (unit or "").strip().lower()
+    if category == "max_cap":
+        eff = u if u in ("ff", "pf") else cap_unit.lower()
+        return round(value * 1000.0, 3) if eff == "pf" else round(value, 3)
+    if category == "gnoise":
+        eff = u if u in ("v", "mv") else volt_unit.lower()
+        return round(value * 1000.0, 3) if eff == "v" else round(value, 3)
+    return _to_ps(value, u)
+
+
 def _parse_float(raw: Any, default: float = 0.0) -> float:
-    if raw is None or str(raw).strip() in ("", "-", "N/A", "na", "null", "None"):
+    if raw is None or str(raw).strip() in ("", "-", "—", "N/A", "na", "null", "None"):
         return default
-    return float(str(raw).strip())
+    return float(str(raw).strip().replace(",", ""))
 
 
 def _parse_opt_float(raw: Any) -> float | None:
-    if raw is None or str(raw).strip() in ("", "-", "N/A", "na", "null", "None"):
+    if raw is None or str(raw).strip() in ("", "-", "—", "N/A", "na", "null", "None"):
         return None
-    return float(str(raw).strip())
+    return float(str(raw).strip().replace(",", ""))
 
 
 def _parse_int(raw: Any, default: int = 0) -> int:
-    if raw is None or str(raw).strip() in ("", "-", "N/A", "na", "null", "None"):
+    if raw is None or str(raw).strip() in ("", "-", "—", "N/A", "na", "null", "None"):
         return default
-    return int(round(float(str(raw).strip())))
+    return int(round(float(str(raw).strip().replace(",", ""))))
+
+
+def _parse_opt_int(raw: Any) -> int | None:
+    if raw is None or str(raw).strip() in ("", "-", "—", "N/A", "na", "null", "None"):
+        return None
+    return int(round(float(str(raw).strip().replace(",", ""))))
 
 
 def _norm_check_type(raw: str) -> str:
-    v = (raw or "setup").strip().lower()
+    v = re.sub(r"\s+", " ", (raw or "setup").strip().lower())
     aliases = {
         "max": "setup",
         "min": "hold",
         "late": "setup",
         "early": "hold",
+        "setup(io)": "setup_io",
+        "setup-io": "setup_io",
+        "setup io": "setup_io",
+        "setup(r2r)": "setup_r2r",
+        "setup-r2r": "setup_r2r",
+        "setup r2r": "setup_r2r",
+        "hold(io)": "hold_io",
+        "hold-io": "hold_io",
+        "hold io": "hold_io",
+        "hold(r2r)": "hold_r2r",
+        "hold-r2r": "hold_r2r",
+        "hold r2r": "hold_r2r",
+        "clock_mttv": "clk_mttv",
+        "clk_max_tran": "clk_mttv",
+        "clock_max_tran": "clk_mttv",
+        "data_max_tran": "data_mttv",
         "max_transition": "drv_tran",
         "max_tran": "drv_tran",
         "max_capacitance": "drv_cap",
-        "max_cap": "drv_cap",
         "max_fanout": "drv_fanout",
-        "min_pulse_width": "mpw",
+        "min_pulse_width": "min_pulse",
+        "min-pulse": "min_pulse",
+        "min pulse": "min_pulse",
+        "min_pw": "min_pulse",
+        "pulse_width": "min_pulse",
+        "clock_pulse_check": "cpc",
+        "clock_period_check": "cpc",
+        "min_period": "cpc",
+        "glitch": "gnoise",
+        "glitch_noise": "gnoise",
+        "noise": "gnoise",
+        "si_noise": "gnoise",
     }
     mapped = aliases.get(v, v)
     return mapped if mapped in ALLOWED_CHECK_TYPES else "setup"
+
+
+_SIGNOFF_EXTENDED_CATS = frozenset({"clk_mttv", "data_mttv", "max_cap", "cpc", "gnoise", "min_pulse"})
+_RE_WIDE_COL = re.compile(
+    r"^(?P<cat>.+?)[\s_./:-]+(?P<metric>wns|tns|nvp)(?:_(?:ps|ns|ff|pf|mv|v))?(?:\s*\((?P<unit>ps|ns|ff|pf|mv|v)\))?$",
+    re.IGNORECASE,
+)
+_RE_HDR_UNIT = re.compile(r"\(\s*(ps|ns|ff|pf|mv|v)\s*\)", re.IGNORECASE)
+_RE_TOTAL_ROW = re.compile(r"^(?:total|sum|total\s*\(\s*sum\s*\)|total_sum)$", re.IGNORECASE)
+_RE_TOTAL_UNIQ_ROW = re.compile(
+    r"^(?:total\s*\(\s*uniq(?:ue|uify)?\s*\)|total[\s_-]+uniq(?:ue|uify)?|uniq(?:ue|uify)?)$",
+    re.IGNORECASE,
+)
+
+
+def _split_csv_lines_and_meta(raw: str) -> tuple[dict[str, str], list[str], str]:
+    meta_kv: dict[str, str] = {}
+    body_lines: list[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            for tok in s[1:].split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    meta_kv[k.strip().lower()] = v.strip()
+            continue
+        body_lines.append(line)
+    delimiter = "\t" if (body_lines and "\t" in body_lines[0]) else ","
+    return meta_kv, body_lines, delimiter
+
+
+def _parse_wide_signoff_headers(
+    header_rows: list[list[str]],
+) -> tuple[int, dict[str, int], list[tuple[int, SignoffCategoryKey, str, str | None]]]:
+    """Resolve either a 2-row grouped header or a 1-row wide header into column specs.
+
+    Returns `(data_start_row_idx, id_cols, metric_cols)` where `metric_cols` holds
+    `(col_idx, category_key, metric_name['wns'|'tns'|'nvp'], explicit_unit_or_none)`.
+    """
+    if not header_rows:
+        return 0, {}, []
+    row0 = [c.strip() for c in header_rows[0]]
+    row1 = [c.strip() for c in header_rows[1]] if len(header_rows) >= 2 else []
+
+    # Check 2-row grouped header: row1 has >= 3 cells in {wns, tns, nvp}
+    sub_hits = sum(1 for c in row1 if c.lower() in ("wns", "tns", "nvp"))
+    if sub_hits >= 3:
+        id_cols: dict[str, int] = {}
+        metric_cols: list[tuple[int, SignoffCategoryKey, str, str | None]] = []
+        width = max(len(row0), len(row1))
+        cur_cat: SignoffCategoryKey | None = None
+        cur_unit: str | None = None
+        for i in range(width):
+            h0 = row0[i] if i < len(row0) else ""
+            h1 = row1[i] if i < len(row1) else ""
+            h0_low = h0.lower()
+            h1_low = h1.lower()
+            if h0:
+                maybe_cat = normalize_signoff_category(h0)
+                if maybe_cat is not None:
+                    cur_cat = maybe_cat
+                    um = _RE_HDR_UNIT.search(h0)
+                    cur_unit = um.group(1).lower() if um else None
+                elif h1_low not in ("wns", "tns", "nvp"):
+                    cur_cat = None
+                    cur_unit = None
+            id_tok = h1_low or h0_low
+            if id_tok in ("mode", "corner", "scenario", "view", "row_kind", "kind", "pvt", "rc", "unit", "time_unit"):
+                id_cols[id_tok] = i
+                continue
+            if h1_low in ("wns", "tns", "nvp") and cur_cat is not None:
+                um1 = _RE_HDR_UNIT.search(h1)
+                metric_cols.append((i, cur_cat, h1_low, um1.group(1).lower() if um1 else cur_unit))
+        if metric_cols:
+            return 2, id_cols, metric_cols
+
+    # Single-row wide header: e.g. mode, corner, setup(io)_wns, setup(io)_tns, setup(io)_nvp, ...
+    id_cols = {}
+    metric_cols = []
+    for i, h0 in enumerate(row0):
+        low = h0.lower()
+        if low in ("mode", "corner", "scenario", "view", "row_kind", "kind", "pvt", "rc", "unit", "time_unit"):
+            id_cols[low] = i
+            continue
+        m = _RE_WIDE_COL.match(h0)
+        if not m:
+            continue
+        cat = normalize_signoff_category(m.group("cat"))
+        if cat is None:
+            continue
+        metric = m.group("metric").lower()
+        unit = m.group("unit").lower() if m.group("unit") else None
+        if unit is None:
+            um = _RE_HDR_UNIT.search(m.group("cat"))
+            if um:
+                unit = um.group(1).lower()
+            elif low.endswith("_ps"):
+                unit = "ps"
+            elif low.endswith("_ns"):
+                unit = "ns"
+            elif low.endswith("_ff"):
+                unit = "ff"
+            elif low.endswith("_pf"):
+                unit = "pf"
+            elif low.endswith("_mv"):
+                unit = "mv"
+            elif low.endswith("_v"):
+                unit = "v"
+        metric_cols.append((i, cat, metric, unit))
+    if metric_cols:
+        return 1, id_cols, metric_cols
+    return 0, {}, []
+
+
+def is_wide_signoff_csv(data: bytes) -> bool:
+    """Return True when CSV/TSV input matches the 9-category wide Signoff Summary layout."""
+    try:
+        raw = _maybe_gunzip(data).decode("utf-8-sig", errors="replace")
+    except Exception:
+        return False
+    _, body_lines, delimiter = _split_csv_lines_and_meta(raw)
+    if not body_lines:
+        return False
+    sample_rows = list(csv.reader(io.StringIO("\n".join(body_lines[:3]), newline=""), delimiter=delimiter))
+    _, _, metric_cols = _parse_wide_signoff_headers(sample_rows)
+    return len(metric_cols) >= 3
+
+
+def parse_signoff_summary_csv(
+    data: bytes,
+    *,
+    default_unit: str = "ps",
+    default_cap_unit: str = "",
+    default_volt_unit: str = "mV",
+) -> SignoffSummaryTable:
+    """Parse a wide 9-category Signoff Summary CSV/TSV (1-row or 2-row grouped headers, incl. Total & Total(uniq))."""
+    raw = _maybe_gunzip(data).decode("utf-8-sig")
+    meta_kv, body_lines, delimiter = _split_csv_lines_and_meta(raw)
+    if not body_lines:
+        raise DomainError("Empty timing signoff summary CSV.", code="invalid_timing_input", status_code=422)
+
+    all_rows = list(csv.reader(io.StringIO("\n".join(body_lines), newline=""), delimiter=delimiter))
+    start_idx, id_cols, metric_cols = _parse_wide_signoff_headers(all_rows[:2])
+    if not metric_cols:
+        raise DomainError(
+            "Signoff summary CSV must contain category WNS/TNS/NVP columns (e.g. setup(io), setup(r2r), hold(io), hold(r2r), clk_mttv, data_mttv, max_cap, cpc, gnoise, min_pulse).",
+            code="invalid_timing_input",
+            status_code=422,
+        )
+
+    eff_time_unit = (meta_kv.get("time_unit") or default_unit or "ps").lower()
+    eff_cap_unit = (meta_kv.get("cap_unit") or default_cap_unit or ("pf" if eff_time_unit == "ns" else "ff")).lower()
+    eff_volt_unit = (meta_kv.get("volt_unit") or default_volt_unit or "mv").lower()
+
+    signoff_rows: list[SignoffRow] = []
+    explicit_total: dict[SignoffCategoryKey, SignoffCellMetric] = {}
+    explicit_total_uniq: dict[SignoffCategoryKey, SignoffCellMetric] = {}
+
+    for raw_row in all_rows[start_idx:]:
+        if not raw_row or all(not c.strip() for c in raw_row):
+            continue
+
+        def _col(name: str) -> str:
+            idx = id_cols.get(name)
+            return raw_row[idx].strip() if (idx is not None and idx < len(raw_row)) else ""
+
+        mode_raw = _col("mode")
+        corner_raw = _col("corner")
+        sc_raw = _col("scenario") or _col("view")
+        row_kind = _col("row_kind") or _col("kind")
+        row_unit = (_col("unit") or _col("time_unit") or eff_time_unit).lower()
+
+        # Detect Total / Total(uniq) footer rows
+        rk_low = row_kind.lower()
+        tag_probe = mode_raw or sc_raw or corner_raw
+        is_uniq_row = rk_low in ("total_uniq", "uniq", "unique") or bool(_RE_TOTAL_UNIQ_ROW.match(tag_probe)) or bool(_RE_TOTAL_UNIQ_ROW.match(corner_raw))
+        is_total_row = (not is_uniq_row) and (
+            rk_low in ("total", "sum")
+            or (
+                bool(_RE_TOTAL_ROW.match(tag_probe))
+                and (not corner_raw or corner_raw in ("-", "—") or bool(_RE_TOTAL_ROW.match(corner_raw)))
+            )
+        )
+
+        # Build per-category cells for this row
+        row_metrics: dict[SignoffCategoryKey, dict[str, Any]] = {}
+        for col_i, cat, metric_name, col_unit in metric_cols:
+            if col_i >= len(raw_row):
+                continue
+            cell_raw = raw_row[col_i].strip()
+            if not cell_raw or cell_raw in ("-", "—", "N/A", "na", "null", "None"):
+                continue
+            slot = row_metrics.setdefault(cat, {})
+            if metric_name == "nvp":
+                nv = _parse_opt_int(cell_raw)
+                if nv is not None:
+                    slot["nvp"] = max(0, nv)
+            else:
+                fv = _parse_opt_float(cell_raw)
+                if fv is not None:
+                    use_u = col_unit or row_unit
+                    slot[metric_name] = _to_canonical_metric(
+                        fv,
+                        cat,
+                        use_u,
+                        cap_unit=eff_cap_unit,
+                        volt_unit=eff_volt_unit,
+                    )
+
+        validated_cells: dict[SignoffCategoryKey, SignoffCellMetric] = {
+            cat: SignoffCellMetric(**vals) for cat, vals in row_metrics.items() if vals
+        }
+        if not validated_cells:
+            continue
+
+        if is_uniq_row:
+            explicit_total_uniq.update(validated_cells)
+            continue
+        if is_total_row:
+            explicit_total.update(validated_cells)
+            continue
+
+        if mode_raw and corner_raw:
+            mode, corner = mode_raw, corner_raw
+            scenario = sc_raw or f"{mode}__{corner}"
+            _, _, pvt_i, rc_i = infer_mode_corner_from_scenario(scenario)
+        elif sc_raw:
+            scenario = sc_raw
+            inf_m, inf_c, pvt_i, rc_i = infer_mode_corner_from_scenario(scenario)
+            mode = mode_raw or inf_m
+            corner = corner_raw or inf_c
+        else:
+            mode = mode_raw or "default"
+            corner = corner_raw or "default"
+            scenario = f"{mode}__{corner}"
+            _, _, pvt_i, rc_i = infer_mode_corner_from_scenario(scenario)
+
+        signoff_rows.append(
+            SignoffRow(
+                scenario=scenario,
+                mode=mode,
+                corner=corner,
+                pvt=_col("pvt") or pvt_i or None,
+                rc=_col("rc") or rc_i or None,
+                metrics=validated_cells,
+            )
+        )
+
+    if not signoff_rows and not explicit_total and not explicit_total_uniq:
+        raise DomainError("No valid rows found in signoff summary CSV.", code="invalid_timing_input", status_code=422)
+
+    tbl = SignoffSummaryTable(
+        rows=signoff_rows,
+        total=explicit_total,
+        total_uniq=explicit_total_uniq,
+        uniq_source="explicit" if explicit_total_uniq else "unavailable",
+        units={k: SIGNOFF_CATEGORY_DEFAULT_UNITS[k] for k in SIGNOFF_CATEGORY_KEYS},
+    )
+    return build_signoff_summary(explicit_signoff=tbl)
+
+
+def parse_violators_tsv(
+    data: bytes,
+    *,
+    default_scenario: str = "default",
+    default_time_unit: str = "ns",
+    default_cap_unit: str = "pF",
+    default_volt_unit: str = "V",
+) -> list[TimingViolatorPoint]:
+    """Parse `# ATLAS_STA_VIOLATORS_V1` TSV (`scenario, category, endpoint, slack, unit`) for cross-scenario Total(uniq)."""
+    raw = _maybe_gunzip(data).decode("utf-8-sig", errors="replace")
+    meta_kv, body_lines, delimiter = _split_csv_lines_and_meta(raw)
+    if not body_lines:
+        return []
+    hdr_sc = meta_kv.get("scenario") or default_scenario
+    hdr_tu = (meta_kv.get("time_unit") or default_time_unit).lower()
+    hdr_cu = (meta_kv.get("cap_unit") or default_cap_unit).lower()
+    hdr_vu = (meta_kv.get("volt_unit") or default_volt_unit).lower()
+
+    reader = csv.DictReader(io.StringIO("\n".join(body_lines), newline=""), delimiter=delimiter)
+    if not reader.fieldnames:
+        return []
+    out: list[TimingViolatorPoint] = []
+    for row in reader:
+        norm = {str(k).strip().lower(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
+        ep = norm.get("endpoint") or norm.get("pin") or norm.get("net") or norm.get("object")
+        if not ep:
+            continue
+        cat = normalize_signoff_category(norm.get("category") or norm.get("check_type") or norm.get("type"))
+        if cat is None:
+            continue
+        sl = _parse_opt_float(norm.get("slack") if "slack" in norm else norm.get("slack_ps") or norm.get("value"))
+        if sl is None:
+            continue
+        unit = (norm.get("unit") or hdr_tu).lower()
+        canon_sl = _to_canonical_metric(sl, cat, unit, cap_unit=hdr_cu, volt_unit=hdr_vu)
+        out.append(
+            TimingViolatorPoint(
+                scenario=norm.get("scenario") or hdr_sc or "default",
+                category=cat,
+                endpoint=ep[:1024],
+                slack=canon_sl,
+            )
+        )
+    return out
 
 
 _RE_HDR_TIME_UNIT = re.compile(r"^\s*Time[\s_]+Unit\s*[:=]\s*(.+)$", re.IGNORECASE)
@@ -261,20 +629,24 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
         norm = {str(k).strip().lower(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
         scenario = norm.get("scenario") or norm.get("view") or norm.get("corner") or "default"
         unit = (norm.get("unit") or norm.get("time_unit") or default_unit).lower()
-        ct = _norm_check_type(norm.get("check_type") or norm.get("type") or "setup")
+        ct = _norm_check_type(norm.get("check_type") or norm.get("category") or norm.get("type") or "setup")
         if ct in ("drv_tran", "drv_cap", "drv_fanout", "mpw"):
             drv = drv_by_sc.get(scenario) or TimingDrvSummary(scenario=scenario)
             cnt = _parse_int(norm.get("nvp") or norm.get("count") or norm.get("violations"), 0)
             worst_val, worst_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns", "worst"), unit)
             worst = _parse_opt_float(worst_val)
+            tns_raw_v, tns_unit_v = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
+            tns_v = _parse_opt_float(tns_raw_v)
             if ct == "drv_tran":
                 drv.max_tran_count += cnt
                 if worst is not None:
                     drv.max_tran_worst_ps = _to_ps(worst, worst_unit)
+                if tns_v is not None:
+                    drv.max_tran_tns_ps = round((drv.max_tran_tns_ps or 0.0) + _to_ps(tns_v, tns_unit_v), 3)
             elif ct == "drv_cap":
                 drv.max_cap_count += cnt
                 if worst is not None:
-                    drv.max_cap_worst_ff = worst
+                    drv.max_cap_worst_ff = round(worst * 1000.0, 3) if unit == "pf" else round(worst, 3)
             elif ct == "drv_fanout":
                 drv.max_fanout_count += cnt
                 if worst is not None:
@@ -286,24 +658,29 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
             drv_by_sc[scenario] = drv
             continue
 
-        wns_val, wns_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns",), unit)
-        tns_val, tns_unit = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
-        tp_val, tp_unit = _pick_metric_and_unit(norm, "target_period_ps", "target_period_ns", ("target_period", "period"), unit)
-        wns_raw = _parse_float(wns_val, 0.0)
-        tns_raw = _parse_float(tns_val, 0.0)
-        tp_raw = _parse_opt_float(tp_val)
+        wns_raw_v, wns_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns",), unit)
+        tns_raw_v, tns_unit = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
+        tp_raw_v, tp_unit = _pick_metric_and_unit(norm, "target_period_ps", "target_period_ns", ("target_period", "period"), unit)
+        wns_raw = _parse_float(wns_raw_v, 0.0)
+        tns_raw = _parse_float(tns_raw_v, 0.0)
+        tp_raw = _parse_opt_float(tp_raw_v)
+        cap_u = "pf" if wns_unit == "pf" else ("pf" if default_unit == "ns" else "ff")
+        volt_u = "v" if wns_unit == "v" else "mv"
+        wns_val = _to_canonical_metric(wns_raw, ct, wns_unit, cap_unit=cap_u, volt_unit=volt_u)
+        tns_val = _to_canonical_metric(tns_raw, ct, tns_unit, cap_unit=cap_u, volt_unit=volt_u)
+        nvp_val = _parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0)
         qor_rows.append(
             TimingPathGroupQor(
                 scenario=scenario,
                 mode=norm.get("mode") or None,
                 corner=norm.get("corner") or None,
                 check_type=ct,  # type: ignore[arg-type]
-                path_group=norm.get("path_group") or norm.get("group") or "ALL",
+                path_group=norm.get("path_group") or norm.get("group") or ("DRV" if ct in _SIGNOFF_EXTENDED_CATS else "ALL"),
                 clock_name=norm.get("clock") or norm.get("clock_name") or None,
                 target_period_ps=_to_ps(tp_raw, tp_unit) if tp_raw is not None and tp_raw > 0 else None,
-                wns_ps=_to_ps(wns_raw, wns_unit),
-                tns_ps=_to_ps(tns_raw, tns_unit),
-                nvp=_parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0),
+                wns_ps=wns_val,
+                tns_ps=tns_val,
+                nvp=nvp_val,
                 total_endpoints=_parse_int(norm["total_endpoints"], 0) if norm.get("total_endpoints") else None,
             )
         )
@@ -605,6 +982,7 @@ def parse_atlas_qor_tsv(
     hdr_rc = meta_kv.get("rc") or ""
     hdr_unit = (meta_kv.get("time_unit") or default_unit).lower()
     hdr_cap_unit = (meta_kv.get("cap_unit") or ("pF" if hdr_unit == "ns" else "fF")).lower()
+    hdr_volt_unit = (meta_kv.get("volt_unit") or "v").lower()
 
     qor_rows: list[TimingPathGroupQor] = []
     drv_by_sc: dict[str, TimingDrvSummary] = {}
@@ -625,16 +1003,20 @@ def parse_atlas_qor_tsv(
         scenario_meta.setdefault(scenario, {"mode": mode, "corner": corner, "pvt": pvt, "rc": rc})
 
         unit = (norm.get("unit") or norm.get("time_unit") or hdr_unit).lower()
-        ct = _norm_check_type(norm.get("check_type") or norm.get("type") or "setup")
+        ct = _norm_check_type(norm.get("check_type") or norm.get("category") or norm.get("type") or "setup")
         if ct in ("drv_tran", "drv_cap", "drv_fanout", "mpw"):
             drv = drv_by_sc.get(scenario) or TimingDrvSummary(scenario=scenario)
             cnt = _parse_int(norm.get("nvp") or norm.get("count") or norm.get("violations"), 0)
             worst_val, worst_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns", "worst"), unit)
             worst = _parse_opt_float(worst_val)
+            tns_raw_v, tns_unit_v = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
+            tns_v = _parse_opt_float(tns_raw_v)
             if ct == "drv_tran":
                 drv.max_tran_count += cnt
                 if worst is not None:
                     drv.max_tran_worst_ps = _to_ps(worst, worst_unit)
+                if tns_v is not None:
+                    drv.max_tran_tns_ps = round((drv.max_tran_tns_ps or 0.0) + _to_ps(tns_v, tns_unit_v), 3)
             elif ct == "drv_cap":
                 drv.max_cap_count += cnt
                 if worst is not None:
@@ -651,24 +1033,47 @@ def parse_atlas_qor_tsv(
             drv_by_sc[scenario] = drv
             continue
 
-        wns_val, wns_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns",), unit)
-        tns_val, tns_unit = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
-        tp_val, tp_unit = _pick_metric_and_unit(norm, "target_period_ps", "target_period_ns", ("target_period", "period"), unit)
-        wns_raw = _parse_float(wns_val, 0.0)
-        tns_raw = _parse_float(tns_val, 0.0)
-        tp_raw = _parse_opt_float(tp_val)
+        wns_raw_v, wns_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns",), unit)
+        tns_raw_v, tns_unit = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
+        tp_raw_v, tp_unit = _pick_metric_and_unit(norm, "target_period_ps", "target_period_ns", ("target_period", "period"), unit)
+        wns_opt = _parse_opt_float(wns_raw_v)
+        tns_opt = _parse_opt_float(tns_raw_v)
+        nvp_val = _parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0)
+        tp_raw = _parse_opt_float(tp_raw_v)
+        wns_val = _to_canonical_metric(wns_opt or 0.0, ct, wns_unit, cap_unit=hdr_cap_unit, volt_unit=hdr_volt_unit)
+        tns_val = _to_canonical_metric(tns_opt or 0.0, ct, tns_unit, cap_unit=hdr_cap_unit, volt_unit=hdr_volt_unit)
+
+        # Mirror signoff DRV categories into legacy TimingDrvSummary for backward compatibility
+        if ct in ("clk_mttv", "data_mttv", "max_cap", "min_pulse"):
+            drv = drv_by_sc.get(scenario) or TimingDrvSummary(scenario=scenario)
+            if ct in ("clk_mttv", "data_mttv"):
+                drv.max_tran_count += nvp_val
+                if wns_opt is not None:
+                    drv.max_tran_worst_ps = min(drv.max_tran_worst_ps, wns_val) if drv.max_tran_worst_ps is not None else wns_val
+                if tns_opt is not None:
+                    drv.max_tran_tns_ps = round((drv.max_tran_tns_ps or 0.0) + tns_val, 3)
+            elif ct == "max_cap":
+                drv.max_cap_count += nvp_val
+                if wns_opt is not None:
+                    drv.max_cap_worst_ff = min(drv.max_cap_worst_ff, wns_val) if drv.max_cap_worst_ff is not None else wns_val
+            elif ct == "min_pulse":
+                drv.mpw_count += nvp_val
+                if wns_opt is not None:
+                    drv.mpw_worst_ps = min(drv.mpw_worst_ps, wns_val) if drv.mpw_worst_ps is not None else wns_val
+            drv_by_sc[scenario] = drv
+
         qor_rows.append(
             TimingPathGroupQor(
                 scenario=scenario,
                 mode=mode or None,
                 corner=corner or None,
                 check_type=ct,  # type: ignore[arg-type]
-                path_group=norm.get("path_group") or norm.get("group") or "ALL",
+                path_group=norm.get("path_group") or norm.get("group") or ("DRV" if ct in _SIGNOFF_EXTENDED_CATS else "ALL"),
                 clock_name=norm.get("clock") or norm.get("clock_name") or None,
                 target_period_ps=_to_ps(tp_raw, tp_unit) if tp_raw is not None and tp_raw > 0 else None,
-                wns_ps=_to_ps(wns_raw, wns_unit),
-                tns_ps=_to_ps(tns_raw, tns_unit),
-                nvp=_parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0),
+                wns_ps=wns_val,
+                tns_ps=tns_val,
+                nvp=nvp_val,
                 total_endpoints=_parse_int(norm["total_endpoints"], 0) if norm.get("total_endpoints") else None,
             )
         )
@@ -1114,6 +1519,7 @@ def load_atlas_sta_directory(
 
     qor_rows: list[TimingPathGroupQor] = []
     drv_rows: list[TimingDrvSummary] = []
+    violators: list[TimingViolatorPoint] = []
     scenario_meta: dict[str, dict[str, str]] = {}
     batch_items: list[tuple[str, str, str, str, str]] = []
     detected_tool_version: str | None = None
@@ -1138,6 +1544,7 @@ def load_atlas_sta_directory(
             rc = str(mobj.get("rc") or inf_rc).strip()
             tu = str(mobj.get("time_unit") or default_time_unit).strip().lower()
             cu = str(mobj.get("cap_unit") or ("pF" if tu == "ns" else "fF")).strip()
+            vu = str(mobj.get("volt_unit") or "V").strip()
             tv = str(mobj.get("tool_version") or "").strip()
             if tv and tv != "unknown" and not detected_tool_version:
                 detected_tool_version = tv
@@ -1157,6 +1564,18 @@ def load_atlas_sta_directory(
                     row.corner = row.corner or corner
                 qor_rows.extend(q)
                 drv_rows.extend(d)
+
+            viol_file = str(mobj.get("violators_file") or "").strip()
+            if viol_file and (sc_dir / viol_file).is_file():
+                violators.extend(
+                    parse_violators_tsv(
+                        (sc_dir / viol_file).read_bytes(),
+                        default_scenario=sc,
+                        default_time_unit=tu,
+                        default_cap_unit=cu,
+                        default_volt_unit=vu,
+                    )
+                )
 
             for key, ct_hint in (
                 ("setup_file", "setup"),
@@ -1198,6 +1617,19 @@ def load_atlas_sta_directory(
                         row.corner = row.corner or corner
                     qor_rows.extend(q)
                     drv_rows.extend(d)
+            for vf in ("violators.tsv.gz", "violators.tsv"):
+                if (sc_dir / vf).is_file():
+                    cu = "pF" if default_time_unit == "ns" else "fF"
+                    violators.extend(
+                        parse_violators_tsv(
+                            (sc_dir / vf).read_bytes(),
+                            default_scenario=sc,
+                            default_time_unit=default_time_unit,
+                            default_cap_unit=cu,
+                            default_volt_unit="V",
+                        )
+                    )
+                    break
             for fname, ct_hint in (
                 ("setup.rpt.gz", "setup"),
                 ("setup.rpt", "setup"),
@@ -1224,11 +1656,21 @@ def load_atlas_sta_directory(
                 r.mode = r.mode or sm.get("mode")
                 r.corner = r.corner or sm.get("corner")
 
+    signoff_summary = build_signoff_summary(
+        qor_rows,
+        drv_rows,
+        endpoints,
+        violators,
+        scenario_meta=scenario_meta,
+    )
+
     return {
         "qor_rows": qor_rows,
         "drv_rows": drv_rows,
         "endpoints": endpoints,
         "traces": traces,
+        "violators": violators,
+        "signoff_summary": signoff_summary,
         "scenario_meta": scenario_meta,
         "tool_version": detected_tool_version,
         "file_count": len(batch_items),
