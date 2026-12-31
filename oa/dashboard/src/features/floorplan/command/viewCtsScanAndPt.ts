@@ -429,6 +429,7 @@ export async function executeViewCtsScanAndPtAction(
         showWaypoints: action.showWaypoints,
         reportText: action.reportText,
         importMode: action.importMode,
+        timeUnit: action.timeUnit,
         stageIndex: action.stageIndex,
         scenario: action.scenario,
         mode: action.mode,

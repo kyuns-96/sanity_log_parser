@@ -21,7 +21,10 @@ import {
 import type { CellPackStore } from './cellPack'
 import type { ResolvedCellNameEntry } from './cellNamePack'
 import type { CtsPackStore } from './ctsPack'
+import { formatNsValue } from '../timing/timingUnits'
 import i18n from '@/lib/i18n'
+
+export type PtInputTimeUnit = 'ps' | 'ns'
 
 export type PtSlackStatus = 'VIOLATED' | 'MET' | 'UNKNOWN'
 
@@ -73,6 +76,8 @@ export interface PtTimingPath {
 export interface PtParseResult {
   paths: PtTimingPath[]
   timeUnit: string
+  detectedTimeUnit: string
+  sourceTimeUnit: string
   format: 'full' | 'summary' | 'arrow' | 'empty'
 }
 
@@ -638,20 +643,53 @@ function parseArrowLines(lines: string[], timeUnit: string): PtTimingPath[] {
   return out
 }
 
-export function parsePrimeTimeTimingReport(rawText: string): PtParseResult {
+function detectPtHeaderTimeUnit(lines: string[]): string {
+  for (const l of lines.slice(0, 60)) {
+    const hm = l.match(/Time[\s_]+Unit\s*[:=]\s*(.+)$/i)
+    if (!hm) continue
+    const rhs = hm[1]
+    if (/(?:\bps\b|1\s*ps|\(1?ps\)|e-12\b)/i.test(rhs)) return 'ps'
+    if (/(?:\bns\b|1\s*ns|\(1?ns\)|e-0?9\b)/i.test(rhs)) return 'ns'
+    if (/(?:\bfs\b|1\s*fs|\(1?fs\)|e-15\b)/i.test(rhs)) return 'fs'
+    if (/(?:\bus\b|1\s*us|\(1?us\)|e-0?6\b)/i.test(rhs)) return 'us'
+  }
+  return ''
+}
+
+function convertTimeToNs(val: number | null, sourceUnit: string): number | null {
+  if (val === null || !Number.isFinite(val)) return null
+  const u = sourceUnit.toLowerCase()
+  const scale = u === 'ps' ? 1e-3 : u === 'fs' ? 1e-6 : u === 'us' ? 1e3 : 1
+  const out = Math.round(val * scale * 10000) / 10000
+  return Object.is(out, -0) ? 0 : out
+}
+
+function normalizePtPathsToNs(paths: PtTimingPath[], sourceUnit: string): PtTimingPath[] {
+  return paths.map(p => ({
+    ...p,
+    arrivalTime: convertTimeToNs(p.arrivalTime, sourceUnit),
+    requiredTime: convertTimeToNs(p.requiredTime, sourceUnit),
+    slack: convertTimeToNs(p.slack, sourceUnit),
+    timeUnit: 'ns',
+    stages: p.stages.map(st => ({
+      ...st,
+      incr: convertTimeToNs(st.incr, sourceUnit),
+      arrival: convertTimeToNs(st.arrival, sourceUnit),
+    })),
+  }))
+}
+
+export function parsePrimeTimeTimingReport(
+  rawText: string,
+  defaultInputUnit: PtInputTimeUnit = 'ps',
+): PtParseResult {
   const normalized = rawText.replace(/\r\n?/g, '\n')
   if (!normalized.trim()) {
-    return { paths: [], timeUnit: '', format: 'empty' }
+    return { paths: [], timeUnit: 'ns', detectedTimeUnit: '', sourceTimeUnit: defaultInputUnit, format: 'empty' }
   }
   const lines = normalized.split('\n')
-  let timeUnit = ''
-  for (const l of lines.slice(0, 60)) {
-    const um = l.match(/Time[\s_]+Unit\s*[:=]\s*(?:1\s*)?(ns|ps|us|fs)/i)
-    if (um) {
-      timeUnit = um[1].toLowerCase()
-      break
-    }
-  }
+  const detectedTimeUnit = detectPtHeaderTimeUnit(lines)
+  const sourceTimeUnit = detectedTimeUnit || defaultInputUnit
 
   // Mode 1: Split into `Startpoint:` blocks
   const blockStarts: number[] = []
@@ -665,33 +703,33 @@ export function parsePrimeTimeTimingReport(rawText: string): PtParseResult {
     for (let b = 0; b < blockStarts.length && paths.length < MAX_PARSED_PATHS; b++) {
       const startLine = blockStarts[b]
       const endLine = b + 1 < blockStarts.length ? blockStarts[b + 1] : lines.length
-      const parsed = parseFullStartpointBlock(lines.slice(startLine, endLine), paths.length, timeUnit)
+      const parsed = parseFullStartpointBlock(lines.slice(startLine, endLine), paths.length, 'ns')
       if (parsed) paths.push(parsed)
     }
-    return { paths, timeUnit, format: 'full' }
+    return { paths: normalizePtPathsToNs(paths, sourceTimeUnit), timeUnit: 'ns', detectedTimeUnit, sourceTimeUnit, format: 'full' }
   }
 
   // Mode 2: Summary table (`Startpoint  Endpoint  Slack`)
-  const summary = parseSummaryTable(lines, timeUnit)
+  const summary = parseSummaryTable(lines, 'ns')
   if (summary.length > 0) {
-    return { paths: summary, timeUnit, format: 'summary' }
+    return { paths: normalizePtPathsToNs(summary, sourceTimeUnit), timeUnit: 'ns', detectedTimeUnit, sourceTimeUnit, format: 'summary' }
   }
 
   // Mode 3: Simple `start -> end [slack]` lines
-  const arrows = parseArrowLines(lines, timeUnit)
+  const arrows = parseArrowLines(lines, 'ns')
   if (arrows.length > 0) {
-    return { paths: arrows, timeUnit, format: 'arrow' }
+    return { paths: normalizePtPathsToNs(arrows, sourceTimeUnit), timeUnit: 'ns', detectedTimeUnit, sourceTimeUnit, format: 'arrow' }
   }
 
   // Mode 4: Pasted Point/Incr/Path table slice without Startpoint/Endpoint header
   if (lines.some(l => /^\s*Point\b/i.test(l) && (/\bPath\b/i.test(l) || /\bIncr\b/i.test(l)))) {
-    const tableOnly = parseFullStartpointBlock(lines, 0, timeUnit)
+    const tableOnly = parseFullStartpointBlock(lines, 0, 'ns')
     if (tableOnly) {
-      return { paths: [tableOnly], timeUnit, format: 'full' }
+      return { paths: normalizePtPathsToNs([tableOnly], sourceTimeUnit), timeUnit: 'ns', detectedTimeUnit, sourceTimeUnit, format: 'full' }
     }
   }
 
-  return { paths: [], timeUnit, format: 'empty' }
+  return { paths: [], timeUnit: 'ns', detectedTimeUnit, sourceTimeUnit, format: 'empty' }
 }
 
 // ── Coordinate Resolution ────────────────────────────────────────────────────
@@ -1353,6 +1391,13 @@ export function shortPtName(name: string, maxLen = 34): string {
 
 export function formatPtTime(val: number | null, unit: string, showPlus = false): string {
   if (val === null) return '—'
+  const u = (unit || 'ns').toLowerCase()
+  if (u === 'ps') {
+    return formatNsValue(val / 1000, { minDigits: 3, maxDigits: 4, showPlus, unit: true })
+  }
+  if (u === 'ns') {
+    return formatNsValue(val, { minDigits: 3, maxDigits: 4, showPlus, unit: true })
+  }
   const sign = showPlus && val > 0 ? '+' : ''
   const num = Number.isInteger(val) ? val.toFixed(3) : String(Number(val.toFixed(4)))
   return unit ? `${sign}${num} ${unit}` : `${sign}${num}`

@@ -17,6 +17,7 @@ export type TimingCheckType =
   | 'max_cap'
   | 'cpc'
   | 'gnoise'
+  | 'min_pulse'
 
 export type SignoffCategoryKey =
   | 'setup_io'
@@ -28,6 +29,7 @@ export type SignoffCategoryKey =
   | 'max_cap'
   | 'cpc'
   | 'gnoise'
+  | 'min_pulse'
 
 export type TimingUnitMode = 'ps' | 'ns'
 
@@ -51,6 +53,7 @@ export const SIGNOFF_CATEGORIES: readonly SignoffCategorySpec[] = [
   { key: 'max_cap', label: 'max_cap', group: 'drv', kind: 'cap', endpointCheck: null, endpointPathFilter: null },
   { key: 'cpc', label: 'cpc', group: 'clock_si', kind: 'time', endpointCheck: null, endpointPathFilter: null },
   { key: 'gnoise', label: 'gnoise', group: 'clock_si', kind: 'voltage', endpointCheck: null, endpointPathFilter: null },
+  { key: 'min_pulse', label: 'min_pulse', group: 'clock_si', kind: 'time', endpointCheck: null, endpointPathFilter: null },
 ] as const
 
 export interface SignoffCellMetric {
@@ -84,7 +87,7 @@ export function signoffCategoryUnitLabel(catKey: SignoffCategoryKey, unitMode: T
 
 export function scaleSignoffMetricValue(
   val: number | null | undefined,
-  catKey: SignoffCategoryKey,
+  _catKey: SignoffCategoryKey,
   unitMode: TimingUnitMode,
 ): number | null {
   if (val === null || val === undefined || !Number.isFinite(val)) return null
@@ -191,6 +194,7 @@ export interface TimingKpi {
   drv_cap_count: number
   drv_fanout_count: number
   mpw_count: number
+  cpc_count?: number
   gnoise_count?: number
   drv_total_count: number
   histogram_labels: string[]

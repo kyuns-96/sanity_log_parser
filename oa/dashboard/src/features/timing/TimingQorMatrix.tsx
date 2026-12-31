@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { inferModeCorner } from './timingBinaryPack'
+import { formatNsValue, formatPsAsNs, normalizeHistogramLabelsToNs } from './timingUnits'
 import {
   SIGNOFF_CATEGORIES,
   formatSignoffSlack,
@@ -81,7 +82,7 @@ function fallbackSignoffFromDetail(detail: TimingVersionDetail): SignoffSummaryT
   for (const r of detail.qor_rows) {
     const row = getRow(r.scenario, r.mode, r.corner)
     let cat: SignoffCategoryKey | null = null
-    if (r.check_type === 'setup_io' || r.check_type === 'setup_r2r' || r.check_type === 'hold_io' || r.check_type === 'hold_r2r' || r.check_type === 'clk_mttv' || r.check_type === 'data_mttv' || r.check_type === 'max_cap' || r.check_type === 'cpc' || r.check_type === 'gnoise') {
+    if (r.check_type === 'setup_io' || r.check_type === 'setup_r2r' || r.check_type === 'hold_io' || r.check_type === 'hold_r2r' || r.check_type === 'clk_mttv' || r.check_type === 'data_mttv' || r.check_type === 'max_cap' || r.check_type === 'cpc' || r.check_type === 'gnoise' || r.check_type === 'min_pulse') {
       cat = r.check_type
     } else if (r.check_type === 'setup' || r.check_type === 'recovery') {
       cat = isIoEndpoint(r.path_group) ? 'setup_io' : 'setup_r2r'
@@ -100,8 +101,8 @@ function fallbackSignoffFromDetail(detail: TimingVersionDetail): SignoffSummaryT
     if (!row.metrics.max_cap && (d.max_cap_worst_ff != null || d.max_cap_count > 0)) {
       row.metrics.max_cap = { wns: d.max_cap_worst_ff ?? null, tns: null, nvp: d.max_cap_count }
     }
-    if (!row.metrics.cpc && (d.mpw_worst_ps != null || d.mpw_count > 0)) {
-      row.metrics.cpc = { wns: d.mpw_worst_ps ?? null, tns: null, nvp: d.mpw_count }
+    if (!row.metrics.min_pulse && (d.mpw_worst_ps != null || d.mpw_count > 0)) {
+      row.metrics.min_pulse = { wns: d.mpw_worst_ps ?? null, tns: null, nvp: d.mpw_count }
     }
   }
 
@@ -214,7 +215,7 @@ export function TimingQorMatrix({
     })
   }, [detail.qor_rows, pgCheckFilter, pgScenarioFilter])
 
-  const histLabels = detail.kpi.histogram_labels || ['0..-10ps', '-10..-25ps', '-25..-50ps', '-50..-100ps', '-100..-250ps', '<-250ps']
+  const histLabels = normalizeHistogramLabelsToNs(detail.kpi.histogram_labels)
   const activeHist = histCheck === 'hold' ? detail.kpi.hold_histogram : detail.kpi.setup_histogram
   const maxBucket = Math.max(1, ...(activeHist || [0]))
 
@@ -268,7 +269,7 @@ export function TimingQorMatrix({
             </h3>
             <p className="tm-muted">
               {viewMode === 'signoff'
-                ? t('대분류 9개(setup·hold·mttv·max_cap·cpc·gnoise) × WNS / TNS / NVP · 하단 Total(합산) 및 Total(uniq)(Endpoint 기준 Worst Uniquify)')
+                ? t('대분류 10개(setup·hold·mttv·max_cap·cpc·gnoise·min_pulse) × WNS / TNS / NVP · 하단 Total(합산) 및 Total(uniq)(Endpoint 기준 Worst Uniquify)')
                 : t('행을 클릭하면 해당 시나리오/그룹의 위반 엔드포인트 테이블로 바로 이동합니다.')}
             </p>
           </div>
@@ -357,7 +358,7 @@ export function TimingQorMatrix({
                     className={`tm-seg-btn${catGroup === 'all' ? ' is-active' : ''}`}
                     onClick={() => setCatGroup('all')}
                   >
-                    {t('전체 9개')}
+                    {t('전체 10개')}
                   </button>
                   <button
                     type="button"
@@ -371,7 +372,7 @@ export function TimingQorMatrix({
                     className={`tm-seg-btn${catGroup === 'drv_si' ? ' is-active' : ''}`}
                     onClick={() => setCatGroup('drv_si')}
                   >
-                    MTTV / Cap / CPC / gnoise
+                    MTTV / Cap / CPC / gnoise / min_pulse
                   </button>
                 </div>
               </div>
@@ -690,14 +691,29 @@ export function TimingQorMatrix({
             <p className="tm-muted">{detail.spec_eval.has_spec ? t('모든 설정된 Timing/DRV 목표를 충족합니다.') : t('블록 Spec 미설정 상태입니다. 상단 Spec 설정 버튼으로 기준을 등록하세요.')}</p>
           ) : (
             <ul className="tm-spec-viol-list">
-              {detail.spec_eval.violations.map(v => (
-                <li key={v.metric}>
-                  <span className="tm-mono">{v.metric}</span>
-                  <span>
-                    <b className="tm-val-crit">{v.actual}</b> {t('/ 목표 {{limit}} {{unit}}', { limit: v.limit, unit: v.unit })}
-                  </span>
-                </li>
-              ))}
+              {detail.spec_eval.violations.map(v => {
+                const isLegacyPs = v.unit === 'ps'
+                const actualDisp = isLegacyPs
+                  ? formatPsAsNs(v.actual, { unit: false })
+                  : v.unit === 'ns'
+                    ? formatNsValue(v.actual, { unit: false })
+                    : String(v.actual)
+                const limitDisp = isLegacyPs
+                  ? formatPsAsNs(v.limit, { unit: false })
+                  : v.unit === 'ns'
+                    ? formatNsValue(v.limit, { unit: false })
+                    : String(v.limit)
+                const unitDisp = isLegacyPs ? 'ns' : v.unit
+                const metricDisp = isLegacyPs ? v.metric.replace(/_ps$/, '_ns') : v.metric
+                return (
+                  <li key={v.metric}>
+                    <span className="tm-mono">{metricDisp}</span>
+                    <span>
+                      <b className="tm-val-crit">{actualDisp}</b> {t('/ 목표 {{limit}} {{unit}}', { limit: limitDisp, unit: unitDisp })}
+                    </span>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

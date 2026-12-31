@@ -90,7 +90,7 @@ export default function TimingPage() {
   const [baselineVersionId, setBaselineVersionId] = useState('')
   const [detail, setDetail] = useState<TimingVersionDetail | null>(null)
   const [activeTab, setActiveTab] = useState<TimingTab>(() => parseTimingTab(initialSp.get('tab')))
-  const [unitMode, setUnitMode] = useState<TimingUnitMode>('ps')
+  const [unitMode, setUnitMode] = useState<TimingUnitMode>('ns')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -563,6 +563,7 @@ export default function TimingPage() {
   const maxCap = detail ? pickSummaryMetric(detail, 'max_cap') : { cell: null, isUniq: false }
   const cpc = detail ? pickSummaryMetric(detail, 'cpc') : { cell: null, isUniq: false }
   const gnoise = detail ? pickSummaryMetric(detail, 'gnoise') : { cell: null, isUniq: false }
+  const minPulse = detail ? pickSummaryMetric(detail, 'min_pulse') : { cell: null, isUniq: false }
 
   const drvSiTotalNvp =
     (clkMttv.cell?.nvp ?? 0)
@@ -570,6 +571,7 @@ export default function TimingPage() {
     + (maxCap.cell?.nvp ?? 0)
     + (cpc.cell?.nvp ?? 0)
     + (gnoise.cell?.nvp ?? 0)
+    + (minPulse.cell?.nvp ?? 0)
   const holdWorstWns =
     hR2r.cell?.wns !== null && hR2r.cell?.wns !== undefined && hIo.cell?.wns !== null && hIo.cell?.wns !== undefined
       ? Math.min(hR2r.cell.wns, hIo.cell.wns)
@@ -685,13 +687,13 @@ export default function TimingPage() {
             </div>
             <div className="tm-kpi-card">
               <span className="tm-kpi-lbl">
-                MTTV · Cap · CPC · gnoise <em className="tm-kpi-src">{detail.signoff_summary?.uniq_source !== 'unavailable' ? 'Total(uniq)' : 'Total'}</em>
+                MTTV · Cap · CPC · gnoise · MPW <em className="tm-kpi-src">{detail.signoff_summary?.uniq_source !== 'unavailable' ? 'Total(uniq)' : 'Total'}</em>
               </span>
               <strong className={drvSiTotalNvp > 0 ? 'tm-val-warn' : 'tm-val-ok'}>
                 {t('{{count}}건', { count: drvSiTotalNvp.toLocaleString() })}
               </strong>
               <small className="tm-muted">
-                clk {clkMttv.cell?.nvp ?? '—'} · data {dataMttv.cell?.nvp ?? '—'} · cap {maxCap.cell?.nvp ?? '—'} · cpc {cpc.cell?.nvp ?? '—'} · gn {gnoise.cell?.nvp ?? '—'}
+                clk {clkMttv.cell?.nvp ?? '—'} · data {dataMttv.cell?.nvp ?? '—'} · cap {maxCap.cell?.nvp ?? '—'} · cpc {cpc.cell?.nvp ?? '—'} · gn {gnoise.cell?.nvp ?? '—'} · mpw {minPulse.cell?.nvp ?? '—'}
               </small>
             </div>
             <div className="tm-kpi-card">

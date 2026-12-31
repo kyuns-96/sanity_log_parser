@@ -149,17 +149,23 @@ _DIRECT_CATEGORY_ALIASES: dict[str, SignoffCategoryKey] = {
     "drv_cap": "max_cap",
     "max_capacitance": "max_cap",
     "cpc": "cpc",
-    "mpw": "cpc",
-    "min_pulse_width": "cpc",
     "clock_pulse_check": "cpc",
+    "clock_period_check": "cpc",
     "min_period": "cpc",
-    "pulse_width": "cpc",
+    "double_switching": "cpc",
     "gnoise": "gnoise",
     "g_noise": "gnoise",
     "glitch_noise": "gnoise",
     "glitch": "gnoise",
     "noise": "gnoise",
     "si_noise": "gnoise",
+    "min_pulse": "min_pulse",
+    "min-pulse": "min_pulse",
+    "min pulse": "min_pulse",
+    "min_pulse_width": "min_pulse",
+    "min_pw": "min_pulse",
+    "mpw": "min_pulse",
+    "pulse_width": "min_pulse",
 }
 
 
@@ -407,10 +413,10 @@ def build_signoff_summary(
                     tns=None,
                     nvp=d.max_cap_count,
                 )
-        if "cpc" not in seen_cats:
+        if "min_pulse" not in seen_cats:
             if d.mpw_worst_ps is not None or d.mpw_count > 0:
-                row.metrics["cpc"] = _merge_cell(
-                    row.metrics.get("cpc"),
+                row.metrics["min_pulse"] = _merge_cell(
+                    row.metrics.get("min_pulse"),
                     wns=d.mpw_worst_ps,
                     tns=None,
                     nvp=d.mpw_count,
@@ -427,6 +433,15 @@ def build_signoff_summary(
         uniq_source=uniq_source,  # type: ignore[arg-type]
         units=default_units,
     )
+
+
+def normalize_histogram_labels(labels: Sequence[str] | None) -> list[str]:
+    """Ensure Slack histogram labels always use canonical ns labels (including legacy ps DB rows)."""
+    if not labels or len(labels) != len(SLACK_HISTOGRAM_LABELS):
+        return list(SLACK_HISTOGRAM_LABELS)
+    if any("ps" in str(lbl).lower() for lbl in labels):
+        return list(SLACK_HISTOGRAM_LABELS)
+    return [str(lbl) for lbl in labels]
 
 
 def bucket_slack_ps(slack_ps: float) -> int | None:
@@ -568,10 +583,11 @@ def aggregate_timing_kpis(
     )
     drv_fanout_total = sum(d.max_fanout_count for d in d_list)
     mpw_total = (
-        int(sig_tot["cpc"].nvp or 0)
-        if ("cpc" in sig_tot and sig_tot["cpc"].nvp is not None)
+        int(sig_tot["min_pulse"].nvp or 0)
+        if ("min_pulse" in sig_tot and sig_tot["min_pulse"].nvp is not None)
         else sum(d.mpw_count for d in d_list)
     )
+    cpc_total = int(sig_tot["cpc"].nvp or 0) if ("cpc" in sig_tot and sig_tot["cpc"].nvp is not None) else 0
     gnoise_total = int(sig_tot["gnoise"].nvp or 0) if ("gnoise" in sig_tot and sig_tot["gnoise"].nvp is not None) else 0
 
     worst_setup_row = min(setup_rows, key=lambda r: r.wns_ps, default=None)
@@ -598,8 +614,9 @@ def aggregate_timing_kpis(
         "drv_cap_count": drv_cap_total,
         "drv_fanout_count": drv_fanout_total,
         "mpw_count": mpw_total,
+        "cpc_count": cpc_total,
         "gnoise_count": gnoise_total,
-        "drv_total_count": drv_tran_total + drv_cap_total + drv_fanout_total + mpw_total + gnoise_total,
+        "drv_total_count": drv_tran_total + drv_cap_total + drv_fanout_total + mpw_total + cpc_total + gnoise_total,
         "histogram_labels": list(SLACK_HISTOGRAM_LABELS),
         "setup_histogram": setup_hist,
         "hold_histogram": hold_hist,
@@ -623,19 +640,24 @@ def evaluate_timing_spec(kpi: dict[str, Any], spec: TimingSpecInput | dict[str, 
     sp = spec if isinstance(spec, TimingSpecInput) else TimingSpecInput.model_validate(spec)
     violations: list[dict[str, Any]] = []
 
-    def _chk_min(metric: str, actual: float | None, limit: float, unit: str) -> None:
-        if actual is not None and actual < limit:
-            violations.append({"metric": metric, "actual": actual, "limit": limit, "unit": unit})
+    def _chk_min_ns(metric: str, actual_ps: float | None, limit_ps: float) -> None:
+        if actual_ps is not None and actual_ps < limit_ps:
+            violations.append({
+                "metric": metric,
+                "actual": round(actual_ps / 1000.0, 4),
+                "limit": round(limit_ps / 1000.0, 4),
+                "unit": "ns",
+            })
 
     def _chk_max(metric: str, actual: int | None, limit: int, unit: str) -> None:
         if actual is not None and actual > limit:
             violations.append({"metric": metric, "actual": actual, "limit": limit, "unit": unit})
 
-    _chk_min("setup_wns_ps", kpi.get("setup_wns_ps"), sp.setup_wns_limit_ps, "ps")
-    _chk_min("setup_tns_ps", kpi.get("setup_tns_ps"), sp.setup_tns_limit_ps, "ps")
+    _chk_min_ns("setup_wns_ns", kpi.get("setup_wns_ps"), sp.setup_wns_limit_ps)
+    _chk_min_ns("setup_tns_ns", kpi.get("setup_tns_ps"), sp.setup_tns_limit_ps)
     _chk_max("setup_nvp", kpi.get("setup_nvp"), sp.setup_nvp_limit, "paths")
-    _chk_min("hold_wns_ps", kpi.get("hold_wns_ps"), sp.hold_wns_limit_ps, "ps")
-    _chk_min("hold_tns_ps", kpi.get("hold_tns_ps"), sp.hold_tns_limit_ps, "ps")
+    _chk_min_ns("hold_wns_ns", kpi.get("hold_wns_ps"), sp.hold_wns_limit_ps)
+    _chk_min_ns("hold_tns_ns", kpi.get("hold_tns_ps"), sp.hold_tns_limit_ps)
     _chk_max("hold_nvp", kpi.get("hold_nvp"), sp.hold_nvp_limit, "paths")
     _chk_max("drv_tran_count", kpi.get("drv_tran_count"), sp.max_tran_limit_count, "nets")
     _chk_max("drv_cap_count", kpi.get("drv_cap_count"), sp.max_cap_limit_count, "nets")

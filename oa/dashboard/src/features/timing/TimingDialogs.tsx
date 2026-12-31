@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Copy, Check } from 'lucide-react'
 import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
@@ -6,6 +6,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { nsToPs, psToNs } from './timingUnits'
 import type { TimingSpec } from './types'
 import { useTranslation } from 'react-i18next'
 
@@ -24,16 +25,30 @@ export function TimingSpecDialog({
 }) {
   const { t } = useTranslation()
   const [targetFreq, setTargetFreq] = useState(String(initialSpec?.target_freq_mhz ?? 1000))
-  const [setupWns, setSetupWns] = useState(String(initialSpec?.setup_wns_limit_ps ?? 0))
-  const [setupTns, setSetupTns] = useState(String(initialSpec?.setup_tns_limit_ps ?? 0))
+  const [setupWns, setSetupWns] = useState(String(psToNs(initialSpec?.setup_wns_limit_ps ?? 0)))
+  const [setupTns, setSetupTns] = useState(String(psToNs(initialSpec?.setup_tns_limit_ps ?? 0)))
   const [setupNvp, setSetupNvp] = useState(String(initialSpec?.setup_nvp_limit ?? 0))
-  const [holdWns, setHoldWns] = useState(String(initialSpec?.hold_wns_limit_ps ?? 0))
+  const [holdWns, setHoldWns] = useState(String(psToNs(initialSpec?.hold_wns_limit_ps ?? 0)))
   const [holdNvp, setHoldNvp] = useState(String(initialSpec?.hold_nvp_limit ?? 0))
   const [tranCnt, setTranCnt] = useState(String(initialSpec?.max_tran_limit_count ?? 0))
   const [capCnt, setCapCnt] = useState(String(initialSpec?.max_cap_limit_count ?? 0))
   const [notes, setNotes] = useState(initialSpec?.notes ?? '')
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
+
+  useEffect(() => {
+    if (!open) return
+    setTargetFreq(String(initialSpec?.target_freq_mhz ?? 1000))
+    setSetupWns(String(psToNs(initialSpec?.setup_wns_limit_ps ?? 0)))
+    setSetupTns(String(psToNs(initialSpec?.setup_tns_limit_ps ?? 0)))
+    setSetupNvp(String(initialSpec?.setup_nvp_limit ?? 0))
+    setHoldWns(String(psToNs(initialSpec?.hold_wns_limit_ps ?? 0)))
+    setHoldNvp(String(initialSpec?.hold_nvp_limit ?? 0))
+    setTranCnt(String(initialSpec?.max_tran_limit_count ?? 0))
+    setCapCnt(String(initialSpec?.max_cap_limit_count ?? 0))
+    setNotes(initialSpec?.notes ?? '')
+    setErr('')
+  }, [open, initialSpec])
 
   async function submit() {
     setSaving(true)
@@ -43,10 +58,10 @@ export function TimingSpecDialog({
       await onSave({
         target_freq_mhz: freq && freq > 0 ? freq : null,
         target_period_ps: freq && freq > 0 ? Math.round((1_000_000 / freq) * 100) / 100 : null,
-        setup_wns_limit_ps: Number(setupWns) || 0,
-        setup_tns_limit_ps: Number(setupTns) || 0,
+        setup_wns_limit_ps: nsToPs(Number(setupWns) || 0),
+        setup_tns_limit_ps: nsToPs(Number(setupTns) || 0),
         setup_nvp_limit: Math.max(0, Math.round(Number(setupNvp) || 0)),
-        hold_wns_limit_ps: Number(holdWns) || 0,
+        hold_wns_limit_ps: nsToPs(Number(holdWns) || 0),
         hold_tns_limit_ps: 0,
         hold_nvp_limit: Math.max(0, Math.round(Number(holdNvp) || 0)),
         max_tran_limit_count: Math.max(0, Math.round(Number(tranCnt) || 0)),
@@ -72,10 +87,10 @@ export function TimingSpecDialog({
         </DialogHeader>
         <div className="tm-form-grid">
           <label><span>{t('목표 주파수 (MHz)')}</span><Input type="number" value={targetFreq} onChange={e => setTargetFreq(e.target.value)} /></label>
-          <label><span>{t('Setup WNS 한계 (ps)')}</span><Input type="number" value={setupWns} onChange={e => setSetupWns(e.target.value)} /></label>
-          <label><span>{t('Setup TNS 한계 (ps)')}</span><Input type="number" value={setupTns} onChange={e => setSetupTns(e.target.value)} /></label>
+          <label><span>{t('Setup WNS 한계 (ns)')}</span><Input type="number" step="0.001" value={setupWns} onChange={e => setSetupWns(e.target.value)} /></label>
+          <label><span>{t('Setup TNS 한계 (ns)')}</span><Input type="number" step="0.001" value={setupTns} onChange={e => setSetupTns(e.target.value)} /></label>
           <label><span>{t('Setup NVP 상한')}</span><Input type="number" value={setupNvp} onChange={e => setSetupNvp(e.target.value)} /></label>
-          <label><span>{t('Hold WNS 한계 (ps)')}</span><Input type="number" value={holdWns} onChange={e => setHoldWns(e.target.value)} /></label>
+          <label><span>{t('Hold WNS 한계 (ns)')}</span><Input type="number" step="0.001" value={holdWns} onChange={e => setHoldWns(e.target.value)} /></label>
           <label><span>{t('Hold NVP 상한')}</span><Input type="number" value={holdNvp} onChange={e => setHoldNvp(e.target.value)} /></label>
           <label><span>{t('Max Tran 위반 상한')}</span><Input type="number" value={tranCnt} onChange={e => setTranCnt(e.target.value)} /></label>
           <label><span>{t('Max Cap 위반 상한')}</span><Input type="number" value={capCnt} onChange={e => setCapCnt(e.target.value)} /></label>
@@ -127,7 +142,7 @@ export function TimingUploadDialog({
   const [layout, setLayout] = useState<'PRE' | 'POST'>('POST')
   const [ecoNum, setEcoNum] = useState('route')
   const [tool, setTool] = useState('primetime')
-  const [unit, setUnit] = useState<'ps' | 'ns'>('ns')
+  const [unit, setUnit] = useState<'ps' | 'ns'>('ps')
   const [scenario, setScenario] = useState('func_ssg_0p675v_125c_cworst')
   const [summaryCsv, setSummaryCsv] = useState('')
   const [qorCsv, setQorCsv] = useState('')
@@ -135,7 +150,7 @@ export function TimingUploadDialog({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
-  const cliCmd = t('# 1) PrimeTime 세션 추출 (vwp/timing/export_atlas_sta.tcl)\n#    ATLAS_SESSION_LIST=./sessions.tsv ATLAS_OUT_DIR=./atlas_sta_out pt_shell -f vwp/timing/export_atlas_sta.tcl\n# 2) Rust 병렬 파싱 + 9개 대분류 Signoff 요약 + DATIM2 CAS 업로드\nbin/timing --project "{{projectName}}" --block "{{blockName}}" --net-ver {{netVer}} --revision {{rev}} --layout {{layout}} --eco-num {{ecoNum}} --register-version --tool {{tool}} --time-unit {{unit}} --sta-dir ./atlas_sta_out\n# (또는 사내 Signoff 요약 CSV/TSV 직접 업로드: --summary-csv ./signoff_summary.tsv)', { projectName, blockName, netVer, rev, layout, ecoNum, tool, unit })
+  const cliCmd = t('# 1) PrimeTime 세션 추출 (vwp/timing/export_atlas_sta.tcl)\n#    ATLAS_SESSION_LIST=./sessions.tsv ATLAS_OUT_DIR=./atlas_sta_out pt_shell -f vwp/timing/export_atlas_sta.tcl\n# 2) Rust 병렬 파싱 + 10개 대분류 Signoff 요약 + DATIM2 CAS 업로드\nbin/timing --project "{{projectName}}" --block "{{blockName}}" --net-ver {{netVer}} --revision {{rev}} --layout {{layout}} --eco-num {{ecoNum}} --register-version --tool {{tool}} --time-unit {{unit}} --sta-dir ./atlas_sta_out\n# (또는 사내 Signoff 요약 CSV/TSV 직접 업로드: --summary-csv ./signoff_summary.tsv)', { projectName, blockName, netVer, rev, layout, ecoNum, tool, unit })
 
   function copyCli() {
     void copyTextToClipboard(cliCmd).then(ok => {
@@ -208,21 +223,21 @@ export function TimingUploadDialog({
             </select>
           </label>
           <label>
-            <span>{t('시간 단위')}</span>
+            <span>{t('입력 리포트 단위')}</span>
             <select className="tm-select" value={unit} onChange={e => setUnit(e.target.value as 'ps' | 'ns')}>
-              <option value="ns">{t('ns (PrimeTime 기본)')}</option>
-              <option value="ps">ps</option>
+              <option value="ps">{t('ps (리포트 기본 → ns 변환)')}</option>
+              <option value="ns">ns</option>
             </select>
           </label>
         </div>
 
         <label className="tm-form-full">
-          <span>{t('Signoff 요약표 CSV/TSV 붙여넣기 (선택: Mode, Corner × 9개 대분류 WNS/TNS/NVP + Total / Total(uniq))')}</span>
+          <span>{t('Signoff 요약표 CSV/TSV 붙여넣기 (선택: Mode, Corner × 10개 대분류 WNS/TNS/NVP + Total / Total(uniq))')}</span>
           <Textarea
             rows={4}
             value={summaryCsv}
             onChange={e => setSummaryCsv(e.target.value)}
-            placeholder={'Mode,Corner,setup(io)_wns,setup(io)_tns,setup(io)_nvp,setup(r2r)_wns,setup(r2r)_tns,setup(r2r)_nvp,hold(io)_wns,hold(io)_tns,hold(io)_nvp,hold(r2r)_wns,hold(r2r)_tns,hold(r2r)_nvp,clk_mttv_wns,clk_mttv_tns,clk_mttv_nvp,data_mttv_wns,data_mttv_tns,data_mttv_nvp,max_cap_wns,max_cap_tns,max_cap_nvp,cpc_wns,cpc_tns,cpc_nvp,gnoise_wns,gnoise_tns,gnoise_nvp\nfunc,ss_0p67v_m40c_rcw,-0.012,-0.045,4,-0.038,-0.620,28,0,0,0,-0.005,-0.015,3,0,0,0,-0.014,-0.090,7,-0.004,-0.012,3,0,0,0,-0.010,-0.025,2\nTotal(uniq),,-0.012,-0.045,4,-0.038,-0.510,21,0,0,0,-0.005,-0.011,2,0,0,0,-0.014,-0.065,5,-0.004,-0.010,2,0,0,0,-0.010,-0.020,2'}
+            placeholder={'Mode,Corner,setup(io)_wns,setup(io)_tns,setup(io)_nvp,setup(r2r)_wns,setup(r2r)_tns,setup(r2r)_nvp,hold(io)_wns,hold(io)_tns,hold(io)_nvp,hold(r2r)_wns,hold(r2r)_tns,hold(r2r)_nvp,clk_mttv_wns,clk_mttv_tns,clk_mttv_nvp,data_mttv_wns,data_mttv_tns,data_mttv_nvp,max_cap_wns,max_cap_tns,max_cap_nvp,cpc_wns,cpc_tns,cpc_nvp,gnoise_wns,gnoise_tns,gnoise_nvp,min_pulse_wns,min_pulse_tns,min_pulse_nvp\nfunc,ss_0p67v_m40c_rcw,-0.012,-0.045,4,-0.038,-0.620,28,0,0,0,-0.005,-0.015,3,0,0,0,-0.014,-0.090,7,-0.004,-0.012,3,0,0,0,-0.010,-0.025,2,-0.006,-0.012,2\nTotal(uniq),,-0.012,-0.045,4,-0.038,-0.510,21,0,0,0,-0.005,-0.011,2,0,0,0,-0.014,-0.065,5,-0.004,-0.010,2,0,0,0,-0.010,-0.020,2,-0.006,-0.010,1'}
           />
         </label>
         <label className="tm-form-full">
@@ -230,8 +245,8 @@ export function TimingUploadDialog({
           <Input value={scenario} onChange={e => setScenario(e.target.value)} />
         </label>
         <label className="tm-form-full">
-          <span>{t('표준 QoR CSV 붙여넣기 (선택: scenario,check_type,path_group,wns_ps,tns_ps,nvp)')}</span>
-          <Textarea rows={2} value={qorCsv} onChange={e => setQorCsv(e.target.value)} placeholder="func_ssg,setup,reg2reg,-42.5,-890.0,34" />
+          <span>{t('표준 QoR CSV 붙여넣기 (선택: scenario,check_type,path_group,wns_ns,tns_ns,nvp)')}</span>
+          <Textarea rows={2} value={qorCsv} onChange={e => setQorCsv(e.target.value)} placeholder="scenario,check_type,path_group,wns_ns,tns_ns,nvp&#10;func_ssg,setup,reg2reg,-0.0425,-0.890,34" />
         </label>
         <label className="tm-form-full">
           <span>{t('PrimeTime / Tempus `report_timing` 텍스트 붙여넣기 (선택)')}</span>

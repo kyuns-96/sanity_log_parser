@@ -57,6 +57,7 @@ from common.timing.summary import (
     compute_signoff_total_uniq,
     evaluate_timing_spec,
     is_io_path_group,
+    normalize_histogram_labels,
     normalize_signoff_category,
 )
 
@@ -101,6 +102,7 @@ __all__ = [
     "is_io_path_group",
     "is_wide_signoff_csv",
     "load_atlas_sta_directory",
+    "normalize_histogram_labels",
     "normalize_signoff_category",
     "parse_atlas_qor_tsv",
     "parse_atlas_sta_batch",

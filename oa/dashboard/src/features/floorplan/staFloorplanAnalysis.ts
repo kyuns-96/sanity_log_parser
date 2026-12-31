@@ -8,6 +8,7 @@
  *  - Macro-to-Macro / Region-to-Region Critical Path Bundles
  */
 import type { DecodedTimingEndpoint, DecodedTimingPack, TimingCheckType } from '../timing/types'
+import { formatPsAsNs, psToNs } from '../timing/timingUnits'
 import type { PtTimingPath, PtTimingStage, ResolvedPtTimingPath } from './ptTiming'
 import i18n from '@/lib/i18n'
 
@@ -39,8 +40,8 @@ export interface StaHeatmapCell {
   y0: number
   x1: number
   y1: number
-  wnsPs: number
-  tnsPs: number
+  wnsNs: number
+  tnsNs: number
   nvp: number
   intensity: number // 0..1
 }
@@ -63,8 +64,8 @@ export interface StaMacroBundle {
   x2: number
   y2: number
   count: number
-  worstSlackPs: number
-  tnsPs: number
+  worstSlackNs: number
+  tnsNs: number
   dominantScenario: string
   pathIds: string[]
 }
@@ -124,8 +125,8 @@ export function decodedTimingToPtPaths(
           point: st.pin,
           cellType: st.cell_ref || 'net',
           isPort: !st.pin.includes('/'),
-          incr: Number((st.cell_delay_ps + st.net_delay_ps).toFixed(3)),
-          arrival: st.arrival_ps,
+          incr: psToNs(st.cell_delay_ps + st.net_delay_ps),
+          arrival: psToNs(st.arrival_ps),
           edge: st.is_rising ? 'r' : 'f',
           reportCoord: st.x_um !== null && st.y_um !== null ? [st.x_um, st.y_um] : null,
           section: st.is_clock_path ? (st.is_capture_clock ? 'capture_clock' : 'launch_clock') : 'data',
@@ -150,11 +151,11 @@ export function decodedTimingToPtPaths(
       pathGroup: ep.path_group,
       pathType: ep.check_type === 'hold' || ep.check_type === 'removal' ? 'min' : 'max',
       scenario: ep.scenario,
-      arrivalTime: ep.arrival_ps,
-      requiredTime: ep.required_ps,
-      slack: ep.slack_ps,
+      arrivalTime: psToNs(ep.arrival_ps),
+      requiredTime: psToNs(ep.required_ps),
+      slack: psToNs(ep.slack_ps),
       status: ep.slack_ps < 0 ? 'VIOLATED' : 'MET',
-      timeUnit: 'ps',
+      timeUnit: 'ns',
       stages,
       source: 'db',
       skewPs: ep.skew_ps,
@@ -182,13 +183,13 @@ export function classifyStaRootCause(
   const detour = rp.detourRatio ?? (rp.manhattanUm && rp.hopManhattanUm && rp.manhattanUm >= 10 ? rp.hopManhattanUm / rp.manhattanUm : 1)
 
   if (p.pathType === 'min' && skewAbs >= 25) {
-    return { cause: 'clock_skew', reason: `Hold Skew ${p.skewPs?.toFixed(1)} ps` }
+    return { cause: 'clock_skew', reason: `Hold Skew ${formatPsAsNs(p.skewPs)}` }
   }
   if (skewAbs >= 50) {
-    return { cause: 'clock_skew', reason: `Clock Skew ${p.skewPs?.toFixed(1)} ps` }
+    return { cause: 'clock_skew', reason: `Clock Skew ${formatPsAsNs(p.skewPs)}` }
   }
   if (maxTran >= 180) {
-    return { cause: 'drv_slew', reason: `Max Tran ${Math.round(maxTran)} ps` }
+    return { cause: 'drv_slew', reason: `Max Tran ${formatPsAsNs(maxTran)}` }
   }
   if (detour >= 1.55 && (netShare >= 0.35 || (rp.hopManhattanUm ?? 0) >= 120)) {
     return { cause: 'detour', reason: i18n.t('우회 {{detour}}× (Net {{netShare}}%)', { detour: detour.toFixed(2), netShare: Math.round(netShare * 100) }) }
@@ -204,7 +205,7 @@ export function classifyStaRootCause(
   }
   return {
     cause: 'cell_dominated',
-    reason: depth > 0 ? i18n.t('Cell {{cellDly}}ps ({{depth}}단)', { cellDly: Math.round(cellDly), depth }) : i18n.t('Cell 지연 지배'),
+    reason: depth > 0 ? i18n.t('Cell {{cellDly}}ns ({{depth}}단)', { cellDly: formatPsAsNs(cellDly, { unit: false }), depth }) : i18n.t('Cell 지연 지배'),
   }
 }
 
@@ -223,7 +224,7 @@ export function buildStaSpatialHeatmap(
   const cellW = dw / cols
   const cellH = dh / rows
 
-  const map = new Map<number, { gx: number; gy: number; wnsPs: number; tnsPs: number; nvp: number }>()
+  const map = new Map<number, { gx: number; gy: number; wnsNs: number; tnsNs: number; nvp: number }>()
   let totalViolating = 0
 
   for (const rp of resolvedPaths) {
@@ -236,10 +237,10 @@ export function buildStaSpatialHeatmap(
     const key = gy * cols + gx
     const prev = map.get(key)
     if (!prev) {
-      map.set(key, { gx, gy, wnsPs: slack, tnsPs: slack, nvp: 1 })
+      map.set(key, { gx, gy, wnsNs: slack, tnsNs: slack, nvp: 1 })
     } else {
-      if (slack < prev.wnsPs) prev.wnsPs = slack
-      prev.tnsPs += slack
+      if (slack < prev.wnsNs) prev.wnsNs = slack
+      prev.tnsNs += slack
       prev.nvp += 1
     }
   }
@@ -248,14 +249,14 @@ export function buildStaSpatialHeatmap(
 
   let maxValue = 0
   for (const item of map.values()) {
-    const val = metric === 'wns' ? Math.abs(item.wnsPs) : metric === 'tns' ? Math.abs(item.tnsPs) : item.nvp
+    const val = metric === 'wns' ? Math.abs(item.wnsNs) : metric === 'tns' ? Math.abs(item.tnsNs) : item.nvp
     if (val > maxValue) maxValue = val
   }
   maxValue = Math.max(1e-6, maxValue)
 
   const cells: StaHeatmapCell[] = []
   for (const item of map.values()) {
-    const val = metric === 'wns' ? Math.abs(item.wnsPs) : metric === 'tns' ? Math.abs(item.tnsPs) : item.nvp
+    const val = metric === 'wns' ? Math.abs(item.wnsNs) : metric === 'tns' ? Math.abs(item.tnsNs) : item.nvp
     cells.push({
       gx: item.gx,
       gy: item.gy,
@@ -263,8 +264,8 @@ export function buildStaSpatialHeatmap(
       y0: y0 + item.gy * cellH,
       x1: x0 + (item.gx + 1) * cellW,
       y1: y0 + (item.gy + 1) * cellH,
-      wnsPs: Number(item.wnsPs.toFixed(1)),
-      tnsPs: Number(item.tnsPs.toFixed(1)),
+      wnsNs: Number(item.wnsNs.toFixed(4)),
+      tnsNs: Number(item.tnsNs.toFixed(4)),
       nvp: item.nvp,
       intensity: Math.max(0.15, Math.min(1, val / maxValue)),
     })
@@ -296,8 +297,8 @@ export function buildStaMacroBundles(
     exSum: number
     eySum: number
     count: number
-    worstSlackPs: number
-    tnsPs: number
+    worstSlackNs: number
+    tnsNs: number
     dominantScenario: string
     pathIds: string[]
   }>()
@@ -322,8 +323,8 @@ export function buildStaMacroBundles(
         exSum: rp.end.x,
         eySum: rp.end.y,
         count: 1,
-        worstSlackPs: slack,
-        tnsPs: slack,
+        worstSlackNs: slack,
+        tnsNs: slack,
         dominantScenario: rp.path.scenario || '',
         pathIds: [rp.path.id],
       })
@@ -333,9 +334,9 @@ export function buildStaMacroBundles(
       prev.exSum += rp.end.x
       prev.eySum += rp.end.y
       prev.count += 1
-      prev.tnsPs += slack
-      if (slack < prev.worstSlackPs) {
-        prev.worstSlackPs = slack
+      prev.tnsNs += slack
+      if (slack < prev.worstSlackNs) {
+        prev.worstSlackNs = slack
         prev.dominantScenario = rp.path.scenario || prev.dominantScenario
       }
       prev.pathIds.push(rp.path.id)
@@ -352,11 +353,11 @@ export function buildStaMacroBundles(
       x2: g.exSum / g.count,
       y2: g.eySum / g.count,
       count: g.count,
-      worstSlackPs: Number(g.worstSlackPs.toFixed(1)),
-      tnsPs: Number(g.tnsPs.toFixed(1)),
+      worstSlackNs: Number(g.worstSlackNs.toFixed(4)),
+      tnsNs: Number(g.tnsNs.toFixed(4)),
       dominantScenario: g.dominantScenario,
       pathIds: g.pathIds,
     }))
-    .sort((a, b) => a.tnsPs - b.tnsPs)
+    .sort((a, b) => a.tnsNs - b.tnsNs)
     .slice(0, maxBundles)
 }

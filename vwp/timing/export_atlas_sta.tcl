@@ -46,19 +46,34 @@ proc _atlas_json_escape {str} {
 
 proc _atlas_detect_units {} {
     # Detect PrimeTime time & capacitance units safely across PT versions
+    # Handles formats such as:
+    #   Time_unit       : 1.000000e-12 Second(ps)
+    #   Time_unit       : 1.000000e-12 Second(1ps)
+    #   Time_unit       : 1ps
+    #   Time_unit       : 1.000000e-09 Second(ns)
+    #   Capacitance_unit: 1.000000e-15 Farad(fF)
+    #   Capacitance_unit: 1.000000e-12 Farad(pF)
     set time_unit "ns"
     set cap_unit "pF"
     set raw ""
     catch { redirect -variable raw { report_units } }
-    if {[regexp -nocase {Time_unit\s*:\s*([0-9.eE+-]+)\s*([a-zA-Z]+)} $raw -> _m tu]} {
-        if {[string match -nocase "ps*" $tu]} { set time_unit "ps" }
-        if {[string match -nocase "ns*" $tu]} { set time_unit "ns" }
+    if {[regexp -nocase {Time[\s_]+unit\s*:\s*([^\r\n]+)} $raw -> tline]} {
+        if {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?ps(?:[^a-zA-Z]|$)|e-12(?:[^0-9]|$)} $tline]} {
+            set time_unit "ps"
+        } elseif {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?ns(?:[^a-zA-Z]|$)|e-0?9(?:[^0-9]|$)} $tline]} {
+            set time_unit "ns"
+        }
     } elseif {[regexp -nocase {1\s*ps} $raw]} {
         set time_unit "ps"
     }
-    if {[regexp -nocase {Capacitance_unit\s*:\s*([0-9.eE+-]+)\s*([a-zA-Z]+)} $raw -> _m cu]} {
-        if {[string match -nocase "ff*" $cu]} { set cap_unit "fF" }
-        if {[string match -nocase "pf*" $cu]} { set cap_unit "pF" }
+    if {[regexp -nocase {Capacitance[\s_]+unit\s*:\s*([^\r\n]+)} $raw -> cline]} {
+        if {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?ff(?:[^a-zA-Z]|$)|e-15(?:[^0-9]|$)} $cline]} {
+            set cap_unit "fF"
+        } elseif {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?pf(?:[^a-zA-Z]|$)|e-12(?:[^0-9]|$)} $cline]} {
+            set cap_unit "pF"
+        }
+    } elseif {$time_unit eq "ps"} {
+        set cap_unit "fF"
     }
     return [list $time_unit $cap_unit]
 }
@@ -121,8 +136,9 @@ proc _atlas_write_qor_tsv {out_path viol_path scenario mode corner pvt rc time_u
         lassign [_atlas_collect_violators [list report_constraint -max_transition -all_violators -nosplit]] data_mttv_cnt data_mttv_wns data_mttv_tns data_mttv_pairs
     }
     lassign [_atlas_collect_violators [list report_constraint -max_capacitance -all_violators -nosplit]] max_cap_cnt max_cap_wns max_cap_tns max_cap_pairs
-    lassign [_atlas_collect_violators [list report_min_pulse_width -all_violators -nosplit]] cpc_cnt cpc_wns cpc_tns cpc_pairs
+    lassign [_atlas_collect_violators [list report_min_period -all_violators -nosplit]] cpc_cnt cpc_wns cpc_tns cpc_pairs
     lassign [_atlas_collect_violators [list report_noise -all_violators -nosplit]] gnoise_cnt gnoise_wns gnoise_tns gnoise_pairs
+    lassign [_atlas_collect_violators [list report_min_pulse_width -all_violators -nosplit]] min_pulse_cnt min_pulse_wns min_pulse_tns min_pulse_pairs
 
     # Write per-pin violators TSV so `bin/timing` can compute exact cross-scenario Total(uniq)
     if {$viol_path ne ""} {
@@ -135,6 +151,7 @@ proc _atlas_write_qor_tsv {out_path viol_path scenario mode corner pvt rc time_u
         foreach pair $max_cap_pairs   { puts $vfp "$scenario\tmax_cap\t[lindex $pair 0]\t[lindex $pair 1]\t$cap_unit" }
         foreach pair $cpc_pairs       { puts $vfp "$scenario\tcpc\t[lindex $pair 0]\t[lindex $pair 1]\t$time_unit" }
         foreach pair $gnoise_pairs    { puts $vfp "$scenario\tgnoise\t[lindex $pair 0]\t[lindex $pair 1]\tV" }
+        foreach pair $min_pulse_pairs { puts $vfp "$scenario\tmin_pulse\t[lindex $pair 0]\t[lindex $pair 1]\t$time_unit" }
         close $vfp
     }
 
@@ -206,12 +223,13 @@ proc _atlas_write_qor_tsv {out_path viol_path scenario mode corner pvt rc time_u
     }
     _flush_grp $fp $scenario $mode $corner $time_unit $cur_group $s_wns $s_tns $s_nvp $h_wns $h_tns $h_nvp clk_period emitted
 
-    # Emit 9-category signoff DRV/Noise rows (full WNS/TNS/NVP) + legacy fanout
+    # Emit 10-category signoff DRV/Noise/Pulse rows (full WNS/TNS/NVP) + legacy fanout
     puts $fp "$scenario\t$mode\t$corner\tclk_mttv\tDRV\t\t\t[expr {$clk_mttv_wns eq "" ? 0.0 : $clk_mttv_wns}]\t$clk_mttv_tns\t$clk_mttv_cnt\t\t$time_unit"
     puts $fp "$scenario\t$mode\t$corner\tdata_mttv\tDRV\t\t\t[expr {$data_mttv_wns eq "" ? 0.0 : $data_mttv_wns}]\t$data_mttv_tns\t$data_mttv_cnt\t\t$time_unit"
     puts $fp "$scenario\t$mode\t$corner\tmax_cap\tDRV\t\t\t[expr {$max_cap_wns eq "" ? 0.0 : $max_cap_wns}]\t$max_cap_tns\t$max_cap_cnt\t\t$cap_unit"
     puts $fp "$scenario\t$mode\t$corner\tcpc\tDRV\t\t\t[expr {$cpc_wns eq "" ? 0.0 : $cpc_wns}]\t$cpc_tns\t$cpc_cnt\t\t$time_unit"
     puts $fp "$scenario\t$mode\t$corner\tgnoise\tSI\t\t\t[expr {$gnoise_wns eq "" ? 0.0 : $gnoise_wns}]\t$gnoise_tns\t$gnoise_cnt\t\tV"
+    puts $fp "$scenario\t$mode\t$corner\tmin_pulse\tDRV\t\t\t[expr {$min_pulse_wns eq "" ? 0.0 : $min_pulse_wns}]\t$min_pulse_tns\t$min_pulse_cnt\t\t$time_unit"
     puts $fp "$scenario\t$mode\t$corner\tdrv_fanout\tDRV\t\t\t$drv_fo_worst\t\t$drv_fo_cnt\t\tcount"
     close $fp
 

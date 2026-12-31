@@ -7,6 +7,7 @@ import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
 import { getEffectiveMacrosForPane, type FloorplanCommandHost } from './engineTypesAndMatchers'
 import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
+import { psToNs } from '../../timing/timingUnits'
 import {
   DEFAULT_FLOW_STEP_MODE,
   buildDataFlowStepPlan,
@@ -236,8 +237,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
             heatmap_metric: auxState.staHeatmapMetric,
             show_bundles: auxState.staShowBundles,
             show_clock_paths: auxState.staShowClockPaths,
-            setup_wns_ps: auxState.staSetupWnsPs,
-            hold_wns_ps: auxState.staHoldWnsPs,
+            setup_wns_ns: auxState.staSetupWnsPs !== null ? psToNs(auxState.staSetupWnsPs) : null,
+            hold_wns_ns: auxState.staHoldWnsPs !== null ? psToNs(auxState.staHoldWnsPs) : null,
             setup_nvp: auxState.staSetupNvp,
             hold_nvp: auxState.staHoldNvp,
           }

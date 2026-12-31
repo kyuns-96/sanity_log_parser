@@ -32,6 +32,7 @@ from common.timing import (
     encode_timing_pack,
     evaluate_timing_spec,
     is_wide_signoff_csv,
+    normalize_histogram_labels,
     parse_endpoints_csv,
     parse_native_report_qor,
     parse_native_report_timing,
@@ -60,6 +61,7 @@ def _tm_spec_dedupe_key(project_id: UUID, block_id: UUID) -> bytes:
 def _resolve_signoff_and_kpi(p: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Ensure every tm_summary record (including legacy rows) exposes signoff_summary and signoff_* KPIs."""
     kpi = dict(p.get("kpi") or {})
+    kpi["histogram_labels"] = normalize_histogram_labels(kpi.get("histogram_labels"))
     meta = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
     scenario_meta = meta.get("scenario_meta") if isinstance(meta.get("scenario_meta"), dict) else None
     stored_signoff = p.get("signoff_summary")

@@ -15,6 +15,7 @@ import {
 } from './types'
 import { useTranslation } from 'react-i18next'
 import { dataText } from '@/lib/dataText'
+import { formatPsAsNs } from './timingUnits'
 
 const PAGE_SIZE = 50
 
@@ -56,8 +57,8 @@ function StageRowItem({
           <div className="tm-split-net" style={{ width: `${nPct}%` }} />
         </div>
         <span className="tm-mono tm-xs">
-          C:{st.cell_delay_ps.toFixed(1)} + N:{st.net_delay_ps.toFixed(1)} · Arr {st.arrival_ps.toFixed(1)}ps
-          {st.tran_ps > 0 ? ` · Tran ${st.tran_ps.toFixed(0)}ps` : ''}
+          C:{formatPsAsNs(st.cell_delay_ps, { unit: false })} + N:{formatPsAsNs(st.net_delay_ps, { unit: false })} · Arr {formatPsAsNs(st.arrival_ps, { space: false })}
+          {st.tran_ps > 0 ? ` · Tran ${formatPsAsNs(st.tran_ps, { space: false })}` : ''}
           {st.cap_ff > 0 ? ` · Cap ${st.cap_ff.toFixed(1)}fF` : ''}
           {st.fanout > 0 ? ` · FO ${st.fanout}` : ''}
         </span>
@@ -314,7 +315,7 @@ export function TimingEndpointsAndTrace({
           </div>
           <label className="tm-check-pill">
             <input type="checkbox" checked={violOnly} onChange={e => setViolOnly(e.target.checked)} />
-            <span>{t('위반(< 0ps)만 표시')}</span>
+            <span>{t('위반(< 0ns)만 표시')}</span>
           </label>
         </div>
 
@@ -362,7 +363,7 @@ export function TimingEndpointsAndTrace({
                 <TableHead>Endpoint (Capture)</TableHead>
                 <TableHead className="tm-num">Depth</TableHead>
                 <TableHead>{t('Cell / Net 비중')}</TableHead>
-                <TableHead className="tm-num">Skew</TableHead>
+                <TableHead className="tm-num">Skew (ns)</TableHead>
                 <TableHead>Trace</TableHead>
               </TableRow>
             </TableHeader>
@@ -378,7 +379,7 @@ export function TimingEndpointsAndTrace({
                     onClick={() => setSelectedIdx(ep.index)}
                   >
                     <TableCell className={`tm-num tm-mono ${ep.slack_ps < -50 ? 'tm-val-crit' : ep.slack_ps < 0 ? 'tm-val-warn' : 'tm-val-ok'}`}>
-                      {ep.slack_ps > 0 ? '+' : ''}{ep.slack_ps.toFixed(1)} ps
+                      {formatPsAsNs(ep.slack_ps, { showPlus: true })}
                     </TableCell>
                     <TableCell>
                       <span className="tm-mono tm-xs">{ep.check_type.toUpperCase()}</span>
@@ -390,13 +391,13 @@ export function TimingEndpointsAndTrace({
                     </TableCell>
                     <TableCell className="tm-num tm-mono">{ep.logic_depth}</TableCell>
                     <TableCell>
-                      <div className="tm-split-bar" title={`Cell ${ep.cell_delay_ps}ps (${100 - netPct}%) / Net ${ep.net_delay_ps}ps (${netPct}%)`}>
+                      <div className="tm-split-bar" title={`Cell ${formatPsAsNs(ep.cell_delay_ps, { space: false })} (${100 - netPct}%) / Net ${formatPsAsNs(ep.net_delay_ps, { space: false })} (${netPct}%)`}>
                         <div className="tm-split-cell" style={{ width: `${100 - netPct}%` }} />
                         <div className="tm-split-net" style={{ width: `${netPct}%` }} />
                       </div>
                       <div className="tm-muted tm-xs">Net {netPct}%</div>
                     </TableCell>
-                    <TableCell className="tm-num tm-mono">{ep.skew_ps.toFixed(1)}</TableCell>
+                    <TableCell className="tm-num tm-mono">{formatPsAsNs(ep.skew_ps, { unit: false })}</TableCell>
                     <TableCell>
                       {ep.trace_index !== null ? <Badge variant="secondary">{t('상세')}</Badge> : <span className="tm-muted">—</span>}
                     </TableCell>
@@ -438,7 +439,7 @@ export function TimingEndpointsAndTrace({
                   </Button>
                 )}
                 <Badge variant={selectedEp.slack_ps < 0 ? 'destructive' : 'secondary'}>
-                  Slack {selectedEp.slack_ps > 0 ? '+' : ''}{selectedEp.slack_ps.toFixed(1)} ps
+                  Slack {formatPsAsNs(selectedEp.slack_ps, { showPlus: true })}
                 </Badge>
               </div>
             </div>
@@ -452,10 +453,10 @@ export function TimingEndpointsAndTrace({
             </div>
 
             <div className="tm-pill-grid">
-              <div><span>Arrival</span><b>{selectedEp.arrival_ps.toFixed(1)} ps</b></div>
-              <div><span>Required</span><b>{selectedEp.required_ps.toFixed(1)} ps</b></div>
-              <div><span>Cell / Net</span><b>{selectedEp.cell_delay_ps.toFixed(0)} / {selectedEp.net_delay_ps.toFixed(0)} ps</b></div>
-              <div><span>Skew / CRPR</span><b>{selectedEp.skew_ps.toFixed(1)} / {selectedEp.crpr_ps.toFixed(1)} ps</b></div>
+              <div><span>Arrival</span><b>{formatPsAsNs(selectedEp.arrival_ps)}</b></div>
+              <div><span>Required</span><b>{formatPsAsNs(selectedEp.required_ps)}</b></div>
+              <div><span>Cell / Net</span><b>{formatPsAsNs(selectedEp.cell_delay_ps, { unit: false })} / {formatPsAsNs(selectedEp.net_delay_ps)}</b></div>
+              <div><span>Skew / CRPR</span><b>{formatPsAsNs(selectedEp.skew_ps, { unit: false })} / {formatPsAsNs(selectedEp.crpr_ps)}</b></div>
               <div><span>Clocks</span><b>{selectedEp.launch_clock || '—'} → {selectedEp.capture_clock || '—'}</b></div>
               <div><span>Logic Depth</span><b>{selectedEp.logic_depth} stages</b></div>
             </div>
@@ -486,7 +487,7 @@ export function TimingEndpointsAndTrace({
                         r={Math.max(4, xyBox!.w * (isEnd ? 0.016 : hot ? 0.014 : 0.009))}
                         fill={idx === 0 ? '#16a34a' : idx === xyStages.length - 1 ? '#dc2626' : hot ? '#f97316' : '#2563eb'}
                       >
-                        <title>{`${s.pin} (${s.cell_ref}) · Cell ${s.cell_delay_ps}ps + Net ${s.net_delay_ps}ps`}</title>
+                        <title>{`${s.pin} (${s.cell_ref}) · Cell ${formatPsAsNs(s.cell_delay_ps, { space: false })} + Net ${formatPsAsNs(s.net_delay_ps, { space: false })}`}</title>
                       </circle>
                     )
                   })}

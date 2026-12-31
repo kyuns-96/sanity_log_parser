@@ -253,7 +253,7 @@ export function TimingTrendCompare({
               {t('버전 · ECO 추이 ({{source}} 기준)', { source: trendSource === 'total_uniq' ? 'Total(uniq)' : 'Total' })}
             </h3>
             <p className="tm-muted">
-              {t('기본으로 전 시나리오 통합 Endpoint Worst Uniquify(Total(uniq)) 기준으로 Revision·ECO별 수렴 추이와 9개 대분류 표를 비교합니다.')}
+              {t('기본으로 전 시나리오 통합 Endpoint Worst Uniquify(Total(uniq)) 기준으로 Revision·ECO별 수렴 추이와 10개 대분류 표를 비교합니다.')}
             </p>
           </div>
           <div className="tm-controls tm-controls-wrap">

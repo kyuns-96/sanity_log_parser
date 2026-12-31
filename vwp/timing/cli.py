@@ -72,11 +72,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--register-version", action="store_true", help="Register version if absent")
     p.add_argument("--tool", default="primetime", help="STA tool name (primetime, tempus, innovus, icc2)")
     p.add_argument("--tool-version", dest="tool_version", help="Optional tool version string")
-    p.add_argument("--time-unit", choices=("ps", "ns"), default="ps", help="Input time unit for reports/CSVs without explicit *_ps columns")
+    p.add_argument("--time-unit", choices=("ps", "ns"), default="ps", help="Input report time unit when not declared in report/meta (default: ps; displayed in ns)")
     p.add_argument("--sta-dir", action="append", default=[], type=Path,
                    help="ATLAS_STA_V1 MCMM directory exported by `export_atlas_sta.tcl` (repeatable, parallel Rust parse)")
     p.add_argument("--summary-csv", action="append", default=[], type=Path,
-                   help="Wide 9-category Signoff Summary CSV/TSV (Mode x Corner + Total + Total(uniq), 1- or 2-row header)")
+                   help="Wide 10-category Signoff Summary CSV/TSV (Mode x Corner + Total + Total(uniq), 1- or 2-row header)")
     p.add_argument("--qor-csv", action="append", default=[], type=Path, help="Canonical timing_qor.csv[.gz] (repeatable)")
     p.add_argument("--endpoints-csv", action="append", default=[], type=Path, help="Canonical timing_endpoints.csv[.gz] (repeatable)")
     p.add_argument("--paths-jsonl", action="append", default=[], type=Path, help="Canonical timing_paths.jsonl[.gz] (repeatable)")

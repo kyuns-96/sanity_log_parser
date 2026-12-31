@@ -251,7 +251,7 @@
 
 .tm-hist-row {
   display: grid;
-  grid-template-columns: 104px minmax(0, 1fr) 48px;
+  grid-template-columns: 132px minmax(0, 1fr) 48px;
   align-items: center;
   gap: 8px;
   font-size: 0.8rem;
@@ -703,7 +703,7 @@
 
 .tm-mcmm-col-th {
   background: var(--muted, #f8fafc);
-  min-width: 96px;
+  min-width: 112px;
   vertical-align: bottom;
 }
 
@@ -958,7 +958,7 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 0.73rem;
+  font-size: 0.71rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -966,7 +966,7 @@
 .tm-signoff-table td {
   border-right: 1px solid var(--border, #e2e8f0);
   border-bottom: 1px solid var(--border, #e2e8f0);
-  padding: 4px 5px;
+  padding: 4px 4px;
   white-space: nowrap;
 }
 
@@ -998,9 +998,9 @@
   position: sticky;
   left: 0;
   z-index: 3;
-  width: 92px;
-  min-width: 92px;
-  max-width: 92px;
+  width: 82px;
+  min-width: 82px;
+  max-width: 82px;
   box-sizing: border-box;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1011,11 +1011,11 @@
 
 .tm-sg-sticky-corner {
   position: sticky;
-  left: 92px;
+  left: 82px;
   z-index: 3;
-  width: 164px;
-  min-width: 164px;
-  max-width: 164px;
+  width: 152px;
+  min-width: 152px;
+  max-width: 152px;
   box-sizing: border-box;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1034,7 +1034,7 @@
 
 .tm-sg-corner-txt {
   display: inline-block;
-  max-width: 152px;
+  max-width: 142px;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: bottom;
@@ -1072,7 +1072,7 @@
 .tm-sg-cell {
   text-align: right;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  min-width: 44px;
+  min-width: 38px;
 }
 
 .tm-sg-row:hover td,

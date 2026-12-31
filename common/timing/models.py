@@ -31,6 +31,7 @@ CheckType = Literal[
     "max_cap",
     "cpc",
     "gnoise",
+    "min_pulse",
 ]
 
 ALLOWED_CHECK_TYPES: tuple[str, ...] = (
@@ -52,6 +53,7 @@ ALLOWED_CHECK_TYPES: tuple[str, ...] = (
     "max_cap",
     "cpc",
     "gnoise",
+    "min_pulse",
 )
 
 SignoffCategoryKey = Literal[
@@ -64,6 +66,7 @@ SignoffCategoryKey = Literal[
     "max_cap",
     "cpc",
     "gnoise",
+    "min_pulse",
 ]
 
 SIGNOFF_CATEGORY_KEYS: tuple[SignoffCategoryKey, ...] = (
@@ -76,6 +79,7 @@ SIGNOFF_CATEGORY_KEYS: tuple[SignoffCategoryKey, ...] = (
     "max_cap",
     "cpc",
     "gnoise",
+    "min_pulse",
 )
 
 SIGNOFF_CATEGORY_LABELS: dict[str, str] = {
@@ -88,6 +92,7 @@ SIGNOFF_CATEGORY_LABELS: dict[str, str] = {
     "max_cap": "max_cap",
     "cpc": "cpc",
     "gnoise": "gnoise",
+    "min_pulse": "min_pulse",
 }
 
 SIGNOFF_CATEGORY_DEFAULT_UNITS: dict[str, str] = {
@@ -100,15 +105,16 @@ SIGNOFF_CATEGORY_DEFAULT_UNITS: dict[str, str] = {
     "max_cap": "fF",
     "cpc": "ps",
     "gnoise": "mV",
+    "min_pulse": "ps",
 }
 
 SLACK_HISTOGRAM_LABELS: tuple[str, ...] = (
-    "0..-10ps",
-    "-10..-25ps",
-    "-25..-50ps",
-    "-50..-100ps",
-    "-100..-250ps",
-    "<-250ps",
+    "0..-0.01ns",
+    "-0.01..-0.025ns",
+    "-0.025..-0.05ns",
+    "-0.05..-0.1ns",
+    "-0.1..-0.25ns",
+    "<-0.25ns",
 )
 
 
