@@ -182,6 +182,9 @@ class ShareLinkStore:
             self.catalog.scope(project_id, block_id or None, version_id or None)
 
         safe_href = sanitize_share_href(href, page)
+        href_projects = [v for k, v in parse_qsl(urlsplit(safe_href).query, keep_blank_values=False) if k == "project"]
+        if href_projects and (not project_id or any(p != project_id for p in href_projects)):
+            _fail("INVALID_REQUEST", "Share href project must match project_id")
         safe_title = sanitize_share_title(title)
         safe_state = sanitize_share_state(state)
 
