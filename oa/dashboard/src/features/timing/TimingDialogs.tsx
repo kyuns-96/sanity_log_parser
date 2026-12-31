@@ -130,6 +130,7 @@ export function TimingUploadDialog({
     tool_name: string
     time_unit: 'ps' | 'ns'
     scenario: string
+    summary_csv?: string
     qor_csv?: string
     timing_report_text?: string
   }) => Promise<void>
@@ -143,12 +144,13 @@ export function TimingUploadDialog({
   const [tool, setTool] = useState('primetime')
   const [unit, setUnit] = useState<'ps' | 'ns'>('ps')
   const [scenario, setScenario] = useState('func_ssg_0p675v_125c_cworst')
+  const [summaryCsv, setSummaryCsv] = useState('')
   const [qorCsv, setQorCsv] = useState('')
   const [timingText, setTimingText] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
-  const cliCmd = t('# 1) PrimeTime 세션 50개 추출 (vwp/timing/export_atlas_sta.tcl)\n#    ATLAS_SESSION_LIST=./sessions.tsv ATLAS_OUT_DIR=./atlas_sta_out pt_shell -f vwp/timing/export_atlas_sta.tcl\n# 2) Rust 병렬 파싱 + DATIM2 CAS 증분 업로드 (Launch/Data/Capture 100%)\nbin/timing --project "{{projectName}}" --block "{{blockName}}" --net-ver {{netVer}} --revision {{rev}} --layout {{layout}} --eco-num {{ecoNum}} --register-version --tool {{tool}} --time-unit {{unit}} --sta-dir ./atlas_sta_out', { projectName, blockName, netVer, rev, layout, ecoNum, tool, unit })
+  const cliCmd = t('# 1) PrimeTime 세션 추출 (vwp/timing/export_atlas_sta.tcl)\n#    ATLAS_SESSION_LIST=./sessions.tsv ATLAS_OUT_DIR=./atlas_sta_out pt_shell -f vwp/timing/export_atlas_sta.tcl\n# 2) Rust 병렬 파싱 + 10개 대분류 Signoff 요약 + DATIM2 CAS 업로드\nbin/timing --project "{{projectName}}" --block "{{blockName}}" --net-ver {{netVer}} --revision {{rev}} --layout {{layout}} --eco-num {{ecoNum}} --register-version --tool {{tool}} --time-unit {{unit}} --sta-dir ./atlas_sta_out\n# (또는 사내 Signoff 요약 CSV/TSV 직접 업로드: --summary-csv ./signoff_summary.tsv)', { projectName, blockName, netVer, rev, layout, ecoNum, tool, unit })
 
   function copyCli() {
     void copyTextToClipboard(cliCmd).then(ok => {
@@ -170,6 +172,7 @@ export function TimingUploadDialog({
         tool_name: tool,
         time_unit: unit,
         scenario: scenario.trim() || 'default',
+        summary_csv: summaryCsv.trim() || undefined,
         qor_csv: qorCsv.trim() || undefined,
         timing_report_text: timingText.trim() || undefined,
       })
@@ -229,21 +232,30 @@ export function TimingUploadDialog({
         </div>
 
         <label className="tm-form-full">
+          <span>{t('Signoff 요약표 CSV/TSV 붙여넣기 (선택: Mode, Corner × 10개 대분류 WNS/TNS/NVP + Total / Total(uniq))')}</span>
+          <Textarea
+            rows={4}
+            value={summaryCsv}
+            onChange={e => setSummaryCsv(e.target.value)}
+            placeholder={'Mode,Corner,setup(io)_wns,setup(io)_tns,setup(io)_nvp,setup(r2r)_wns,setup(r2r)_tns,setup(r2r)_nvp,hold(io)_wns,hold(io)_tns,hold(io)_nvp,hold(r2r)_wns,hold(r2r)_tns,hold(r2r)_nvp,clk_mttv_wns,clk_mttv_tns,clk_mttv_nvp,data_mttv_wns,data_mttv_tns,data_mttv_nvp,max_cap_wns,max_cap_tns,max_cap_nvp,cpc_wns,cpc_tns,cpc_nvp,gnoise_wns,gnoise_tns,gnoise_nvp,min_pulse_wns,min_pulse_tns,min_pulse_nvp\nfunc,ss_0p67v_m40c_rcw,-0.012,-0.045,4,-0.038,-0.620,28,0,0,0,-0.005,-0.015,3,0,0,0,-0.014,-0.090,7,-0.004,-0.012,3,0,0,0,-0.010,-0.025,2,-0.006,-0.012,2\nTotal(uniq),,-0.012,-0.045,4,-0.038,-0.510,21,0,0,0,-0.005,-0.011,2,0,0,0,-0.014,-0.065,5,-0.004,-0.010,2,0,0,0,-0.010,-0.020,2,-0.006,-0.010,1'}
+          />
+        </label>
+        <label className="tm-form-full">
           <span>{t('시나리오 이름')}</span>
           <Input value={scenario} onChange={e => setScenario(e.target.value)} />
         </label>
         <label className="tm-form-full">
           <span>{t('표준 QoR CSV 붙여넣기 (선택: scenario,check_type,path_group,wns_ns,tns_ns,nvp)')}</span>
-          <Textarea rows={3} value={qorCsv} onChange={e => setQorCsv(e.target.value)} placeholder="scenario,check_type,path_group,wns_ns,tns_ns,nvp&#10;func_ssg,setup,reg2reg,-0.0425,-0.890,34" />
+          <Textarea rows={2} value={qorCsv} onChange={e => setQorCsv(e.target.value)} placeholder="scenario,check_type,path_group,wns_ns,tns_ns,nvp&#10;func_ssg,setup,reg2reg,-0.0425,-0.890,34" />
         </label>
         <label className="tm-form-full">
           <span>{t('PrimeTime / Tempus `report_timing` 텍스트 붙여넣기 (선택)')}</span>
-          <Textarea rows={4} value={timingText} onChange={e => setTimingText(e.target.value)} placeholder="Startpoint: u_core/...&#10;Endpoint: u_core/...&#10;..." />
+          <Textarea rows={3} value={timingText} onChange={e => setTimingText(e.target.value)} placeholder="Startpoint: u_core/...&#10;Endpoint: u_core/...&#10;..." />
         </label>
         {err && <p className="tm-val-crit tm-xs">{err}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('닫기')}</Button>
-          <Button onClick={submitWeb} disabled={busy || !canWebUpload || (!qorCsv.trim() && !timingText.trim())}>
+          <Button onClick={submitWeb} disabled={busy || !canWebUpload || (!summaryCsv.trim() && !qorCsv.trim() && !timingText.trim())}>
             <StableLabel reserve={t('웹 빠른 업로드')}>{busy ? t('업로드 중…') : t('웹 빠른 업로드')}</StableLabel>
           </Button>
         </DialogFooter>

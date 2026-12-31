@@ -88,55 +88,71 @@ proc _atlas_detect_tool_version {} {
     return $ver
 }
 
-proc _atlas_write_qor_tsv {out_path scenario mode corner pvt rc time_unit cap_unit tool_ver} {
+proc _atlas_collect_violators {cmd} {
+    # Run a PrimeTime violator command and parse `{pin slack}` pairs (negative slack only).
+    set txt ""
+    if {[catch { redirect -variable txt { eval $cmd } }]} {
+        return [list 0 "" 0.0 {}]
+    }
+    array set worst_by_pin {}
+    foreach line [split $txt "\n"] {
+        if {[regexp {^\s*([^\s()]+)\s+.*?([+-]?[0-9]+(?:\.[0-9]+)?)\s+\(VIOLATED\)} $line -> pin val]} {
+            if {![string is double -strict $val]} { continue }
+            if {![info exists worst_by_pin($pin)] || $val < $worst_by_pin($pin)} {
+                set worst_by_pin($pin) $val
+            }
+        }
+    }
+    set cnt 0
+    set wns ""
+    set tns 0.0
+    set pairs {}
+    foreach pin [lsort [array names worst_by_pin]] {
+        set v $worst_by_pin($pin)
+        if {$v >= 0.0} { continue }
+        incr cnt
+        if {$wns eq "" || $v < $wns} { set wns $v }
+        set tns [expr {$tns + $v}]
+        lappend pairs [list $pin $v]
+    }
+    return [list $cnt $wns $tns $pairs]
+}
+
+proc _atlas_write_qor_tsv {out_path viol_path scenario mode corner pvt rc time_unit cap_unit tool_ver} {
     set qor_txt ""
     catch { redirect -variable qor_txt { report_qor } }
 
-    # Collect DRV summary counts via report_constraint -all_violators -nosplit
-    set drv_tran_cnt 0
-    set drv_tran_worst ""
-    set drv_cap_cnt 0
-    set drv_cap_worst ""
+    # Collect full WNS / TNS / NVP + per-pin violators for clk_mttv, data_mttv, max_cap, cpc, gnoise
     set drv_fo_cnt 0
     set drv_fo_worst ""
-    set mpw_cnt 0
-    set mpw_worst ""
-
-    # Parse report_qor DRV counts first (fast & always present)
     foreach line [split $qor_txt "\n"] {
-        if {[regexp -nocase {Max Trans Violations\s*:\s*([0-9]+)} $line -> n]} { set drv_tran_cnt $n }
-        if {[regexp -nocase {Max Cap Violations\s*:\s*([0-9]+)} $line -> n]} { set drv_cap_cnt $n }
         if {[regexp -nocase {Max Fanout Violations\s*:\s*([0-9]+)} $line -> n]} { set drv_fo_cnt $n }
     }
 
-    # Optional worst DRV slack lookup (fast when counts > 0)
-    if {$drv_tran_cnt > 0} {
-        set txt ""
-        catch { redirect -variable txt { report_constraint -max_transition -all_violators -nosplit } }
-        foreach line [split $txt "\n"] {
-            if {[regexp {\(VIOLATED\)\s*$} $line] && [regexp {([+-]?[0-9]+\.[0-9]+)\s+\(VIOLATED\)} $line -> v]} {
-                if {$drv_tran_worst eq "" || $v < $drv_tran_worst} { set drv_tran_worst $v }
-            }
-        }
+    lassign [_atlas_collect_violators [list report_constraint -max_transition -clock_path -all_violators -nosplit]] clk_mttv_cnt clk_mttv_wns clk_mttv_tns clk_mttv_pairs
+    lassign [_atlas_collect_violators [list report_constraint -max_transition -data_path -all_violators -nosplit]] data_mttv_cnt data_mttv_wns data_mttv_tns data_mttv_pairs
+    if {$clk_mttv_cnt == 0 && $data_mttv_cnt == 0} {
+        # Fallback for older PT builds without -clock_path / -data_path flags
+        lassign [_atlas_collect_violators [list report_constraint -max_transition -all_violators -nosplit]] data_mttv_cnt data_mttv_wns data_mttv_tns data_mttv_pairs
     }
-    if {$drv_cap_cnt > 0} {
-        set txt ""
-        catch { redirect -variable txt { report_constraint -max_capacitance -all_violators -nosplit } }
-        foreach line [split $txt "\n"] {
-            if {[regexp {\(VIOLATED\)\s*$} $line] && [regexp {([+-]?[0-9]+\.[0-9]+)\s+\(VIOLATED\)} $line -> v]} {
-                if {$drv_cap_worst eq "" || $v < $drv_cap_worst} { set drv_cap_worst $v }
-            }
-        }
-    }
-    catch {
-        set mpw_txt ""
-        redirect -variable mpw_txt { report_min_pulse_width -all_violators -nosplit }
-        foreach line [split $mpw_txt "\n"] {
-            if {[regexp {([+-]?[0-9]+\.[0-9]+)\s+\(VIOLATED\)} $line -> v]} {
-                incr mpw_cnt
-                if {$mpw_worst eq "" || $v < $mpw_worst} { set mpw_worst $v }
-            }
-        }
+    lassign [_atlas_collect_violators [list report_constraint -max_capacitance -all_violators -nosplit]] max_cap_cnt max_cap_wns max_cap_tns max_cap_pairs
+    lassign [_atlas_collect_violators [list report_min_period -all_violators -nosplit]] cpc_cnt cpc_wns cpc_tns cpc_pairs
+    lassign [_atlas_collect_violators [list report_noise -all_violators -nosplit]] gnoise_cnt gnoise_wns gnoise_tns gnoise_pairs
+    lassign [_atlas_collect_violators [list report_min_pulse_width -all_violators -nosplit]] min_pulse_cnt min_pulse_wns min_pulse_tns min_pulse_pairs
+
+    # Write per-pin violators TSV so `bin/timing` can compute exact cross-scenario Total(uniq)
+    if {$viol_path ne ""} {
+        set vfp [open $viol_path "w"]
+        puts $vfp "# ATLAS_STA_VIOLATORS_V1"
+        puts $vfp "# scenario=$scenario mode=$mode corner=$corner time_unit=$time_unit cap_unit=$cap_unit volt_unit=V"
+        puts $vfp "scenario\tcategory\tendpoint\tslack\tunit"
+        foreach pair $clk_mttv_pairs  { puts $vfp "$scenario\tclk_mttv\t[lindex $pair 0]\t[lindex $pair 1]\t$time_unit" }
+        foreach pair $data_mttv_pairs { puts $vfp "$scenario\tdata_mttv\t[lindex $pair 0]\t[lindex $pair 1]\t$time_unit" }
+        foreach pair $max_cap_pairs   { puts $vfp "$scenario\tmax_cap\t[lindex $pair 0]\t[lindex $pair 1]\t$cap_unit" }
+        foreach pair $cpc_pairs       { puts $vfp "$scenario\tcpc\t[lindex $pair 0]\t[lindex $pair 1]\t$time_unit" }
+        foreach pair $gnoise_pairs    { puts $vfp "$scenario\tgnoise\t[lindex $pair 0]\t[lindex $pair 1]\tV" }
+        foreach pair $min_pulse_pairs { puts $vfp "$scenario\tmin_pulse\t[lindex $pair 0]\t[lindex $pair 1]\t$time_unit" }
+        close $vfp
     }
 
     # Build clock period lookup map for effective-frequency KPI calculation
@@ -154,7 +170,7 @@ proc _atlas_write_qor_tsv {out_path scenario mode corner pvt rc time_unit cap_un
     # Parse per-group setup/hold QoR from report_qor output
     set fp [open $out_path "w"]
     puts $fp "# ATLAS_STA_QOR_V1"
-    puts $fp "# scenario=$scenario mode=$mode corner=$corner pvt=$pvt rc=$rc tool=primetime tool_version=$tool_ver time_unit=$time_unit cap_unit=$cap_unit"
+    puts $fp "# scenario=$scenario mode=$mode corner=$corner pvt=$pvt rc=$rc tool=primetime tool_version=$tool_ver time_unit=$time_unit cap_unit=$cap_unit volt_unit=V"
     puts $fp "scenario\tmode\tcorner\tcheck_type\tpath_group\tclock\ttarget_period\twns\ttns\tnvp\ttotal_endpoints\tunit"
 
     set cur_group ""
@@ -207,11 +223,14 @@ proc _atlas_write_qor_tsv {out_path scenario mode corner pvt rc time_unit cap_un
     }
     _flush_grp $fp $scenario $mode $corner $time_unit $cur_group $s_wns $s_tns $s_nvp $h_wns $h_tns $h_nvp clk_period emitted
 
-    # Emit DRV summary rows in canonical TSV format
-    puts $fp "$scenario\t$mode\t$corner\tdrv_tran\tDRV\t\t\t$drv_tran_worst\t\t$drv_tran_cnt\t\t$time_unit"
-    puts $fp "$scenario\t$mode\t$corner\tdrv_cap\tDRV\t\t\t$drv_cap_worst\t\t$drv_cap_cnt\t\t$cap_unit"
+    # Emit 10-category signoff DRV/Noise/Pulse rows (full WNS/TNS/NVP) + legacy fanout
+    puts $fp "$scenario\t$mode\t$corner\tclk_mttv\tDRV\t\t\t[expr {$clk_mttv_wns eq "" ? 0.0 : $clk_mttv_wns}]\t$clk_mttv_tns\t$clk_mttv_cnt\t\t$time_unit"
+    puts $fp "$scenario\t$mode\t$corner\tdata_mttv\tDRV\t\t\t[expr {$data_mttv_wns eq "" ? 0.0 : $data_mttv_wns}]\t$data_mttv_tns\t$data_mttv_cnt\t\t$time_unit"
+    puts $fp "$scenario\t$mode\t$corner\tmax_cap\tDRV\t\t\t[expr {$max_cap_wns eq "" ? 0.0 : $max_cap_wns}]\t$max_cap_tns\t$max_cap_cnt\t\t$cap_unit"
+    puts $fp "$scenario\t$mode\t$corner\tcpc\tDRV\t\t\t[expr {$cpc_wns eq "" ? 0.0 : $cpc_wns}]\t$cpc_tns\t$cpc_cnt\t\t$time_unit"
+    puts $fp "$scenario\t$mode\t$corner\tgnoise\tSI\t\t\t[expr {$gnoise_wns eq "" ? 0.0 : $gnoise_wns}]\t$gnoise_tns\t$gnoise_cnt\t\tV"
+    puts $fp "$scenario\t$mode\t$corner\tmin_pulse\tDRV\t\t\t[expr {$min_pulse_wns eq "" ? 0.0 : $min_pulse_wns}]\t$min_pulse_tns\t$min_pulse_cnt\t\t$time_unit"
     puts $fp "$scenario\t$mode\t$corner\tdrv_fanout\tDRV\t\t\t$drv_fo_worst\t\t$drv_fo_cnt\t\tcount"
-    puts $fp "$scenario\t$mode\t$corner\tmpw\tDRV\t\t\t$mpw_worst\t\t$mpw_cnt\t\t$time_unit"
     close $fp
 
     return $emitted
@@ -271,9 +290,10 @@ proc atlas_export_sta {args} {
 
     puts "\[ATLAS_STA\] Exporting scenario=$scenario (mode=$mode corner=$corner unit=$time_unit/$cap_unit) -> $sc_dir"
 
-    # 1. QoR + DRV TSV (100% lossless across all path groups)
+    # 1. QoR + 9-category Signoff TSV & per-pin Violators TSV (for cross-scenario Total(uniq))
     set qor_file "qor.tsv"
-    _atlas_write_qor_tsv [file join $sc_dir $qor_file] $scenario $mode $corner $pvt $rc $time_unit $cap_unit $tool_ver
+    set viol_file "violators.tsv"
+    _atlas_write_qor_tsv [file join $sc_dir $qor_file] [file join $sc_dir $viol_file] $scenario $mode $corner $pvt $rc $time_unit $cap_unit $tool_ver
 
     # Also save raw report_qor for reference/fallback
     set qor_rpt "qor.rpt"
@@ -349,6 +369,7 @@ proc atlas_export_sta {args} {
     puts $mfp "  \"max_paths\": $opt(-max_paths),"
     puts $mfp "  \"qor_file\": \"$qor_file\","
     puts $mfp "  \"qor_report\": \"$qor_rpt\","
+    puts $mfp "  \"violators_file\": \"$viol_file\","
     puts $mfp "  \"setup_file\": \"$setup_file\","
     puts $mfp "  \"hold_file\": \"$hold_file\","
     puts $mfp "  \"recovery_file\": \"$rec_file\","

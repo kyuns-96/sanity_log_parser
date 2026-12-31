@@ -28,21 +28,26 @@ from common.floorplan.vwp_reverse_delta import (
 )
 from common.timing import (
     BuiltTimingPackV2,
+    SignoffSummaryTable,
     TimingDrvSummary,
     TimingEndpointRow,
     TimingPathGroupQor,
     TimingPathTrace,
+    TimingViolatorPoint,
     aggregate_timing_kpis,
     build_qor_from_endpoints,
+    build_signoff_summary,
     encode_timing_pack,
     encode_timing_pack_v2,
     infer_mode_corner_from_scenario,
+    is_wide_signoff_csv,
     load_atlas_sta_directory,
     parse_atlas_sta_batch,
     parse_endpoints_csv,
     parse_native_report_qor,
     parse_paths_jsonl,
     parse_qor_csv,
+    parse_signoff_summary_csv,
 )
 
 
@@ -70,6 +75,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--time-unit", choices=("ps", "ns"), default="ps", help="Input report time unit when not declared in report/meta (default: ps; displayed in ns)")
     p.add_argument("--sta-dir", action="append", default=[], type=Path,
                    help="ATLAS_STA_V1 MCMM directory exported by `export_atlas_sta.tcl` (repeatable, parallel Rust parse)")
+    p.add_argument("--summary-csv", action="append", default=[], type=Path,
+                   help="Wide 10-category Signoff Summary CSV/TSV (Mode x Corner + Total + Total(uniq), 1- or 2-row header)")
     p.add_argument("--qor-csv", action="append", default=[], type=Path, help="Canonical timing_qor.csv[.gz] (repeatable)")
     p.add_argument("--endpoints-csv", action="append", default=[], type=Path, help="Canonical timing_endpoints.csv[.gz] (repeatable)")
     p.add_argument("--paths-jsonl", action="append", default=[], type=Path, help="Canonical timing_paths.jsonl[.gz] (repeatable)")
@@ -101,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
     drv_rows: list[TimingDrvSummary] = []
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
+    violators: list[TimingViolatorPoint] = []
+    explicit_signoff: SignoffSummaryTable | None = None
     scenario_meta: dict[str, dict[str, str]] = {}
     detected_tool_version: str | None = args.tool_version
 
@@ -115,16 +124,36 @@ def main(argv: list[str] | None = None) -> int:
         qor_rows.extend(loaded["qor_rows"])
         drv_rows.extend(loaded["drv_rows"])
         endpoints.extend(loaded["endpoints"])
+        violators.extend(loaded.get("violators") or [])
         for t in loaded["traces"]:
             traces.append(TimingPathTrace.model_construct(endpoint_index=base_ep_offset + t.endpoint_index, stages=t.stages))
         scenario_meta.update(loaded.get("scenario_meta") or {})
         if not detected_tool_version and loaded.get("tool_version"):
             detected_tool_version = str(loaded["tool_version"])
 
+    for path in args.summary_csv:
+        parsed_sig = parse_signoff_summary_csv(path.read_bytes(), default_unit=args.time_unit)
+        if explicit_signoff is None:
+            explicit_signoff = parsed_sig
+        else:
+            explicit_signoff = build_signoff_summary(
+                explicit_signoff=SignoffSummaryTable(
+                    rows=[*explicit_signoff.rows, *parsed_sig.rows],
+                    total={**explicit_signoff.total, **parsed_sig.total},
+                    total_uniq={**explicit_signoff.total_uniq, **parsed_sig.total_uniq},
+                    uniq_source="explicit" if (explicit_signoff.total_uniq or parsed_sig.total_uniq) else "unavailable",
+                    units={**explicit_signoff.units, **parsed_sig.units},
+                )
+            )
+
     for path in args.qor_csv:
-        q, d = parse_qor_csv(path.read_bytes(), default_unit=args.time_unit)
-        qor_rows.extend(q)
-        drv_rows.extend(d)
+        raw_q = path.read_bytes()
+        if explicit_signoff is None and is_wide_signoff_csv(raw_q):
+            explicit_signoff = parse_signoff_summary_csv(raw_q, default_unit=args.time_unit)
+        else:
+            q, d = parse_qor_csv(raw_q, default_unit=args.time_unit)
+            qor_rows.extend(q)
+            drv_rows.extend(d)
 
     for item in args.qor_report:
         sc, path = _split_scenario_arg(item)
@@ -165,9 +194,23 @@ def main(argv: list[str] | None = None) -> int:
         if not r.corner and sm.get("corner"):
             r.corner = sm["corner"]
 
-    if not qor_rows and not drv_rows and not endpoints and not traces:
-        print("No timing inputs were parsed. Provide --sta-dir, --qor-csv, --qor-report, --endpoints-csv, or --timing-report.", file=sys.stderr)
+    if not qor_rows and not drv_rows and not endpoints and not traces and explicit_signoff is None:
+        print("No timing inputs were parsed. Provide --sta-dir, --summary-csv, --qor-csv, --qor-report, --endpoints-csv, or --timing-report.", file=sys.stderr)
         return 2
+
+    signoff_summary = build_signoff_summary(
+        qor_rows,
+        drv_rows,
+        endpoints,
+        violators,
+        scenario_meta=scenario_meta,
+        explicit_signoff=explicit_signoff,
+    )
+    for row in signoff_summary.rows:
+        scenario_meta.setdefault(
+            row.scenario,
+            {"mode": row.mode, "corner": row.corner, "pvt": row.pvt or "", "rc": row.rc or ""},
+        )
 
     pack_v2: BuiltTimingPackV2 | None = None
     pack_bytes: bytes | None = None
@@ -183,15 +226,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.out_pack:
             args.out_pack.write_bytes(pack_bytes)
 
-    kpi = aggregate_timing_kpis(qor_rows, drv_rows, endpoints)
+    kpi = aggregate_timing_kpis(
+        qor_rows,
+        drv_rows,
+        endpoints,
+        violators=violators,
+        scenario_meta=scenario_meta,
+        signoff_summary=signoff_summary,
+    )
     if args.dry_run:
         dry_out: dict[str, Any] = {
             "dry_run": True,
             "pack_format": "DATIM2" if pack_v2 is not None else ("DATIM1" if pack_bytes else None),
             "kpi": kpi,
+            "signoff_row_count": len(signoff_summary.rows),
+            "signoff_uniq_source": signoff_summary.uniq_source,
             "qor_row_count": len(qor_rows),
             "drv_row_count": len(drv_rows),
             "endpoint_count": len(endpoints),
+            "violator_point_count": len(violators),
             "trace_count": len(traces),
             "pack_bytes": pack_v2.total_bytes if pack_v2 is not None else (len(pack_bytes) if pack_bytes else 0),
             "pack_sha256": pack_sha,
@@ -284,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sha256": pack_sha,
                 "qor_rows": [r.model_dump(mode="python") for r in qor_rows],
                 "drv_rows": [r.model_dump(mode="python") for r in drv_rows],
+                "signoff_summary": signoff_summary.model_dump(mode="python"),
                 "metadata": extra_metadata,
             }
             if timing_index_plan is not None:
@@ -321,6 +375,7 @@ def main(argv: list[str] | None = None) -> int:
                 "time_unit": "ps",
                 "qor_rows": [r.model_dump(mode="python") for r in qor_rows],
                 "drv_rows": [r.model_dump(mode="python") for r in drv_rows],
+                "signoff_summary": signoff_summary.model_dump(mode="python"),
                 "metadata": extra_metadata,
             }
             resp = client.post(
