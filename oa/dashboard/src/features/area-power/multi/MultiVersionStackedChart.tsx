@@ -4,7 +4,7 @@ import { format, formatPercent } from '../api'
 import { add, display as displayFraction, divide, fraction, multiply, parseDecimal, subtract, type Fraction } from '../fraction'
 import type { MultiCompareRow, VersionColumnMeta } from './multiCompareApi'
 import type { GateBasisEntry } from './MultiVersionTrendChart'
-import type { StackPresetDef, StackSegmentDef } from './stackPresets'
+import type { StackPresetDef, StackScaleMode, StackSegmentDef } from './stackPresets'
 import { useTranslation } from 'react-i18next'
 
 const ZERO = fraction(0n)
@@ -19,7 +19,7 @@ const LOW_POWER_RATIO_IDS = new Set([
   'drv_sub1x_pct', 'drv_d1_d3_pct',
 ])
 
-type ScaleMode = 'primary' | 'secondary'
+type ScaleMode = StackScaleMode
 
 interface ParsedSegmentValue {
   segId: string
@@ -48,6 +48,14 @@ interface LayoutSegment {
   y0: number
   y1: number
   isOther?: boolean
+  alwaysShowValue?: boolean
+}
+
+function formatCalloutPct(val: number): string {
+  if (!Number.isFinite(val)) return '—'
+  if (val === 0) return '0.0%'
+  if (val > 0 && val < 0.1) return `${val.toFixed(2)}%`
+  return `${val.toFixed(1)}%`
 }
 
 function parseSlotValue(
@@ -126,6 +134,10 @@ export interface MetricStackedBarCardProps {
   gateBases: GateBasisEntry[] | null
   loadingExtra?: boolean
   onRemove?: () => void
+  scaleMode?: ScaleMode
+  onScaleModeChange?: (mode: ScaleMode) => void
+  disabledIds?: string[]
+  onDisabledIdsChange?: (ids: string[]) => void
 }
 
 export function MetricStackedBarCard({
@@ -136,12 +148,25 @@ export function MetricStackedBarCard({
   gateBases,
   loadingExtra,
   onRemove,
+  scaleMode: controlledScaleMode,
+  onScaleModeChange,
+  disabledIds: controlledDisabledIds,
+  onDisabledIdsChange,
 }: MetricStackedBarCardProps) {
   const { t } = useTranslation()
   // For ratio presets: 'primary' = 0~100% fixed scale, 'secondary' = auto-fit scale.
   // For amount presets: 'primary' = absolute stacked sum, 'secondary' = 100% normalized share.
-  const [scaleMode, setScaleMode] = useState<ScaleMode>('primary')
-  const [disabledIds, setDisabledIds] = useState<Set<string>>(() => new Set())
+  const [localScaleMode, setLocalScaleMode] = useState<ScaleMode>('primary')
+  const [localDisabledIds, setLocalDisabledIds] = useState<string[]>([])
+  const scaleMode = controlledScaleMode ?? localScaleMode
+  const setScaleMode = (next: ScaleMode) => {
+    if (onScaleModeChange) onScaleModeChange(next)
+    else setLocalScaleMode(next)
+  }
+  const disabledIds = useMemo(
+    () => new Set(controlledDisabledIds ?? localDisabledIds),
+    [controlledDisabledIds, localDisabledIds],
+  )
   const [hoveredSlot, setHoveredSlot] = useState<number | null>(null)
   const [hoveredSegId, setHoveredSegId] = useState<string | null>(null)
 
@@ -237,6 +262,7 @@ export function MetricStackedBarCard({
           displayVal,
           y0,
           y1,
+          alwaysShowValue: seg.alwaysShowValue,
         })
       }
 
@@ -281,15 +307,15 @@ export function MetricStackedBarCard({
   }, [preset.kind, scaleMode, layoutSlots])
 
   const toggleSegment = (segId: string) => {
-    setDisabledIds(prev => {
-      const next = new Set(prev)
-      if (next.has(segId)) {
-        next.delete(segId)
-      } else if (preset.segments.length - next.size > 1) {
-        next.add(segId)
-      }
-      return next
-    })
+    const current = new Set(controlledDisabledIds ?? localDisabledIds)
+    if (current.has(segId)) {
+      current.delete(segId)
+    } else if (preset.segments.length - current.size > 1) {
+      current.add(segId)
+    }
+    const nextList = [...current]
+    if (onDisabledIdsChange) onDisabledIdsChange(nextList)
+    else setLocalDisabledIds(nextList)
   }
 
   const baseSlot = slots[baselineIndex] || null
@@ -328,16 +354,40 @@ export function MetricStackedBarCard({
   }, [refSlot, lastValid, preset.kind, scaleMode, enabledSegments])
 
   const W = 560
-  const H = 192
-  const PAD_L = 56
+  const PAD_L = 58
   const PAD_R = 20
   const PAD_T = 22
-  const PAD_B = 34
+  const BASE_PLOT_H = 136
   const plotW = W - PAD_L - PAD_R
-  const plotH = H - PAD_T - PAD_B
-
   const slotW = plotW / Math.max(1, versions.length)
   const barW = Math.max(16, Math.min(54, slotW * 0.56))
+
+  // Critical low-percentage segments (e.g. LVT, LVT LLP, D4+): whenever any valid bar is too thin
+  // to fit an inner text label, render a crisp aligned callout row directly below the 0% axis line
+  // so every version's exact % stays unconditionally visible without cluttering or overlapping bars.
+  const calloutSegments = useMemo<StackSegmentDef[]>(() => {
+    if (!validSlots.length) return []
+    const denom = yMax || 1
+    return enabledSegments.filter(seg => {
+      if (!seg.alwaysShowValue) return false
+      if (barW < 24) return true
+      return layoutSlots.some(ls => {
+        if (!ls.slot.hasData) return false
+        const match = ls.segments.find(s => s.segId === seg.id)
+        const pxH = match ? (Math.max(0, Math.min(yMax, match.displayVal)) / denom) * BASE_PLOT_H : 0
+        return pxH < 12
+      })
+    })
+  }, [validSlots.length, enabledSegments, barW, layoutSlots, yMax])
+
+  const calloutSegIds = useMemo(() => new Set(calloutSegments.map(s => s.id)), [calloutSegments])
+  const CALLOUT_ROW_H = 15
+  const calloutBandH = calloutSegments.length > 0 ? calloutSegments.length * CALLOUT_ROW_H + 5 : 0
+  const PAD_B = 34 + calloutBandH
+  const H = PAD_T + BASE_PLOT_H + PAD_B
+  const plotH = BASE_PLOT_H
+  const svgPixelHeight = Math.round((184 * H) / 192)
+
   const cxOf = (idx: number) => PAD_L + slotW * (idx + 0.5)
   const yOf = (val: number) => {
     const clamped = Math.max(0, Math.min(yMax, val))
@@ -479,6 +529,7 @@ export function MetricStackedBarCard({
           <svg
             className="multi-stack-svg"
             viewBox={`0 0 ${W} ${H}`}
+            style={{ height: svgPixelHeight }}
             role="img"
             aria-label={t('{{title}} 버전별 스택 차트', { title: cardTitle })}
           >
@@ -549,14 +600,19 @@ export function MetricStackedBarCard({
                       {segments.map((seg, sIdx) => {
                         const rectTop = yOf(seg.y1)
                         const rectBot = yOf(seg.y0)
-                        const rectH = Math.max(0, rectBot - rectTop)
-                        if (rectH <= 0.2) return null
+                        const rawRectH = Math.max(0, rectBot - rectTop)
+                        const keepMinSliver = Boolean(seg.alwaysShowValue && seg.rawApprox > 0)
+                        if (rawRectH <= 0.2 && !keepMinSliver) return null
+                        const rectH = keepMinSliver ? Math.max(rawRectH, 2.2) : rawRectH
+                        const drawTop = keepMinSliver && rawRectH < 2.2 ? Math.max(PAD_T, rectBot - rectH) : rectTop
                         const isTopSeg = sIdx === segments.length - 1
                         const isDimmed = hoveredSegId !== null && hoveredSegId !== seg.segId
                         const isSegHovered = hoveredSegId === seg.segId
-                        const showInnerLabel = rectH >= 12 && barW >= 24 && !seg.isOther
+                        const showInnerLabel = !calloutSegIds.has(seg.segId) && rawRectH >= 12 && barW >= 24 && !seg.isOther
                         const innerText = isPercentDisplay
-                          ? (barW >= 38 ? `${seg.displayVal.toFixed(1)}%` : `${Math.round(seg.displayVal)}%`)
+                          ? (seg.alwaysShowValue
+                            ? formatCalloutPct(seg.displayVal)
+                            : barW >= 38 ? `${seg.displayVal.toFixed(1)}%` : `${Math.round(seg.displayVal)}%`)
                           : compactNumber(seg.displayVal, false)
 
                         return (
@@ -567,7 +623,7 @@ export function MetricStackedBarCard({
                           >
                             <rect
                               x={bx}
-                              y={rectTop}
+                              y={drawTop}
                               width={barW}
                               height={rectH}
                               rx={isTopSeg ? 2 : 0}
@@ -579,7 +635,7 @@ export function MetricStackedBarCard({
                             {showInnerLabel && (
                               <text
                                 x={cx}
-                                y={rectTop + rectH / 2 + 3.5}
+                                y={drawTop + rectH / 2 + 3.5}
                                 textAnchor="middle"
                                 className="multi-stack-bar-label"
                                 opacity={isDimmed ? 0.25 : 1}
@@ -615,6 +671,51 @@ export function MetricStackedBarCard({
                     />
                   )}
 
+                  {calloutSegments.map((cSeg, cIdx) => {
+                    const rowCenterY = PAD_T + plotH + 11 + cIdx * CALLOUT_ROW_H
+                    const entry = slot.hasData ? slot.values.get(cSeg.id) : undefined
+                    const valText = entry?.exact != null && entry.approx != null
+                      ? formatCalloutPct(Math.max(0, entry.approx))
+                      : '—'
+                    const isDimmed = hoveredSegId !== null && hoveredSegId !== cSeg.id
+                    const isSegHovered = hoveredSegId === cSeg.id
+                    const pillW = Math.min(Math.max(32, barW + 4), Math.max(30, slotW - 4))
+                    return (
+                      <g
+                        key={cSeg.id}
+                        className="multi-stack-callout-cell"
+                        opacity={isDimmed ? 0.28 : 1}
+                        onMouseEnter={() => setHoveredSegId(cSeg.id)}
+                        onMouseLeave={() => setHoveredSegId(prev => prev === cSeg.id ? null : prev)}
+                      >
+                        {slot.hasData && entry?.exact != null && (
+                          <rect
+                            x={cx - pillW / 2}
+                            y={rowCenterY - 6.5}
+                            width={pillW}
+                            height={13}
+                            rx={3}
+                            fill={cSeg.color}
+                            fillOpacity={isSegHovered || isSlotHovered ? 0.16 : 0.09}
+                            stroke={cSeg.color}
+                            strokeOpacity={isSegHovered ? 0.55 : 0.22}
+                            strokeWidth={0.75}
+                          />
+                        )}
+                        <text
+                          x={cx}
+                          y={rowCenterY + 3.2}
+                          textAnchor="middle"
+                          className={`multi-stack-callout-val${isSegHovered || isSlotHovered ? ' is-active' : ''}`}
+                          fill={slot.hasData && entry?.exact != null ? cSeg.color : 'var(--text-muted)'}
+                          pointerEvents="none"
+                        >
+                          {valText}
+                        </text>
+                      </g>
+                    )
+                  })}
+
                   <text
                     x={cx}
                     y={H - 15}
@@ -636,6 +737,26 @@ export function MetricStackedBarCard({
                       : slot.ver.shortLabel}
                   </text>
                 </g>
+              )
+            })}
+
+            {calloutSegments.map((cSeg, cIdx) => {
+              const rowCenterY = PAD_T + plotH + 11 + cIdx * CALLOUT_ROW_H
+              const isDimmed = hoveredSegId !== null && hoveredSegId !== cSeg.id
+              return (
+                <text
+                  key={`callout-lbl-${cSeg.id}`}
+                  x={PAD_L - 8}
+                  y={rowCenterY + 3.2}
+                  textAnchor="end"
+                  className="multi-stack-callout-axis"
+                  fill={cSeg.color}
+                  opacity={isDimmed ? 0.3 : 1}
+                  onMouseEnter={() => setHoveredSegId(cSeg.id)}
+                  onMouseLeave={() => setHoveredSegId(prev => prev === cSeg.id ? null : prev)}
+                >
+                  {cSeg.label}
+                </text>
               )
             })}
           </svg>

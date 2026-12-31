@@ -14,9 +14,12 @@ import type { GateBasisEntry } from './MultiVersionTrendChart'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 
-type RefMode = 'baseline' | 'step'
-type ChangeMode = 'eff' | 'pct' | 'abs' | 'none'
-type Sort = { key: string; descending: boolean }
+export type MultiBrowserRefMode = 'baseline' | 'step'
+export type MultiBrowserChangeMode = 'eff' | 'pct' | 'abs' | 'none'
+export type MultiBrowserSort = { key: string; descending: boolean }
+type RefMode = MultiBrowserRefMode
+type ChangeMode = MultiBrowserChangeMode
+type Sort = MultiBrowserSort
 const defaultSort: Sort = { key: 'size', descending: true }
 
 type Line =
@@ -128,6 +131,14 @@ export function MultiVersionBrowser({
   unitSwitch,
   selectedRowId,
   onSelectRow,
+  refMode: controlledRefMode,
+  onRefModeChange,
+  changeMode: controlledChangeMode,
+  onChangeModeChange,
+  changedOnly: controlledChangedOnly,
+  onChangedOnlyChange,
+  sort: controlledSort,
+  onSortChange,
   onOpenFloorplan,
   onOpenPairwise,
 }: {
@@ -149,6 +160,14 @@ export function MultiVersionBrowser({
   unitSwitch: ReactNode
   selectedRowId: string
   onSelectRow: (row: MultiCompareRow | null) => void
+  refMode?: MultiBrowserRefMode
+  onRefModeChange?: (mode: MultiBrowserRefMode) => void
+  changeMode?: MultiBrowserChangeMode
+  onChangeModeChange?: (mode: MultiBrowserChangeMode) => void
+  changedOnly?: boolean
+  onChangedOnlyChange?: (val: boolean) => void
+  sort?: MultiBrowserSort
+  onSortChange?: (next: MultiBrowserSort) => void
   onOpenFloorplan?: (path: string, version: VersionColumnMeta) => void
   onOpenPairwise?: (baselineUploadId: string, currentUploadId: string) => void
 }) {
@@ -171,10 +190,31 @@ export function MultiVersionBrowser({
     }
   }
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
-  const [sort, setSort] = useState<Sort>(defaultSort)
-  const [changedOnly, setChangedOnly] = useState(false)
-  const [refMode, setRefMode] = useState<RefMode>('baseline')
-  const [changeMode, setChangeMode] = useState<ChangeMode>('eff')
+  const [localSort, setLocalSort] = useState<Sort>(defaultSort)
+  const [localChangedOnly, setLocalChangedOnly] = useState(false)
+  const [localRefMode, setLocalRefMode] = useState<RefMode>('baseline')
+  const [localChangeMode, setLocalChangeMode] = useState<ChangeMode>('eff')
+  const sort = controlledSort ?? localSort
+  const setSort = (next: Sort | ((prev: Sort) => Sort)) => {
+    const resolved = typeof next === 'function' ? next(sort) : next
+    if (onSortChange) onSortChange(resolved)
+    else setLocalSort(resolved)
+  }
+  const changedOnly = controlledChangedOnly ?? localChangedOnly
+  const setChangedOnly = (next: boolean) => {
+    if (onChangedOnlyChange) onChangedOnlyChange(next)
+    else setLocalChangedOnly(next)
+  }
+  const refMode = controlledRefMode ?? localRefMode
+  const setRefMode = (next: RefMode) => {
+    if (onRefModeChange) onRefModeChange(next)
+    else setLocalRefMode(next)
+  }
+  const changeMode = controlledChangeMode ?? localChangeMode
+  const setChangeMode = (next: ChangeMode) => {
+    if (onChangeModeChange) onChangeModeChange(next)
+    else setLocalChangeMode(next)
+  }
   const [maximized, setMaximized] = useState(false)
   const body = useRef<HTMLTableSectionElement>(null)
 

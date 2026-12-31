@@ -148,6 +148,140 @@ export const VERSION_SLOT_COLORS = [
 export const MAX_MULTI_VERSIONS = 12
 export const MAX_OBSERVED_METRICS = 16
 
+export const multiComparePresetScopeSchema = z.enum(['personal', 'shared'])
+export type MultiComparePresetScope = z.infer<typeof multiComparePresetScopeSchema>
+
+export const stackCardOptionSchema = z.object({
+  scale_mode: z.enum(['primary', 'secondary']).default('primary'),
+  disabled_ids: z.array(z.string()).default([]),
+})
+
+export const multiComparePresetStateSchema = z.object({
+  block_id: z.string().default(''),
+  block_name: z.string().default(''),
+  corner_filter: z.string().default(''),
+  selected_upload_ids: z.array(z.string()),
+  baseline_index: countField.default(0),
+  custom_tags: z.record(z.string(), z.string()).default({}),
+  tags_preview: z.array(z.string()).default([]),
+  gate_count: z.boolean().default(false),
+  selector_collapsed: z.boolean().default(false),
+  chart_collapsed: z.boolean().default(false),
+  chart_view_mode: z.enum(['both', 'line', 'stack']).default('both'),
+  active_stack_presets: z.array(z.string()).default([]),
+  stack_card_options: z.record(z.string(), stackCardOptionSchema).default({}),
+  focused_path: z.string().default(''),
+  columns: z.array(z.string()).default([]),
+  min_area: z.string().default(''),
+  ref_mode: z.enum(['baseline', 'step']).default('baseline'),
+  change_mode: z.enum(['eff', 'pct', 'abs', 'none']).default('eff'),
+  changed_only: z.boolean().default(false),
+  sort_key: z.string().default('size'),
+  sort_desc: z.boolean().default(true),
+  search: z.string().default(''),
+}).passthrough()
+
+export const multiComparePresetSummarySchema = z.object({
+  block_name: z.string().default(''),
+  version_count: countField.default(0),
+  tags_preview: z.array(z.string()).default([]),
+  gate_count: z.boolean().default(false),
+  chart_view_mode: z.string().default('both'),
+  stack_count: countField.default(0),
+  column_count: countField.default(0),
+  has_focus: z.boolean().default(false),
+  has_search: z.boolean().default(false),
+}).passthrough()
+
+export const multiComparePresetSchema = z.object({
+  id: z.string(),
+  scope: multiComparePresetScopeSchema,
+  name: z.string(),
+  description: z.string().default(''),
+  state: multiComparePresetStateSchema,
+  summary: multiComparePresetSummarySchema,
+  created_by: z.string().default(''),
+  updated_by: z.string().default(''),
+  created_at: z.string().default(''),
+  updated_at: z.string().default(''),
+}).passthrough()
+
+export const multiComparePresetListSchema = z.object({
+  personal: z.array(multiComparePresetSchema),
+  shared: z.array(multiComparePresetSchema),
+  can_manage_shared: z.boolean().default(false),
+  personal_revision: countField.default(0),
+  shared_revision: countField.default(0),
+}).passthrough()
+
+export const multiComparePresetSaveSchema = z.object({
+  preset: multiComparePresetSchema,
+  revision: countField.default(0),
+}).passthrough()
+
+export const multiComparePresetDeleteSchema = z.object({
+  deleted: z.boolean(),
+  preset_id: z.string(),
+  revision: countField.default(0),
+}).passthrough()
+
+export type MultiComparePresetState = z.infer<typeof multiComparePresetStateSchema>
+export type MultiComparePreset = z.infer<typeof multiComparePresetSchema>
+export type MultiComparePresetListResponse = z.infer<typeof multiComparePresetListSchema>
+
+export function listMultiComparePresets(
+  auth: Auth,
+  areaProjectId: string,
+  signal?: AbortSignal,
+): Promise<MultiComparePresetListResponse> {
+  return request(
+    auth,
+    `/projects/${encodeURIComponent(areaProjectId)}/multi-presets`,
+    multiComparePresetListSchema,
+    undefined,
+    signal,
+  )
+}
+
+export function saveMultiComparePreset(
+  auth: Auth,
+  areaProjectId: string,
+  input: {
+    name: string
+    description?: string
+    scope: MultiComparePresetScope
+    preset_id?: string
+    state: MultiComparePresetState
+  },
+) {
+  return request(
+    auth,
+    `/projects/${encodeURIComponent(areaProjectId)}/multi-presets`,
+    multiComparePresetSaveSchema,
+    {
+      name: input.name,
+      description: input.description || '',
+      scope: input.scope,
+      preset_id: input.preset_id || null,
+      state: input.state,
+    },
+  )
+}
+
+export function deleteMultiComparePreset(
+  auth: Auth,
+  areaProjectId: string,
+  presetId: string,
+  scope: MultiComparePresetScope,
+) {
+  return request(
+    auth,
+    `/projects/${encodeURIComponent(areaProjectId)}/multi-presets/${encodeURIComponent(presetId)}/delete`,
+    multiComparePresetDeleteSchema,
+    { scope },
+  )
+}
+
 export function useExtraRowMetrics(
   auth: Auth,
   uploadIds: string[],
@@ -275,12 +409,24 @@ export function useMultiCompare(
   const [children, setChildren] = useState<Map<string, MultiChildState>>(() => new Map())
   const treeEpoch = useRef(0)
   const childAbort = useRef<AbortController | null>(null)
+  const nextSearchOnIdsChangeRef = useRef<string | null>(null)
   const uploadIdsKey = uploadIds.join(',')
 
   useEffect(() => {
-    setResultSearch('')
-    setResultQuery({ offset: 0, search: '' })
+    const nextSearch = nextSearchOnIdsChangeRef.current ?? ''
+    nextSearchOnIdsChangeRef.current = null
+    setResultSearch(nextSearch)
+    setResultQuery({ offset: 0, search: nextSearch })
   }, [uploadIdsKey])
+
+  const applySearchWithNextSelection = (search: string, idsWillChange: boolean) => {
+    if (idsWillChange) {
+      nextSearchOnIdsChangeRef.current = search
+    } else {
+      setResultSearch(search)
+      setResultQuery({ offset: 0, search })
+    }
+  }
 
   useEffect(() => {
     treeEpoch.current += 1
@@ -375,6 +521,7 @@ export function useMultiCompare(
     setResultSearch,
     resultQuery,
     setResultQuery,
+    applySearchWithNextSelection,
     children,
     loadChildren,
   }

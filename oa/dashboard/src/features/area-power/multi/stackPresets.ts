@@ -2,12 +2,20 @@ import i18n from '@/lib/i18n'
 
 export type StackPresetKind = 'ratio' | 'amount'
 export type ChartViewMode = 'both' | 'line' | 'stack'
+export type StackScaleMode = 'primary' | 'secondary'
+
+export interface StackCardOption {
+  scale_mode: StackScaleMode
+  disabled_ids: string[]
+}
 
 export interface StackSegmentDef {
   id: string
   metricId: string
   label: string
   color: string
+  /** Always surface this critical metric's value even when its bar segment is too thin for an inner label. */
+  alwaysShowValue?: boolean
 }
 
 export interface StackPresetDef {
@@ -31,7 +39,7 @@ export const STACK_PRESETS: StackPresetDef[] = [
     kind: 'ratio',
     unit: '%',
     segments: [
-      { id: 'vt_lvt_all_pct', metricId: 'vt_lvt_all_pct', label: 'LVT+LLP', color: '#ea580c' },
+      { id: 'vt_lvt_all_pct', metricId: 'vt_lvt_all_pct', label: 'LVT+LLP', color: '#ea580c', alwaysShowValue: true },
       { id: 'vt_rvt_all_pct', metricId: 'vt_rvt_all_pct', label: 'RVT+LLP', color: '#2563eb' },
       { id: 'vt_hvt_all_pct', metricId: 'vt_hvt_all_pct', label: 'HVT+LLP', color: '#0d9488' },
     ],
@@ -43,8 +51,8 @@ export const STACK_PRESETS: StackPresetDef[] = [
     kind: 'ratio',
     unit: '%',
     segments: [
-      { id: 'vt_lvt_pct', metricId: 'vt_lvt_pct', label: 'LVT', color: '#dc2626' },
-      { id: 'vt_lvt_llp_pct', metricId: 'vt_lvt_llp_pct', label: 'LVT LLP', color: '#f97316' },
+      { id: 'vt_lvt_pct', metricId: 'vt_lvt_pct', label: 'LVT', color: '#dc2626', alwaysShowValue: true },
+      { id: 'vt_lvt_llp_pct', metricId: 'vt_lvt_llp_pct', label: 'LVT LLP', color: '#f97316', alwaysShowValue: true },
       { id: 'vt_rvt_pct', metricId: 'vt_rvt_pct', label: 'RVT', color: '#1d4ed8' },
       { id: 'vt_rvt_llp_pct', metricId: 'vt_rvt_llp_pct', label: 'RVT LLP', color: '#3b82f6' },
       { id: 'vt_hvt_pct', metricId: 'vt_hvt_pct', label: 'HVT', color: '#0f766e' },
@@ -58,7 +66,7 @@ export const STACK_PRESETS: StackPresetDef[] = [
     kind: 'ratio',
     unit: '%',
     segments: [
-      { id: 'comb_vt_lvt_all_pct', metricId: 'comb_vt_lvt_all_pct', label: 'LVT+LLP', color: '#ea580c' },
+      { id: 'comb_vt_lvt_all_pct', metricId: 'comb_vt_lvt_all_pct', label: 'LVT+LLP', color: '#ea580c', alwaysShowValue: true },
       { id: 'comb_vt_rvt_all_pct', metricId: 'comb_vt_rvt_all_pct', label: 'RVT+LLP', color: '#2563eb' },
       { id: 'comb_vt_hvt_all_pct', metricId: 'comb_vt_hvt_all_pct', label: 'HVT+LLP', color: '#0d9488' },
     ],
@@ -70,7 +78,7 @@ export const STACK_PRESETS: StackPresetDef[] = [
     kind: 'ratio',
     unit: '%',
     segments: [
-      { id: 'seq_vt_lvt_all_pct', metricId: 'seq_vt_lvt_all_pct', label: 'LVT+LLP', color: '#ea580c' },
+      { id: 'seq_vt_lvt_all_pct', metricId: 'seq_vt_lvt_all_pct', label: 'LVT+LLP', color: '#ea580c', alwaysShowValue: true },
       { id: 'seq_vt_rvt_all_pct', metricId: 'seq_vt_rvt_all_pct', label: 'RVT+LLP', color: '#2563eb' },
       { id: 'seq_vt_hvt_all_pct', metricId: 'seq_vt_hvt_all_pct', label: 'HVT+LLP', color: '#0d9488' },
     ],
@@ -133,7 +141,7 @@ export const STACK_PRESETS: StackPresetDef[] = [
     kind: 'ratio',
     unit: '%',
     segments: [
-      { id: 'drv_d4_plus_pct', metricId: 'drv_d4_plus_pct', label: 'D4+', color: '#ea580c' },
+      { id: 'drv_d4_plus_pct', metricId: 'drv_d4_plus_pct', label: 'D4+', color: '#ea580c', alwaysShowValue: true },
       { id: 'drv_d1_d3_pct', metricId: 'drv_d1_d3_pct', label: 'D1-D3', color: '#2563eb' },
       { id: 'drv_sub1x_pct', metricId: 'drv_sub1x_pct', label: 'sub-1x (<D1)', color: '#0d9488' },
     ],

@@ -59,13 +59,13 @@ export function Comparisons(props: ComparisonProps) {
   const projects = atlas.catalog?.projects || []
   const project = projects.find(row => row.id === projectId)
   const picker = <label className="setup-project" title={t('홈에서 선택한 프로젝트를 이어받으며, 이 화면에서도 바꿀 수 있습니다.')}><span>{t('프로젝트')}</span><select value={projectId} onChange={event => handleProjectChange(event.target.value)}><option value="">{t('프로젝트 선택')}</option>{projects.map(row => <option key={row.id} value={row.id}>{formatProjectOptionLabel(row, atlas.projectPreferences)}</option>)}</select></label>
-  return project ? <ProjectComparison key={project.id} {...props} project={project} picker={picker} gateCount={gateCount} unitSwitch={unitSwitch} /> : <>
+  return project ? <ProjectComparison key={project.id} {...props} project={project} picker={picker} gateCount={gateCount} onGateCount={setGateCount} unitSwitch={unitSwitch} /> : <>
     <section className="panel comparison-setup-bar"><div className="baseline-summary">{picker}<small>{t('홈에서 선택한 프로젝트를 이어받거나 여기서 직접 선택하세요.')}</small></div></section>
     <Empty title={t('프로젝트를 선택하세요')}>{t('프로젝트를 선택하면 비교 기준, 현재 버전 현황, 블록별 결과와 직접 비교를 바로 확인할 수 있습니다.')}</Empty>
   </>
 }
 
-function ProjectComparison(props: ComparisonProps & { project: AtlasProject; picker: ReactNode; gateCount: boolean; unitSwitch: ReactNode }) {
+function ProjectComparison(props: ComparisonProps & { project: AtlasProject; picker: ReactNode; gateCount: boolean; onGateCount: (value: boolean) => void; unitSwitch: ReactNode }) {
   const { t } = useTranslation()
   const atlas = useAtlas()!
   const project = props.project
@@ -468,6 +468,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
         uploads={props.uploads}
         refreshVersion={props.refreshVersion}
         gateCount={props.gateCount}
+        onGateCount={props.onGateCount}
         unitSwitch={props.unitSwitch}
         columns={columns}
         onColumns={chooseColumns}

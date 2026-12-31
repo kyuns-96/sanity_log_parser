@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { StableLabel } from '@/components/ui/stable-label'
 import { ActionNote } from '../comparison/ActionNote'
 import { ResultSearchBar } from '../comparison/ResultSearchBar'
-import { LoaderCircle, RefreshCw } from 'lucide-react'
-import { cornerKey, formatCornerLabel, isAreaOnlyUpload, text, type Auth, type TrackingRecord, type Upload } from '../api'
+import { LoaderCircle, RefreshCw, X } from 'lucide-react'
+import { cornerKey, formatCornerLabel, isAreaOnlyUpload, request, text, type Auth, type TrackingRecord, type Upload } from '../api'
 import { Button, Empty } from '../components/workspace'
 import { useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
 import { formatVersionLabel } from '@/lib/versionUtils'
@@ -11,18 +11,30 @@ import { gateBasis } from '../gateCount'
 import { AREA_THRESHOLD, metricDef, requestedMetrics, type MetricDef } from '../metricCatalog'
 import { versionEcoNumbers } from '../tracking/trackingUtils'
 import {
+  deleteMultiComparePreset,
+  listMultiComparePresets,
   loadCustomVersionTags,
   MAX_CUSTOM_VERSION_TAG_LEN,
   MAX_MULTI_VERSIONS,
+  multiCompareResponseSchema,
   saveCustomVersionTags,
+  saveMultiComparePreset,
   useExtraRowMetrics,
   useMultiCompare,
   VERSION_SLOT_COLORS,
   versionTagKey,
+  type MultiComparePreset,
+  type MultiComparePresetState,
   type MultiCompareRow,
   type VersionColumnMeta,
 } from './multiCompareApi'
-import { MultiVersionBrowser } from './MultiVersionBrowser'
+import { MultiComparePresetMenu, type QuickSaveMultiPresetInput } from './MultiComparePresetMenu'
+import {
+  MultiVersionBrowser,
+  type MultiBrowserChangeMode,
+  type MultiBrowserRefMode,
+  type MultiBrowserSort,
+} from './MultiVersionBrowser'
 import { MultiVersionSelector } from './MultiVersionSelector'
 import { MultiVersionTrendChart, type GateBasisEntry } from './MultiVersionTrendChart'
 import {
@@ -31,8 +43,11 @@ import {
   MAX_ACTIVE_STACK_PRESETS,
   saveActiveStackPresets,
   saveChartViewMode,
+  STACK_PRESET_MAP,
   stackMetricIds,
   type ChartViewMode,
+  type StackCardOption,
+  type StackScaleMode,
 } from './stackPresets'
 import { useTranslation } from 'react-i18next'
 
@@ -45,6 +60,7 @@ interface MultiVersionCompareViewProps {
   uploads: Upload[]
   refreshVersion: number
   gateCount: boolean
+  onGateCount?: (value: boolean) => void
   unitSwitch: ReactNode
   columns: string[]
   onColumns: (columns: string[]) => void
@@ -90,6 +106,7 @@ export function MultiVersionCompareView({
   uploads,
   refreshVersion,
   gateCount,
+  onGateCount,
   unitSwitch,
   columns,
   onColumns,
@@ -126,15 +143,74 @@ export function MultiVersionCompareView({
   }, [initialBlockId, project.blocks, projectReadyUploads])
 
   const [blockId, setBlockId] = useState(defaultBlockId)
+  const [cornerFilter, setCornerFilter] = useState('')
   const [selectedUploadIds, setSelectedUploadIds] = useState<string[]>([])
   const [baselineIndex, setBaselineIndex] = useState(0)
   const [selectorCollapsed, setSelectorCollapsed] = useState(false)
   const [chartCollapsed, setChartCollapsed] = useState(false)
   const [activeStackPresets, setActiveStackPresets] = useState<string[]>(loadActiveStackPresets)
+  const [stackCardOptions, setStackCardOptions] = useState<Record<string, StackCardOption>>({})
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>(loadChartViewMode)
+  const [refMode, setRefMode] = useState<MultiBrowserRefMode>('baseline')
+  const [changeMode, setChangeMode] = useState<MultiBrowserChangeMode>('eff')
+  const [changedOnly, setChangedOnly] = useState(false)
+  const [sort, setSort] = useState<MultiBrowserSort>({ key: 'size', descending: true })
   const [focusedRow, setFocusedRow] = useState<MultiCompareRow | null>(null)
+  const [pendingFocusedPath, setPendingFocusedPath] = useState('')
   const [customTags, setCustomTags] = useState<Record<string, string>>(loadCustomVersionTags)
+  const [personalPresets, setPersonalPresets] = useState<MultiComparePreset[]>([])
+  const [sharedPresets, setSharedPresets] = useState<MultiComparePreset[]>([])
+  const [canManageSharedPresets, setCanManageSharedPresets] = useState(false)
+  const [presetsLoading, setPresetsLoading] = useState(false)
+  const [activePresetId, setActivePresetId] = useState<string | null>(null)
+  const [presetNotice, setPresetNotice] = useState('')
   const autoSeededBlockRef = useRef('')
+  const skipAutoCornerRef = useRef(false)
+
+  const handleStackCardOptionChange = (
+    presetId: string,
+    patch: { scale_mode?: StackScaleMode; disabled_ids?: string[] },
+  ) => {
+    setStackCardOptions(prev => {
+      const existing = prev[presetId] || { scale_mode: 'primary' as StackScaleMode, disabled_ids: [] }
+      const nextEntry: StackCardOption = {
+        scale_mode: patch.scale_mode ?? existing.scale_mode,
+        disabled_ids: patch.disabled_ids ?? existing.disabled_ids,
+      }
+      if (nextEntry.scale_mode === 'primary' && nextEntry.disabled_ids.length === 0) {
+        if (!(presetId in prev)) return prev
+        const next = { ...prev }
+        delete next[presetId]
+        return next
+      }
+      return { ...prev, [presetId]: nextEntry }
+    })
+  }
+
+  useEffect(() => {
+    if (!areaProjectId) {
+      setPersonalPresets([])
+      setSharedPresets([])
+      setCanManageSharedPresets(false)
+      return
+    }
+    const controller = new AbortController()
+    setPresetsLoading(true)
+    listMultiComparePresets(auth, areaProjectId, controller.signal)
+      .then(res => {
+        if (controller.signal.aborted || !alive.current) return
+        setPersonalPresets(res.personal)
+        setSharedPresets(res.shared)
+        setCanManageSharedPresets(res.can_manage_shared)
+      })
+      .catch(() => {
+        /* non-blocking: comparison stays usable even if preset list fails */
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && alive.current) setPresetsLoading(false)
+      })
+    return () => controller.abort()
+  }, [auth, areaProjectId, refreshVersion])
 
   const handleToggleStackPreset = (presetId: string) => {
     setActiveStackPresets(prev => {
@@ -263,8 +339,12 @@ export function MultiVersionCompareView({
     setSelectedUploadIds([])
     setBaselineIndex(0)
     setFocusedRow(null)
+    setPendingFocusedPath('')
+    setActivePresetId(null)
+    setPresetNotice('')
     setSelectorCollapsed(false)
     autoSeededBlockRef.current = ''
+    skipAutoCornerRef.current = false
   }
 
   const handleSelectionChange = (nextIds: string[], nextBase?: number) => {
@@ -272,6 +352,7 @@ export function MultiVersionCompareView({
     if (nextBase !== undefined) setBaselineIndex(nextBase)
     else setBaselineIndex(prev => Math.min(prev, Math.max(0, nextIds.length - 1)))
     setFocusedRow(null)
+    setPendingFocusedPath('')
   }
 
   const observed = useMemo(() => {
@@ -291,6 +372,7 @@ export function MultiVersionCompareView({
     setResultSearch,
     resultQuery,
     setResultQuery,
+    applySearchWithNextSelection,
     children,
     loadChildren,
   } = useMultiCompare(auth, selectedUploadIds, refreshVersion, observed, alive)
@@ -361,6 +443,234 @@ export function MultiVersionCompareView({
   }, [focusedRow, response?.items, children, designRoots])
 
   const isRootFocus = !focusedRow || (designRoots[0]?.node_id === activeTrendRow?.node_id)
+
+  // Restore saved focused_path from a screen preset once data loads (supporting any depth).
+  useEffect(() => {
+    if (!pendingFocusedPath || selectedUploadIds.length < 2 || !response) return
+    const inRoots = response.items.find(r => r.path === pendingFocusedPath)
+    if (inRoots) {
+      setFocusedRow(inRoots)
+      setPendingFocusedPath('')
+      return
+    }
+    for (const st of children.values()) {
+      const hit = st.rows.find(r => r.path === pendingFocusedPath)
+      if (hit) {
+        setFocusedRow(hit)
+        setPendingFocusedPath('')
+        return
+      }
+    }
+    const controller = new AbortController()
+    const params = new URLSearchParams(observed)
+    params.set('upload_ids', selectedUploadIds.join(','))
+    params.set('offset', '0')
+    params.set('limit', '50')
+    params.set('search', pendingFocusedPath)
+    request(auth, `/multi-compare?${params}`, multiCompareResponseSchema, undefined, controller.signal)
+      .then(res => {
+        if (controller.signal.aborted || !alive.current) return
+        const exact = res.items.find(r => r.path === pendingFocusedPath)
+        if (exact) setFocusedRow(exact)
+        setPendingFocusedPath('')
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && alive.current) setPendingFocusedPath('')
+      })
+    return () => controller.abort()
+  }, [pendingFocusedPath, selectedUploadIds, response, children, auth, observed])
+
+  const buildCurrentPresetState = (): MultiComparePresetState => {
+    const selectedCustomTags: Record<string, string> = {}
+    for (const v of versionColumns) {
+      if (v.customTag) {
+        const key = versionTagKey(v.version, v.upload)
+        if (key) selectedCustomTags[key] = v.customTag
+      }
+    }
+    const activeCardOpts: Record<string, StackCardOption> = {}
+    for (const pid of activeStackPresets) {
+      const opt = stackCardOptions[pid]
+      if (opt && (opt.scale_mode !== 'primary' || opt.disabled_ids.length > 0)) {
+        activeCardOpts[pid] = opt
+      }
+    }
+    return {
+      block_id: blockId,
+      block_name: block?.name || '',
+      corner_filter: cornerFilter,
+      selected_upload_ids: [...selectedUploadIds],
+      baseline_index: safeBaselineIndex,
+      custom_tags: selectedCustomTags,
+      tags_preview: versionColumns.slice(0, 4).map(v => v.tag),
+      gate_count: gateCount,
+      selector_collapsed: selectorCollapsed,
+      chart_collapsed: chartCollapsed,
+      chart_view_mode: chartViewMode,
+      active_stack_presets: [...activeStackPresets],
+      stack_card_options: activeCardOpts,
+      focused_path: isRootFocus ? '' : (activeTrendRow?.path || ''),
+      columns: [...columns],
+      min_area: minArea,
+      ref_mode: refMode,
+      change_mode: changeMode,
+      changed_only: changedOnly,
+      sort_key: sort.key,
+      sort_desc: sort.descending,
+      search: resultQuery.search,
+    }
+  }
+
+  const handleSavePreset = async (input: QuickSaveMultiPresetInput): Promise<MultiComparePreset> => {
+    const res = await saveMultiComparePreset(auth, areaProjectId, {
+      name: input.name,
+      description: input.description,
+      scope: input.scope,
+      preset_id: input.presetId,
+      state: buildCurrentPresetState(),
+    })
+    const saved = res.preset
+    const upsert = (list: MultiComparePreset[]) => {
+      const exists = list.some(item => item.id === saved.id)
+      const next = exists ? list.map(item => (item.id === saved.id ? saved : item)) : [saved, ...list]
+      return [...next].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    }
+    if (saved.scope === 'shared') setSharedPresets(upsert)
+    else setPersonalPresets(upsert)
+    setActivePresetId(saved.id)
+    setPresetNotice('')
+    return saved
+  }
+
+  const handleDeletePreset = async (preset: MultiComparePreset): Promise<void> => {
+    await deleteMultiComparePreset(auth, areaProjectId, preset.id, preset.scope)
+    if (preset.scope === 'shared') {
+      setSharedPresets(prev => prev.filter(item => item.id !== preset.id))
+    } else {
+      setPersonalPresets(prev => prev.filter(item => item.id !== preset.id))
+    }
+    if (activePresetId === preset.id) setActivePresetId(null)
+  }
+
+  const handleApplyPreset = (preset: MultiComparePreset) => {
+    const st = preset.state
+    let targetBlock = project.blocks.find(b => b.id === st.block_id)
+    if (!targetBlock && st.selected_upload_ids.length) {
+      const firstUpload = uploadById.get(st.selected_upload_ids[0])
+      if (firstUpload) {
+        targetBlock = project.blocks.find(b => b.area_id === firstUpload.block_id)
+      }
+    }
+    if (!targetBlock || !targetBlock.area_id) {
+      setPresetNotice(t('프리셋에 저장된 Block({{name}})을 현재 프로젝트에서 찾을 수 없습니다.', { name: st.block_name || st.block_id || '—' }))
+      return
+    }
+
+    const blkUploadMap = new Map(
+      projectReadyUploads.filter(u => u.block_id === targetBlock!.area_id).map(u => [u.id, u]),
+    )
+    const validUploadIds = st.selected_upload_ids.filter(id => blkUploadMap.has(id))
+    const missingCount = st.selected_upload_ids.length - validUploadIds.length
+    if (!validUploadIds.length) {
+      setPresetNotice(t('프리셋 ‘{{name}}’에 저장된 실행 파일이 현재 존재하지 않습니다.', { name: preset.name }))
+      return
+    }
+
+    const originalBaseId = st.selected_upload_ids[st.baseline_index]
+    const remappedBaseIdx = originalBaseId ? validUploadIds.indexOf(originalBaseId) : -1
+    const nextBaseIdx = remappedBaseIdx >= 0
+      ? remappedBaseIdx
+      : Math.min(st.baseline_index, Math.max(0, validUploadIds.length - 1))
+
+    autoSeededBlockRef.current = targetBlock.id
+    skipAutoCornerRef.current = true
+    const idsWillChange = validUploadIds.join(',') !== selectedUploadIds.join(',')
+
+    setBlockId(targetBlock.id)
+    setCornerFilter(st.corner_filter || '')
+    setSelectedUploadIds(validUploadIds)
+    setBaselineIndex(nextBaseIdx)
+    setSelectorCollapsed(Boolean(st.selector_collapsed))
+    setChartCollapsed(Boolean(st.chart_collapsed))
+
+    const targetVerByAreaId = new Map(
+      targetBlock.versions.filter(v => v.area_id).map(v => [v.area_id!, v]),
+    )
+    setCustomTags(prev => {
+      const next = { ...prev }
+      for (const uid of validUploadIds) {
+        const u = blkUploadMap.get(uid)
+        const v = u ? targetVerByAreaId.get(u.version_id) : undefined
+        const key = versionTagKey(v, u)
+        if (!key) continue
+        const savedTag = st.custom_tags[key]
+        if (savedTag) next[key] = savedTag
+        else delete next[key]
+      }
+      saveCustomVersionTags(next)
+      return next
+    })
+
+    if (onGateCount) onGateCount(Boolean(st.gate_count))
+
+    const nextMode: ChartViewMode = st.chart_view_mode === 'line' || st.chart_view_mode === 'stack' ? st.chart_view_mode : 'both'
+    setChartViewMode(nextMode)
+    saveChartViewMode(nextMode)
+
+    const nextStacks = st.active_stack_presets.filter(id => STACK_PRESET_MAP.has(id)).slice(0, MAX_ACTIVE_STACK_PRESETS)
+    setActiveStackPresets(nextStacks)
+    saveActiveStackPresets(nextStacks)
+
+    const nextCardOpts: Record<string, StackCardOption> = {}
+    for (const [k, v] of Object.entries(st.stack_card_options || {})) {
+      if (STACK_PRESET_MAP.has(k)) {
+        nextCardOpts[k] = {
+          scale_mode: v.scale_mode === 'secondary' ? 'secondary' : 'primary',
+          disabled_ids: Array.isArray(v.disabled_ids) ? v.disabled_ids : [],
+        }
+      }
+    }
+    setStackCardOptions(nextCardOpts)
+
+    const validCols = st.columns.filter(id => metricDef.has(id))
+    if (validCols.length) onColumns(validCols)
+    if (st.min_area === '' || AREA_THRESHOLD.test(st.min_area)) onMinArea(st.min_area)
+
+    setRefMode(st.ref_mode === 'step' ? 'step' : 'baseline')
+    setChangeMode(st.change_mode)
+    setChangedOnly(Boolean(st.changed_only))
+    setSort({ key: st.sort_key || 'size', descending: st.sort_desc })
+    applySearchWithNextSelection(st.search || '', idsWillChange)
+    setFocusedRow(null)
+    setPendingFocusedPath(st.focused_path || '')
+    setActivePresetId(preset.id)
+
+    if (missingCount > 0) {
+      setPresetNotice(t('프리셋 ‘{{name}}’을 불러왔습니다. 삭제된 실행 {{missing}}건을 제외한 {{kept}}개 버전으로 표시합니다.', {
+        name: preset.name,
+        missing: missingCount,
+        kept: validUploadIds.length,
+      }))
+    } else {
+      setPresetNotice('')
+    }
+  }
+
+  const currentPreviewTags = useMemo(() => {
+    const tags: string[] = []
+    if (block?.name) tags.push(block.name)
+    if (versionColumns.length) {
+      const preview = versionColumns.slice(0, 3).map(v => v.tag).join(' · ')
+      tags.push(`${t('{{count}}개 버전', { count: versionColumns.length })} (${preview}${versionColumns.length > 3 ? '…' : ''})`)
+    }
+    if (gateCount) tags.push('Gate Count')
+    if (chartViewMode === 'stack') tags.push(t('스택 {{count}}개', { count: activeStackPresets.length }))
+    else if (chartViewMode === 'both' && activeStackPresets.length) tags.push(t('선+스택 {{count}}', { count: activeStackPresets.length }))
+    tags.push(t('지표 {{count}}개', { count: columns.length }))
+    if (!isRootFocus && activeTrendRow?.path) tags.push(t('특정 모듈'))
+    if (resultQuery.search) tags.push(t('검색 필터'))
+    return tags
+  }, [block?.name, versionColumns, gateCount, chartViewMode, activeStackPresets.length, columns.length, isRootFocus, activeTrendRow?.path, resultQuery.search, t])
   const neededStackMetrics = useMemo(
     () => (chartCollapsed || chartViewMode === 'line' ? [] : stackMetricIds(activeStackPresets)),
     [chartCollapsed, chartViewMode, activeStackPresets],
@@ -411,9 +721,41 @@ export function MultiVersionCompareView({
         onBaselineIndexChange={setBaselineIndex}
         customTags={customTags}
         onRenameVersionTag={handleRenameVersionTag}
+        cornerFilter={cornerFilter}
+        onCornerFilterChange={setCornerFilter}
+        skipAutoCornerRef={skipAutoCornerRef}
+        presetControl={
+          <MultiComparePresetMenu
+            personalPresets={personalPresets}
+            sharedPresets={sharedPresets}
+            activePresetId={activePresetId}
+            canManageShared={canManageSharedPresets}
+            canSaveCurrent={versionColumns.length >= 2}
+            loading={presetsLoading}
+            defaultSaveName={block?.name ? t('{{name}} · {{count}}개 버전', { name: block.name, count: versionColumns.length }) : ''}
+            currentPreviewTags={currentPreviewTags}
+            onSavePreset={handleSavePreset}
+            onApplyPreset={handleApplyPreset}
+            onDeletePreset={handleDeletePreset}
+          />
+        }
         collapsed={selectorCollapsed}
         onToggleCollapsed={() => setSelectorCollapsed(v => !v)}
       />
+
+      {presetNotice && (
+        <div className="notice warning multi-preset-notice" role="status">
+          <span>{presetNotice}</span>
+          <button
+            type="button"
+            className="multi-preset-notice-close"
+            onClick={() => setPresetNotice('')}
+            aria-label={t('안내 닫기')}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       {versionColumns.length < 2 ? (
         <section className="panel">
@@ -465,6 +807,8 @@ export function MultiVersionCompareView({
               onToggleCollapsed={() => setChartCollapsed(v => !v)}
               activeStackPresets={activeStackPresets}
               onToggleStackPreset={handleToggleStackPreset}
+              stackCardOptions={stackCardOptions}
+              onStackCardOptionChange={handleStackCardOptionChange}
               chartViewMode={chartViewMode}
               onChartViewMode={handleChartViewMode}
               loadingExtraMetrics={loadingExtraMetrics}
@@ -505,6 +849,14 @@ export function MultiVersionCompareView({
                   unitSwitch={unitSwitch}
                   selectedRowId={focusedRow?.node_id || ''}
                   onSelectRow={setFocusedRow}
+                  refMode={refMode}
+                  onRefModeChange={setRefMode}
+                  changeMode={changeMode}
+                  onChangeModeChange={setChangeMode}
+                  changedOnly={changedOnly}
+                  onChangedOnlyChange={setChangedOnly}
+                  sort={sort}
+                  onSortChange={setSort}
                   onOpenFloorplan={(path, ver) => {
                     if (block && ver.version) onOpenFloorplan(block.id, ver.version.id, path)
                   }}

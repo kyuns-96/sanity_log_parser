@@ -37,8 +37,9 @@ from .schemas import (
     RerunInput, SelectionInput, UploadDeleteInput,
 )
 from .service import Service
-from . import analysis_deletion, mapping_suggestions, tracking, triage, upload_deletion
+from . import analysis_deletion, mapping_suggestions, multi_presets, tracking, triage, upload_deletion
 from .mapping_suggestions import Approval, ProposalInput
+from .multi_presets import DeleteMultiComparePresetInput, SaveMultiComparePresetInput
 from .tracking import PreviewInput
 from .triage import TriageFeedbackInput, TriageInput, TriageMailInput
 from common.area_power.tracking import (
@@ -254,6 +255,23 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
     @router.post("/projects/{identifier}/process")
     def set_project_process(identifier: UUID, body: ProcessInput, context=Depends(service)):
         return json(context.project_process(identifier, body, context.access.actor.user_id))
+
+    @router.get("/projects/{identifier}/multi-presets")
+    def list_multi_presets(identifier: UUID, context=Depends(service)):
+        return json(multi_presets.list_project_presets(context, identifier))
+
+    @router.post("/projects/{identifier}/multi-presets")
+    def save_multi_preset(identifier: UUID, body: SaveMultiComparePresetInput, context=Depends(service)):
+        return json(multi_presets.save_project_preset(context, identifier, body))
+
+    @router.post("/projects/{identifier}/multi-presets/{preset_id}/delete")
+    def delete_multi_preset(
+        identifier: UUID,
+        preset_id: str,
+        body: DeleteMultiComparePresetInput,
+        context=Depends(service),
+    ):
+        return json(multi_presets.delete_project_preset(context, identifier, preset_id, body))
 
     @router.get("/dashboard")
     def dashboard(scope=Depends(filters), context=Depends(service),
