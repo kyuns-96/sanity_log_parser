@@ -266,7 +266,7 @@ Area 증가, LVT 비중 증가, 강한 drive 비중 증가와 power 변화가 �
 ### 비교 UI·다중 버전 비교·내보내기·피드백·업로드 관리
 
 - **기본 `단일 표`(`single`)와 내보내기:** 직접 비교 표는 `단일 표`(`single`)를 기본 보기로 사용하며(`좌우 비교` 전환 유지), 컬럼 선택기에서 UI 최대 14개(서버 최대 16개) 지표를 고른다. `Effective Δ%` 기본 정렬·수식 힌트 팝업과 함께 클립보드 복사(HTML/TSV)·CSV·Excel(`.xlsx`, 메타 요약 시트 포함) 내보내기를 제공한다.
-- **여러 버전 비교 (`GET /api/area-power/multi-compare`):** 같은 블록의 2~12개 업로드를 선택해 추이 차트(`MultiVersionTrendChart`), 호버 상세 팝오버(`VersionCardPopover`), 인라인 버전 표시명 편집(rename), 계층 비교표로 변화 추이를 확인한다.
+- **여러 버전 비교 (`GET /api/area-power/multi-compare`):** 같은 블록의 2~12개 업로드를 선택해 추이 차트(`MultiVersionTrendChart`), 호버 상세 팝오버(`VersionCardPopover`), 인라인 비교 태그(`V1`·`V2`…) 편집, 계층 비교표로 변화 추이를 확인한다.
 - **AI 이상치 사람 피드백:** `POST /api/area-power/triage/{run_id}/judgements/{judgement_id}/feedback`으로 개별 판정의 사람 확정·재분류(`verdict_override`), 메일 제외(`excluded_from_mail`), 검토 메모를 `judgement.payload.human_review`에 영속 저장한다.
 - **업로드 삭제:** `GET /api/area-power/uploads/{id}/delete-preview`로 의존 `power_layer`·스냅샷 형제·참조 건수를 미리 확인한 뒤 `POST /api/area-power/uploads/{id}/delete`로 단건 또는 연쇄 삭제한다(프로젝트 쓰기 권한 + DB DELETE 권한 필요).
 

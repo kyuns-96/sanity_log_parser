@@ -77,11 +77,11 @@ export type MultiChildState = {
 
 export interface VersionColumnMeta {
   slotIndex: number
+  defaultTag: string
   tag: string
+  customTag?: string
   shortLabel: string
   fullLabel: string
-  originalLabel: string
-  customName?: string
   cornerLabel: string
   isPor: boolean
   upload: Upload
@@ -90,24 +90,24 @@ export interface VersionColumnMeta {
   color: string
 }
 
-const VERSION_NAMES_KEY = 'designAtlas.multiCompare.versionNames'
-export const MAX_CUSTOM_VERSION_NAME_LEN = 120
+const VERSION_TAGS_KEY = 'designAtlas.multiCompare.versionTags'
+export const MAX_CUSTOM_VERSION_TAG_LEN = 32
 
-export function versionNameKey(
+export function versionTagKey(
   version: Pick<AtlasVersion, 'id'> | undefined,
   upload?: Pick<Upload, 'id' | 'version_id'>,
 ): string {
   return version?.id || upload?.version_id || upload?.id || ''
 }
 
-export function loadCustomVersionNames(): Record<string, string> {
+export function loadCustomVersionTags(): Record<string, string> {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(VERSION_NAMES_KEY) || 'null')
+    const raw = JSON.parse(window.localStorage.getItem(VERSION_TAGS_KEY) || 'null')
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
     const out: Record<string, string> = {}
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
       if (typeof k !== 'string' || !k || typeof v !== 'string') continue
-      const trimmed = v.trim().slice(0, MAX_CUSTOM_VERSION_NAME_LEN)
+      const trimmed = v.trim().slice(0, MAX_CUSTOM_VERSION_TAG_LEN)
       if (trimmed) out[k] = trimmed
     }
     return out
@@ -116,15 +116,15 @@ export function loadCustomVersionNames(): Record<string, string> {
   }
 }
 
-export function saveCustomVersionNames(names: Record<string, string>) {
+export function saveCustomVersionTags(tags: Record<string, string>) {
   try {
     const cleaned: Record<string, string> = {}
-    for (const [k, v] of Object.entries(names)) {
-      const trimmed = v.trim().slice(0, MAX_CUSTOM_VERSION_NAME_LEN)
+    for (const [k, v] of Object.entries(tags)) {
+      const trimmed = v.trim().slice(0, MAX_CUSTOM_VERSION_TAG_LEN)
       if (k && trimmed) cleaned[k] = trimmed
     }
-    if (Object.keys(cleaned).length === 0) window.localStorage.removeItem(VERSION_NAMES_KEY)
-    else window.localStorage.setItem(VERSION_NAMES_KEY, JSON.stringify(cleaned))
+    if (Object.keys(cleaned).length === 0) window.localStorage.removeItem(VERSION_TAGS_KEY)
+    else window.localStorage.setItem(VERSION_TAGS_KEY, JSON.stringify(cleaned))
   } catch {
     /* display preference only */
   }
