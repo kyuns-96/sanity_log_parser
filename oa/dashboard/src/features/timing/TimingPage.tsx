@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Toast } from '@/components/ui/toast'
 import { fetchDatimPackOnDemand, hasEnvelopeParts, makeDatimTransport } from './timingBinaryPack'
+import { formatPsAsNs } from './timingUnits'
 import { TimingQorMatrix } from './TimingQorMatrix'
 import { TimingEndpointsAndTrace, type TimingEndpointUiSnapshot } from './TimingEndpointsAndTrace'
 import { TimingTrendCompare } from './TimingTrendCompare'
@@ -534,19 +535,19 @@ export default function TimingPage() {
             <div className="tm-kpi-card">
               <span className="tm-kpi-lbl">Setup WNS / TNS</span>
               <strong className={(kpi.setup_wns_ps ?? 0) < -50 ? 'tm-val-crit' : (kpi.setup_wns_ps ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}>
-                {kpi.setup_wns_ps !== null ? `${kpi.setup_wns_ps.toFixed(1)} ps` : '—'}
+                {formatPsAsNs(kpi.setup_wns_ps)}
               </strong>
               <small className="tm-muted">
-                TNS {kpi.setup_tns_ps !== null ? `${kpi.setup_tns_ps.toFixed(0)} ps` : '—'} · NVP {kpi.setup_nvp.toLocaleString()}
+                TNS {formatPsAsNs(kpi.setup_tns_ps)} · NVP {kpi.setup_nvp.toLocaleString()}
               </small>
             </div>
             <div className="tm-kpi-card">
               <span className="tm-kpi-lbl">Hold WNS / NVP</span>
               <strong className={(kpi.hold_wns_ps ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}>
-                {kpi.hold_wns_ps !== null ? `${kpi.hold_wns_ps.toFixed(1)} ps` : '—'}
+                {formatPsAsNs(kpi.hold_wns_ps)}
               </strong>
               <small className="tm-muted">
-                TNS {kpi.hold_tns_ps !== null ? `${kpi.hold_tns_ps.toFixed(0)} ps` : '—'} · NVP {kpi.hold_nvp.toLocaleString()}
+                TNS {formatPsAsNs(kpi.hold_tns_ps)} · NVP {kpi.hold_nvp.toLocaleString()}
               </small>
             </div>
             <div className="tm-kpi-card">

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowDownRight, ArrowUpRight, TrendingUp } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { formatPsAsNs, formatPsAsNsCompact } from './timingUnits'
 import type { DecodedTimingEndpoint, DecodedTimingPack, TimingVersionItem } from './types'
 import { useTranslation } from 'react-i18next'
 
@@ -136,7 +137,7 @@ export function TimingTrendCompare({
           <div className="tm-chart-wrap">
             <svg viewBox={`0 0 ${chartW} ${chartH}`} className="tm-trend-svg" role="img" aria-label={t('Setup WNS 추이 그래프')}>
               <line x1={padX} x2={chartW - padX} y1={zeroY} y2={zeroY} stroke="#16a34a" strokeDasharray="4 4" strokeOpacity={0.6} />
-              <text x={8} y={zeroY + 4} fontSize="10" fill="#16a34a">0 ps</text>
+              <text x={8} y={zeroY + 4} fontSize="10" fill="#16a34a">0 ns</text>
               <polyline
                 fill="none"
                 stroke="#2563eb"
@@ -155,7 +156,7 @@ export function TimingTrendCompare({
                       {shortAxisLabel(v.design_stage || v.eco_num || v.version_label)}
                     </text>
                     <text x={cx} y={Math.max(12, cy - 9)} textAnchor="middle" fontSize="10" fill="currentColor">
-                      {(v.kpi.setup_wns_ps ?? 0).toFixed(0)}ps
+                      {formatPsAsNsCompact(v.kpi.setup_wns_ps ?? 0, { space: false })}
                     </text>
                   </g>
                 )
@@ -186,13 +187,13 @@ export function TimingTrendCompare({
                     {v.id === currentId && <Badge variant="secondary" className="tm-ml">{t('현재')}</Badge>}
                   </TableCell>
                   <TableCell className={`tm-num tm-mono ${(v.kpi.setup_wns_ps ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}`}>
-                    {v.kpi.setup_wns_ps !== null ? `${v.kpi.setup_wns_ps.toFixed(1)} ps` : '—'}
+                    {formatPsAsNs(v.kpi.setup_wns_ps)}
                   </TableCell>
                   <TableCell className="tm-num tm-mono">
-                    {v.kpi.setup_tns_ps !== null ? `${v.kpi.setup_tns_ps.toFixed(0)} ps (${v.kpi.setup_nvp})` : '—'}
+                    {v.kpi.setup_tns_ps !== null ? `${formatPsAsNs(v.kpi.setup_tns_ps)} (${v.kpi.setup_nvp})` : '—'}
                   </TableCell>
                   <TableCell className={`tm-num tm-mono ${(v.kpi.hold_wns_ps ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}`}>
-                    {v.kpi.hold_wns_ps !== null ? `${v.kpi.hold_wns_ps.toFixed(1)} ps (${v.kpi.hold_nvp})` : '—'}
+                    {v.kpi.hold_wns_ps !== null ? `${formatPsAsNs(v.kpi.hold_wns_ps)} (${v.kpi.hold_nvp})` : '—'}
                   </TableCell>
                   <TableCell className="tm-num tm-mono">{v.kpi.drv_total_count}</TableCell>
                   <TableCell className="tm-num tm-mono">{fmtNum(v.ppa?.total_area, 0)}</TableCell>
@@ -273,13 +274,13 @@ export function TimingTrendCompare({
                         <div className="tm-muted tm-xs">{r.check_type.toUpperCase()} · {r.path_group}</div>
                       </TableCell>
                       <TableCell className="tm-mono tm-pin">{r.endpoint}</TableCell>
-                      <TableCell className="tm-num tm-mono">{r.baseSlack !== null ? `${r.baseSlack.toFixed(1)} ps` : '—'}</TableCell>
-                      <TableCell className="tm-num tm-mono">{r.currSlack !== null ? `${r.currSlack.toFixed(1)} ps` : '—'}</TableCell>
+                      <TableCell className="tm-num tm-mono">{formatPsAsNs(r.baseSlack)}</TableCell>
+                      <TableCell className="tm-num tm-mono">{formatPsAsNs(r.currSlack)}</TableCell>
                       <TableCell className={`tm-num tm-mono ${(r.deltaPs ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}`}>
                         {r.deltaPs !== null ? (
                           <span className="tm-delta-inline">
                             {r.deltaPs < 0 ? <ArrowDownRight size={13} /> : <ArrowUpRight size={13} />}
-                            {r.deltaPs > 0 ? '+' : ''}{r.deltaPs.toFixed(1)} ps
+                            {formatPsAsNs(r.deltaPs, { showPlus: true })}
                           </span>
                         ) : '—'}
                       </TableCell>

@@ -96,7 +96,8 @@ bin/timing \
 - **대용량 스트리밍 병렬 파싱 (PR #406):** Rust Rayon 커널(`_floorplan_rs.parse_atlas_sta_batch_rs`)이 다수의 `.rpt`/`.rpt.gz`(예: 5 Mode × 10 Corner = 50개 세션 등; 50개는 예시이며 하드 상한이 아님, `DATIM2`는 최대 **`2,048`개 CAS 파트**까지 지원)를 멀티코어로 스트리밍 병렬 파싱합니다.
   - 기존 256 MiB 일괄 gzip 메모리 상한을 제거하고, 리포트당 최대 **8 GiB** 스트리밍 상한(`DEFAULT_MAX_STA_REPORT_BYTES`)까지 저메모리로 처리합니다. 구버전 `_floorplan_rs.abi3.so` 환경에서도 자동으로 스트리밍 Python 폴백을 사용합니다.
   - **Launch Clock · Data · Capture Clock** 3구간을 stage flags에 보존
-  - `skew_ps`, `common_clock_pin`, `cell_delay_ps`, `net_delay_ps`, `logic_depth` 자동 계산
+  - `ps` 기반 리포트(`report_units` `1.000000e-12 Second(ps)`/`1ps` 또는 `--time-unit ps`)와 `ns` 리포트를 자동 판별·정규화해 내부 `0.1 ps (= 0.0001 ns)` 고정소수점 팩으로 무손실 저장하고, 대시보드(Timing · 버전 현황 · Floorplan STA/PT)에서는 **모든 타이밍 단위를 `ns`로 통일 표시**
+  - clock skew, `common_clock_pin`, cell/net delay, `logic_depth` 자동 계산
   - 전체 시나리오를 가로지르는 **`__ALL_WORST__` 요약 파트**를 자동 생성해 브라우저 초기 로딩을 `<100ms`로 유지
   - ECO 버전 간 바뀐 시나리오/Path Group CAS 청크만 증분 업로드하며, VWP 로컬 병렬 `DAFPDLT1` 역델타를 지원
 
@@ -105,7 +106,7 @@ bin/timing \
 | 분류 | 옵션 | 기본값 / 설명 |
 |---|---|---|
 | 입력 소스 | `--sta-dir`, `--qor-csv`, `--endpoints-csv`, `--paths-jsonl`, `--qor-report`, `--timing-report` | 모두 반복 지정 가능(`--qor-report`/`--timing-report`는 `SCENARIO=path` 지원) |
-| 도구·단위 | `--tool`, `--tool-version`, `--time-unit ps\|ns` | `--tool primetime`, `--time-unit ps` |
+| 도구·단위 | `--tool`, `--tool-version`, `--time-unit ps\|ns` | `--tool primetime`, `--time-unit ps` (입력 리포트 기본 단위, UI·Spec·히스토그램은 모두 `ns`로 표시) |
 | 파싱·팩 형식 | `--workers`, `--max-traces`, `--pack-version 2\|1`, `--out-pack`, `--dry-run` | `--max-traces 50000`, `--pack-version 2`(`DATIM2` CAS 기본, `1`=`DATIM1` 레거시) |
 | 역델타·CAS 캐시 | `--[no-]reverse-delta`, `--reverse-delta-stride`, `--cas-cache-dir`, `--no-cas-cache` | `--reverse-delta` 기본 활성, 로컬 L0 CAS 디스크 캐시 제어 |
 | 전송 | `--url` (`AREA_POWER_SERVER_URL`), `--timeout` | `vwp_bridge.area_power` 기본 포트 `8000`, timeout `300`초 |

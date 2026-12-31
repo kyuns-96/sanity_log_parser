@@ -199,6 +199,55 @@ def _norm_check_type(raw: str) -> str:
     return mapped if mapped in ALLOWED_CHECK_TYPES else "setup"
 
 
+_RE_HDR_TIME_UNIT = re.compile(r"^\s*Time[\s_]+Unit\s*[:=]\s*(.+)$", re.IGNORECASE)
+_RE_HDR_CAP_UNIT = re.compile(r"^\s*Capacitance[\s_]+Unit\s*[:=]\s*(.+)$", re.IGNORECASE)
+_RE_UNIT_PS = re.compile(r"(?:\bps\b|1\s*ps|\(1?ps\)|e-12\b)", re.IGNORECASE)
+_RE_UNIT_NS = re.compile(r"(?:\bns\b|1\s*ns|\(1?ns\)|e-0?9\b)", re.IGNORECASE)
+_RE_UNIT_FF = re.compile(r"(?:\bff\b|1\s*ff|\(1?ff\)|e-15\b)", re.IGNORECASE)
+_RE_UNIT_PF = re.compile(r"(?:\bpf\b|1\s*pf|\(1?pf\)|e-12\b)", re.IGNORECASE)
+
+
+def _detect_report_time_unit_line(line: str) -> str | None:
+    m = _RE_HDR_TIME_UNIT.match(line)
+    if not m:
+        return None
+    rhs = m.group(1)
+    if _RE_UNIT_PS.search(rhs):
+        return "ps"
+    if _RE_UNIT_NS.search(rhs):
+        return "ns"
+    return None
+
+
+def _detect_report_cap_unit_line(line: str) -> str | None:
+    m = _RE_HDR_CAP_UNIT.match(line)
+    if not m:
+        return None
+    rhs = m.group(1)
+    if _RE_UNIT_FF.search(rhs):
+        return "fF"
+    if _RE_UNIT_PF.search(rhs):
+        return "pF"
+    return None
+
+
+def _pick_metric_and_unit(
+    norm: dict[str, Any],
+    ps_key: str,
+    ns_key: str,
+    generic_keys: tuple[str, ...],
+    fallback_unit: str,
+) -> tuple[Any, str]:
+    if ps_key in norm:
+        return norm.get(ps_key), "ps"
+    if ns_key in norm:
+        return norm.get(ns_key), "ns"
+    for gk in generic_keys:
+        if gk in norm and norm.get(gk) not in (None, ""):
+            return norm.get(gk), fallback_unit
+    return None, fallback_unit
+
+
 def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[TimingPathGroupQor], list[TimingDrvSummary]]:
     """Parse canonical `timing_qor.csv` into QoR & optional DRV summary rows."""
     raw = _maybe_gunzip(data).decode("utf-8-sig")
@@ -216,11 +265,12 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
         if ct in ("drv_tran", "drv_cap", "drv_fanout", "mpw"):
             drv = drv_by_sc.get(scenario) or TimingDrvSummary(scenario=scenario)
             cnt = _parse_int(norm.get("nvp") or norm.get("count") or norm.get("violations"), 0)
-            worst = _parse_opt_float(norm.get("wns_ps") or norm.get("wns") or norm.get("worst"))
+            worst_val, worst_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns", "worst"), unit)
+            worst = _parse_opt_float(worst_val)
             if ct == "drv_tran":
                 drv.max_tran_count += cnt
                 if worst is not None:
-                    drv.max_tran_worst_ps = _to_ps(worst, unit)
+                    drv.max_tran_worst_ps = _to_ps(worst, worst_unit)
             elif ct == "drv_cap":
                 drv.max_cap_count += cnt
                 if worst is not None:
@@ -232,15 +282,16 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
             elif ct == "mpw":
                 drv.mpw_count += cnt
                 if worst is not None:
-                    drv.mpw_worst_ps = _to_ps(worst, unit)
+                    drv.mpw_worst_ps = _to_ps(worst, worst_unit)
             drv_by_sc[scenario] = drv
             continue
 
-        wns_raw = _parse_float(norm.get("wns_ps") if "wns_ps" in norm else norm.get("wns"), 0.0)
-        tns_raw = _parse_float(norm.get("tns_ps") if "tns_ps" in norm else norm.get("tns"), 0.0)
-        tp_raw = _parse_opt_float(norm.get("target_period_ps") if "target_period_ps" in norm else norm.get("period"))
-        use_unit = "ps" if "wns_ps" in norm else unit
-        tp_unit = "ps" if "target_period_ps" in norm else unit
+        wns_val, wns_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns",), unit)
+        tns_val, tns_unit = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
+        tp_val, tp_unit = _pick_metric_and_unit(norm, "target_period_ps", "target_period_ns", ("target_period", "period"), unit)
+        wns_raw = _parse_float(wns_val, 0.0)
+        tns_raw = _parse_float(tns_val, 0.0)
+        tp_raw = _parse_opt_float(tp_val)
         qor_rows.append(
             TimingPathGroupQor(
                 scenario=scenario,
@@ -250,8 +301,8 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
                 path_group=norm.get("path_group") or norm.get("group") or "ALL",
                 clock_name=norm.get("clock") or norm.get("clock_name") or None,
                 target_period_ps=_to_ps(tp_raw, tp_unit) if tp_raw is not None and tp_raw > 0 else None,
-                wns_ps=_to_ps(wns_raw, use_unit),
-                tns_ps=_to_ps(tns_raw, use_unit),
+                wns_ps=_to_ps(wns_raw, wns_unit),
+                tns_ps=_to_ps(tns_raw, tns_unit),
                 nvp=_parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0),
                 total_endpoints=_parse_int(norm["total_endpoints"], 0) if norm.get("total_endpoints") else None,
             )
@@ -306,7 +357,15 @@ def parse_endpoints_csv(data: bytes, *, default_unit: str = "ps", max_rows: int 
         sp = norm.get("startpoint") or norm.get("start_pin") or norm.get("from") or "(input)"
         if not ep:
             continue
-        unit = "ps" if "slack_ps" in norm else (norm.get("unit") or default_unit).lower()
+        unit = "ps" if "slack_ps" in norm else ("ns" if "slack_ns" in norm else (norm.get("unit") or default_unit).lower())
+        slack_v, slack_u = _pick_metric_and_unit(norm, "slack_ps", "slack_ns", ("slack",), unit)
+        arr_v, arr_u = _pick_metric_and_unit(norm, "arrival_ps", "arrival_ns", ("arrival",), unit)
+        req_v, req_u = _pick_metric_and_unit(norm, "required_ps", "required_ns", ("required",), unit)
+        cdly_v, cdly_u = _pick_metric_and_unit(norm, "cell_delay_ps", "cell_delay_ns", ("cell_delay",), unit)
+        ndly_v, ndly_u = _pick_metric_and_unit(norm, "net_delay_ps", "net_delay_ns", ("net_delay",), unit)
+        skew_v, skew_u = _pick_metric_and_unit(norm, "skew_ps", "skew_ns", ("skew",), unit)
+        unc_v, unc_u = _pick_metric_and_unit(norm, "uncertainty_ps", "uncertainty_ns", ("uncertainty",), unit)
+        crpr_v, crpr_u = _pick_metric_and_unit(norm, "crpr_ps", "crpr_ns", ("crpr",), unit)
         out.append(
             TimingEndpointRow(
                 scenario=norm.get("scenario") or norm.get("view") or "default",
@@ -316,14 +375,14 @@ def parse_endpoints_csv(data: bytes, *, default_unit: str = "ps", max_rows: int 
                 endpoint=ep,
                 launch_clock=norm.get("launch_clock") or norm.get("start_clock") or "",
                 capture_clock=norm.get("capture_clock") or norm.get("end_clock") or "",
-                slack_ps=_to_ps(_parse_float(norm.get("slack_ps") if "slack_ps" in norm else norm.get("slack"), 0.0), unit),
-                arrival_ps=_to_ps(_parse_float(norm.get("arrival_ps") if "arrival_ps" in norm else norm.get("arrival"), 0.0), unit),
-                required_ps=_to_ps(_parse_float(norm.get("required_ps") if "required_ps" in norm else norm.get("required"), 0.0), unit),
-                cell_delay_ps=_to_ps(_parse_float(norm.get("cell_delay_ps") if "cell_delay_ps" in norm else norm.get("cell_delay"), 0.0), unit),
-                net_delay_ps=_to_ps(_parse_float(norm.get("net_delay_ps") if "net_delay_ps" in norm else norm.get("net_delay"), 0.0), unit),
-                skew_ps=_to_ps(_parse_float(norm.get("skew_ps") if "skew_ps" in norm else norm.get("skew"), 0.0), unit),
-                uncertainty_ps=_to_ps(_parse_float(norm.get("uncertainty_ps") if "uncertainty_ps" in norm else norm.get("uncertainty"), 0.0), unit),
-                crpr_ps=_to_ps(_parse_float(norm.get("crpr_ps") if "crpr_ps" in norm else norm.get("crpr"), 0.0), unit),
+                slack_ps=_to_ps(_parse_float(slack_v, 0.0), slack_u),
+                arrival_ps=_to_ps(_parse_float(arr_v, 0.0), arr_u),
+                required_ps=_to_ps(_parse_float(req_v, 0.0), req_u),
+                cell_delay_ps=_to_ps(_parse_float(cdly_v, 0.0), cdly_u),
+                net_delay_ps=_to_ps(_parse_float(ndly_v, 0.0), ndly_u),
+                skew_ps=_to_ps(_parse_float(skew_v, 0.0), skew_u),
+                uncertainty_ps=_to_ps(_parse_float(unc_v, 0.0), unc_u),
+                crpr_ps=_to_ps(_parse_float(crpr_v, 0.0), crpr_u),
                 logic_depth=_parse_int(norm.get("logic_depth") or norm.get("stages") or norm.get("levels"), 0),
             )
         )
@@ -371,6 +430,7 @@ def parse_native_report_qor(
     drv_by_sc: dict[str, TimingDrvSummary] = {}
 
     cur_sc = scenario
+    eff_time_unit = time_unit
     cur_group: str | None = None
     cur_setup: dict[str, float | int] = {}
     cur_hold: dict[str, float | int] = {}
@@ -385,8 +445,8 @@ def parse_native_report_qor(
                     scenario=cur_sc,
                     check_type="setup",
                     path_group=cur_group,
-                    wns_ps=_to_ps(float(cur_setup.get("wns", 0.0)), time_unit),
-                    tns_ps=_to_ps(float(cur_setup.get("tns", 0.0)), time_unit),
+                    wns_ps=_to_ps(float(cur_setup.get("wns", 0.0)), eff_time_unit),
+                    tns_ps=_to_ps(float(cur_setup.get("tns", 0.0)), eff_time_unit),
                     nvp=int(cur_setup.get("nvp", 0)),
                 )
             )
@@ -396,8 +456,8 @@ def parse_native_report_qor(
                     scenario=cur_sc,
                     check_type="hold",
                     path_group=cur_group,
-                    wns_ps=_to_ps(float(cur_hold.get("wns", 0.0)), time_unit),
-                    tns_ps=_to_ps(float(cur_hold.get("tns", 0.0)), time_unit),
+                    wns_ps=_to_ps(float(cur_hold.get("wns", 0.0)), eff_time_unit),
+                    tns_ps=_to_ps(float(cur_hold.get("tns", 0.0)), eff_time_unit),
                     nvp=int(cur_hold.get("nvp", 0)),
                 )
             )
@@ -406,6 +466,11 @@ def parse_native_report_qor(
         cur_hold = {}
 
     for line in text.splitlines():
+        if cur_group is None:
+            det_tu = _detect_report_time_unit_line(line)
+            if det_tu is not None:
+                eff_time_unit = det_tu
+                continue
         m = _RE_QOR_SCENARIO.search(line)
         if m:
             _flush_group()
@@ -564,11 +629,12 @@ def parse_atlas_qor_tsv(
         if ct in ("drv_tran", "drv_cap", "drv_fanout", "mpw"):
             drv = drv_by_sc.get(scenario) or TimingDrvSummary(scenario=scenario)
             cnt = _parse_int(norm.get("nvp") or norm.get("count") or norm.get("violations"), 0)
-            worst = _parse_opt_float(norm.get("wns_ps") or norm.get("wns") or norm.get("worst"))
+            worst_val, worst_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns", "worst"), unit)
+            worst = _parse_opt_float(worst_val)
             if ct == "drv_tran":
                 drv.max_tran_count += cnt
                 if worst is not None:
-                    drv.max_tran_worst_ps = _to_ps(worst, unit)
+                    drv.max_tran_worst_ps = _to_ps(worst, worst_unit)
             elif ct == "drv_cap":
                 drv.max_cap_count += cnt
                 if worst is not None:
@@ -581,15 +647,16 @@ def parse_atlas_qor_tsv(
             elif ct == "mpw":
                 drv.mpw_count += cnt
                 if worst is not None:
-                    drv.mpw_worst_ps = _to_ps(worst, unit)
+                    drv.mpw_worst_ps = _to_ps(worst, worst_unit)
             drv_by_sc[scenario] = drv
             continue
 
-        wns_raw = _parse_float(norm.get("wns_ps") if "wns_ps" in norm else norm.get("wns"), 0.0)
-        tns_raw = _parse_float(norm.get("tns_ps") if "tns_ps" in norm else norm.get("tns"), 0.0)
-        tp_raw = _parse_opt_float(norm.get("target_period_ps") if "target_period_ps" in norm else norm.get("target_period") or norm.get("period"))
-        use_unit = "ps" if "wns_ps" in norm else unit
-        tp_unit = "ps" if "target_period_ps" in norm else unit
+        wns_val, wns_unit = _pick_metric_and_unit(norm, "wns_ps", "wns_ns", ("wns",), unit)
+        tns_val, tns_unit = _pick_metric_and_unit(norm, "tns_ps", "tns_ns", ("tns",), unit)
+        tp_val, tp_unit = _pick_metric_and_unit(norm, "target_period_ps", "target_period_ns", ("target_period", "period"), unit)
+        wns_raw = _parse_float(wns_val, 0.0)
+        tns_raw = _parse_float(tns_val, 0.0)
+        tp_raw = _parse_opt_float(tp_val)
         qor_rows.append(
             TimingPathGroupQor(
                 scenario=scenario,
@@ -599,8 +666,8 @@ def parse_atlas_qor_tsv(
                 path_group=norm.get("path_group") or norm.get("group") or "ALL",
                 clock_name=norm.get("clock") or norm.get("clock_name") or None,
                 target_period_ps=_to_ps(tp_raw, tp_unit) if tp_raw is not None and tp_raw > 0 else None,
-                wns_ps=_to_ps(wns_raw, use_unit),
-                tns_ps=_to_ps(tns_raw, use_unit),
+                wns_ps=_to_ps(wns_raw, wns_unit),
+                tns_ps=_to_ps(tns_raw, tns_unit),
                 nvp=_parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0),
                 total_endpoints=_parse_int(norm["total_endpoints"], 0) if norm.get("total_endpoints") else None,
             )
@@ -660,7 +727,9 @@ def _parse_native_report_timing_lines(
     eff_max_traces = max(0, int(max_traces))
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
-    cap_is_pf = (cap_unit.lower() == "pf") if cap_unit else (time_unit.lower() == "ns")
+    eff_time_unit = time_unit
+    explicit_cap_unit = bool(cap_unit)
+    cap_is_pf = (cap_unit.lower() == "pf") if cap_unit else (eff_time_unit.lower() == "ns")
 
     cur: dict[str, Any] | None = None
     cur_stages: list[TimingPathStage] = []
@@ -789,6 +858,16 @@ def _parse_native_report_timing_lines(
             expect_end_cont = False
             continue
         if cur is None:
+            det_tu = _detect_report_time_unit_line(line)
+            if det_tu is not None:
+                eff_time_unit = det_tu
+                if not explicit_cap_unit:
+                    cap_is_pf = eff_time_unit.lower() == "ns"
+                continue
+            if not explicit_cap_unit:
+                det_cu = _detect_report_cap_unit_line(line)
+                if det_cu is not None:
+                    cap_is_pf = det_cu.lower() == "pf"
             continue
         if expect_start_cont and st.startswith("("):
             cm = re.search(r"clocked by\s+([^\)\s]+)", st, re.IGNORECASE)
@@ -817,18 +896,18 @@ def _parse_native_report_timing_lines(
         elif (m := _RE_PT_TYPE.match(line)):
             cur["check_type"] = m.group(1).strip()
         elif (m := _RE_PT_UNCERT.match(line)):
-            cur["uncertainty_ps"] = _to_ps(float(m.group(1)), time_unit)
+            cur["uncertainty_ps"] = _to_ps(float(m.group(1)), eff_time_unit)
         elif (m := _RE_PT_CRPR.match(line)):
-            cur["crpr_ps"] = _to_ps(float(m.group(1)), time_unit)
+            cur["crpr_ps"] = _to_ps(float(m.group(1)), eff_time_unit)
         elif (m := _RE_PT_ARRIVAL.match(line)):
             if "arrival_ps" not in cur:
-                cur["arrival_ps"] = _to_ps(float(m.group(1)), time_unit)
+                cur["arrival_ps"] = _to_ps(float(m.group(1)), eff_time_unit)
                 section = "capture"
         elif (m := _RE_PT_REQUIRED.match(line)):
-            cur["required_ps"] = _to_ps(float(m.group(1)), time_unit)
+            cur["required_ps"] = _to_ps(float(m.group(1)), eff_time_unit)
             section = "none"
         elif (m := _RE_PT_SLACK.match(line)):
-            cur["slack_ps"] = _to_ps(float(m.group(1)), time_unit)
+            cur["slack_ps"] = _to_ps(float(m.group(1)), eff_time_unit)
             _finish()
         elif "Point" in line and "Incr" in line and "Path" in line:
             section = "launch"
@@ -837,7 +916,7 @@ def _parse_native_report_timing_lines(
             if low.startswith("clock ") and ("(rise edge)" in low or "(fall edge)" in low):
                 nums = re.findall(r"[+-]?[0-9]+\.[0-9]+|[+-]?[0-9]+", st)
                 if nums:
-                    v = _to_ps(float(nums[-1]), time_unit)
+                    v = _to_ps(float(nums[-1]), eff_time_unit)
                     if section == "launch":
                         launch_edge_ps = v
                         saw_clock_hdr = True
@@ -847,7 +926,7 @@ def _parse_native_report_timing_lines(
             if low.startswith("clock network delay"):
                 nums = re.findall(r"[+-]?[0-9]+\.[0-9]+|[+-]?[0-9]+", st)
                 if nums:
-                    v = _to_ps(float(nums[0]), time_unit)
+                    v = _to_ps(float(nums[0]), eff_time_unit)
                     if section == "launch":
                         launch_net_dly = v
                         saw_clock_hdr = True
@@ -861,10 +940,10 @@ def _parse_native_report_timing_lines(
                 pin = m.group(1).strip()
                 ref_raw = m.group(2).strip()
                 is_net = ref_raw.lower() == "net"
-                tran_v = _to_ps(float(m.group(3)), time_unit) if (m.group(3) and not is_net) else 0.0
+                tran_v = _to_ps(float(m.group(3)), eff_time_unit) if (m.group(3) and not is_net) else 0.0
                 cap_v = (round(float(m.group(3)) * 1000.0, 3) if cap_is_pf else round(float(m.group(3)), 3)) if (m.group(3) and is_net) else 0.0
-                incr_ps = _to_ps(float(m.group(4)), time_unit)
-                arr_ps = _to_ps(float(m.group(5)), time_unit)
+                incr_ps = _to_ps(float(m.group(4)), eff_time_unit)
+                arr_ps = _to_ps(float(m.group(5)), eff_time_unit)
                 edge = (m.group(6) or "r").lower()
                 is_clk = False
                 is_cap_clk = False

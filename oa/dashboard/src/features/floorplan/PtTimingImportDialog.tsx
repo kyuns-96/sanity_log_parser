@@ -21,6 +21,7 @@ import {
   parsePrimeTimeTimingReport,
   resolvePtTimingPaths,
   shortPtName,
+  type PtInputTimeUnit,
   type PtTimingPath,
 } from './ptTiming'
 import { Trans, useTranslation } from 'react-i18next'
@@ -46,11 +47,11 @@ Path Type: max
 
 Point                                     Incr       Path
 ------------------------------------------------------------
-u_alu_cluster/u_pipe/reg_a_reg_0_/Q       0.118      0.530 f
-sram_buf_0/D[0] (SRAM_512x128)            0.000      0.711 r
-data arrival time                                    0.711
+u_alu_cluster/u_pipe/reg_a_reg_0_/Q      118.0      530.0 f
+sram_buf_0/D[0] (SRAM_512x128)             0.0      711.0 r
+data arrival time                                   711.0
 ...
-slack (VIOLATED)                                    -0.142`
+slack (VIOLATED)                                   -142.0`
 
 export function PtTimingImportDialog({
   open,
@@ -65,6 +66,7 @@ export function PtTimingImportDialog({
 }: PtTimingImportDialogProps) {
   const { t } = useTranslation()
   const [rawText, setRawText] = useState('')
+  const [inputUnit, setInputUnit] = useState<PtInputTimeUnit>('ps')
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace')
   const [fileError, setFileError] = useState('')
   const [exactCellHits, setExactCellHits] = useState<Map<string, ResolvedCellNameEntry> | null>(null)
@@ -81,7 +83,7 @@ export function PtTimingImportDialog({
     return () => window.clearTimeout(id)
   }, [open, existingPathCount])
 
-  const parsed = useMemo(() => parsePrimeTimeTimingReport(rawText), [rawText])
+  const parsed = useMemo(() => parsePrimeTimeTimingReport(rawText, inputUnit), [rawText, inputUnit])
 
   useEffect(() => {
     if (!open || !cellNamePackStore || !parsed.paths.length) {
@@ -169,6 +171,24 @@ export function PtTimingImportDialog({
             </span>
           </div>
           <div className="fp-pt-dialog-bar-actions">
+            <div className="fp-pt-mode-switch" role="group" aria-label={t('입력 리포트 단위')}>
+              <button
+                type="button"
+                aria-pressed={inputUnit === 'ps'}
+                title={t('Time Unit 헤더가 없는 리포트를 ps 기준으로 해석해 ns로 변환합니다')}
+                onClick={() => setInputUnit('ps')}
+              >
+                ps→ns
+              </button>
+              <button
+                type="button"
+                aria-pressed={inputUnit === 'ns'}
+                title={t('Time Unit 헤더가 없는 리포트를 ns 기준으로 해석합니다')}
+                onClick={() => setInputUnit('ns')}
+              >
+                ns
+              </button>
+            </div>
             <input
               ref={fileInputRef}
               type="file"
@@ -249,6 +269,11 @@ export function PtTimingImportDialog({
                 </span>
                 <span className="fp-pt-preview-stat">
                   {t('도면 매칭')} <b>{summary.resolvedCount}/{summary.total}</b>
+                </span>
+                <span className="fp-pt-preview-stat">
+                  {parsed.detectedTimeUnit
+                    ? t('입력 {{srcUnit}} (헤더) → ns', { srcUnit: parsed.detectedTimeUnit })
+                    : t('입력 {{srcUnit}} → ns', { srcUnit: parsed.sourceTimeUnit })}
                 </span>
                 {summary.violatedCount > 0 && (
                   <span className="fp-pt-preview-stat is-viol">VIOLATED <b>{summary.violatedCount}</b></span>

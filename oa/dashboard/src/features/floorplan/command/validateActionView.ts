@@ -1221,6 +1221,7 @@ export function validateViewCategoryAction(
       const showWaypoints = asBoolean(raw.showWaypoints)
       const reportText = asOptionalString(raw.reportText, 120_000)
       const importMode = raw.importMode === 'append' || raw.importMode === 'replace' ? raw.importMode : undefined
+      const timeUnit = raw.timeUnit === 'ps' || raw.timeUnit === 'ns' ? raw.timeUnit : undefined
       const stageIndex = asFiniteNumber(raw.stageIndex)
       const scenario = asNonEmptyString(raw.scenario, 200)
       const mode = asNonEmptyString(raw.mode, 100)
@@ -1249,6 +1250,7 @@ export function validateViewCategoryAction(
           ...(showWaypoints !== undefined ? { showWaypoints } : {}),
           ...(reportText !== undefined ? { reportText } : {}),
           ...(importMode ? { importMode } : {}),
+          ...(timeUnit ? { timeUnit } : {}),
           ...(stageIndex !== undefined ? { stageIndex: Math.max(0, Math.trunc(stageIndex)) } : {}),
           ...(scenario ? { scenario } : {}),
           ...(mode ? { mode } : {}),

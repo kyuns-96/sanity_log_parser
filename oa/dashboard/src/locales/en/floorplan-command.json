@@ -701,7 +701,7 @@
  "활성 배선 매칭 핀 {{limitedCount}}개 (전체 {{filteredCount}}개)": "{{limitedCount}} pins matched to active routes (of {{filteredCount}})",
  "{{instLabel}}/{{pinName}} 외 {{count}}개": "{{instLabel}}/{{pinName}} + {{count}} more",
  "현재 표시 중인 Data Routes와 매칭된 물리 핀이 없습니다.": "No physical pins match the data routes shown now.",
- "· DB STA({{staScenarioCount}}시나리오, S WNS {{staSetupWnsPs}}ps / H WNS {{staHoldWnsPs}}ps, 히트맵:{{staHeatmapMetric}})": "· DB STA ({{staScenarioCount}} scenarios, S WNS {{staSetupWnsPs}}ps / H WNS {{staHoldWnsPs}}ps, heatmap:{{staHeatmapMetric}})",
+ "· DB STA({{staScenarioCount}}시나리오, S WNS {{staSetupWnsNs}}ns / H WNS {{staHoldWnsNs}}ns, 히트맵:{{staHeatmapMetric}})": "· DB STA ({{staScenarioCount}} scenarios, S WNS {{staSetupWnsNs}}ns / H WNS {{staHoldWnsNs}}ns, heatmap:{{staHeatmapMetric}})",
  "STA / PT 타이밍 경로 {{limitedCount}}개 (전체 {{pathCount}}개)": "{{limitedCount}} STA / PT timing paths (of {{pathCount}})",
  "해석 완료 {{pathCount}}/{{pathCount2}} · 위반 {{count}}개{{staInfo}}": "resolved {{pathCount}}/{{pathCount2}} · {{count}} violations{{staInfo}}",
  "DB STA({{staScenarioCount}}시나리오)가 연결되어 있습니다. pt.control{action:\"load_db\"}로 로드할 수 있습니다.{{staInfo}}": "DB STA ({{staScenarioCount}} scenarios) is linked. Load it with pt.control{action:\"load_db\"}.{{staInfo}}",

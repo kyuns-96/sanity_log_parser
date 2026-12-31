@@ -1266,6 +1266,9 @@ def _sanitize_pt_control(raw: dict[str, Any]) -> dict[str, Any] | None:
         out["reportText"] = rt
         if raw.get("importMode") in ("replace", "append"):
             out["importMode"] = raw["importMode"]
+        tu = raw.get("timeUnit")
+        if isinstance(tu, str) and tu.strip().lower() in ("ps", "ns"):
+            out["timeUnit"] = tu.strip().lower()
     si = _coerce_num(raw.get("stageIndex"))
     if si is not None:
         out["stageIndex"] = max(0, int(si))

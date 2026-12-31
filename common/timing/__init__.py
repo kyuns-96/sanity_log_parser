@@ -41,6 +41,7 @@ from common.timing.summary import (
     aggregate_timing_kpis,
     bucket_slack_ps,
     evaluate_timing_spec,
+    normalize_histogram_labels,
 )
 
 __all__ = [
@@ -70,6 +71,7 @@ __all__ = [
     "is_datim2_manifest",
     "is_datim_pack",
     "load_atlas_sta_directory",
+    "normalize_histogram_labels",
     "parse_atlas_qor_tsv",
     "parse_atlas_sta_batch",
     "parse_endpoints_csv",

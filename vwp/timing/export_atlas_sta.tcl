@@ -46,19 +46,34 @@ proc _atlas_json_escape {str} {
 
 proc _atlas_detect_units {} {
     # Detect PrimeTime time & capacitance units safely across PT versions
+    # Handles formats such as:
+    #   Time_unit       : 1.000000e-12 Second(ps)
+    #   Time_unit       : 1.000000e-12 Second(1ps)
+    #   Time_unit       : 1ps
+    #   Time_unit       : 1.000000e-09 Second(ns)
+    #   Capacitance_unit: 1.000000e-15 Farad(fF)
+    #   Capacitance_unit: 1.000000e-12 Farad(pF)
     set time_unit "ns"
     set cap_unit "pF"
     set raw ""
     catch { redirect -variable raw { report_units } }
-    if {[regexp -nocase {Time_unit\s*:\s*([0-9.eE+-]+)\s*([a-zA-Z]+)} $raw -> _m tu]} {
-        if {[string match -nocase "ps*" $tu]} { set time_unit "ps" }
-        if {[string match -nocase "ns*" $tu]} { set time_unit "ns" }
+    if {[regexp -nocase {Time[\s_]+unit\s*:\s*([^\r\n]+)} $raw -> tline]} {
+        if {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?ps(?:[^a-zA-Z]|$)|e-12(?:[^0-9]|$)} $tline]} {
+            set time_unit "ps"
+        } elseif {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?ns(?:[^a-zA-Z]|$)|e-0?9(?:[^0-9]|$)} $tline]} {
+            set time_unit "ns"
+        }
     } elseif {[regexp -nocase {1\s*ps} $raw]} {
         set time_unit "ps"
     }
-    if {[regexp -nocase {Capacitance_unit\s*:\s*([0-9.eE+-]+)\s*([a-zA-Z]+)} $raw -> _m cu]} {
-        if {[string match -nocase "ff*" $cu]} { set cap_unit "fF" }
-        if {[string match -nocase "pf*" $cu]} { set cap_unit "pF" }
+    if {[regexp -nocase {Capacitance[\s_]+unit\s*:\s*([^\r\n]+)} $raw -> cline]} {
+        if {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?ff(?:[^a-zA-Z]|$)|e-15(?:[^0-9]|$)} $cline]} {
+            set cap_unit "fF"
+        } elseif {[regexp -nocase {(?:^|[^a-zA-Z])(?:1\s*)?pf(?:[^a-zA-Z]|$)|e-12(?:[^0-9]|$)} $cline]} {
+            set cap_unit "pF"
+        }
+    } elseif {$time_unit eq "ps"} {
+        set cap_unit "fF"
     }
     return [list $time_unit $cap_unit]
 }

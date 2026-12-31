@@ -247,7 +247,7 @@
 
 .tm-hist-row {
   display: grid;
-  grid-template-columns: 104px minmax(0, 1fr) 48px;
+  grid-template-columns: 132px minmax(0, 1fr) 48px;
   align-items: center;
   gap: 8px;
   font-size: 0.8rem;
@@ -699,7 +699,7 @@
 
 .tm-mcmm-col-th {
   background: var(--muted, #f8fafc);
-  min-width: 96px;
+  min-width: 112px;
   vertical-align: bottom;
 }
 
