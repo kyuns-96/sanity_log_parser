@@ -69,6 +69,10 @@
   flex: none;
 }
 .fp-ai-target-pill {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -77,6 +81,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 .fp-ai-mini-btn {
   display: inline-flex;
@@ -569,8 +574,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-width: 0;
-  flex-wrap: wrap;
+  flex: none;
 }
 .fp-ai-source-switch {
   display: inline-flex;

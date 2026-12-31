@@ -66,7 +66,7 @@
 .ws-version-context h2 > span { color: var(--text-muted); font-family: var(--font-sans); font-size: var(--text-caption); }
 .ws-version-context code { display: block; min-width: 0; max-width: 100%; font-size: var(--text-data); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-por-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 3px; font-size: var(--text-micro); font-family: var(--font-sans); font-weight: 500; padding: 3px 6px; }
-.ws-readonly { flex-shrink: 0; max-width: 140px; text-align: right; color: var(--text-muted); font-size: var(--text-caption); line-height: 1.9; }
+.ws-readonly { flex-shrink: 0; max-width: 200px; text-align: right; color: var(--text-muted); font-size: var(--text-caption); line-height: 1.9; }
 .ws-report-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 21px 23px; border-bottom: 1px solid var(--line); }
 .ws-report-toolbar h2 > span { margin-left: 8px; color: var(--text-muted); font-size: var(--text-data); font-weight: 400; } .ws-report-toolbar small { font-size: var(--text-caption); color: var(--text-muted); }
 .ws-report-filters { display: flex; align-items: center; gap: 8px; }

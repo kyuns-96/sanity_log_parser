@@ -566,8 +566,8 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   const stateOf = (row: BrowserRow) => row.result ? overall(row) : hasResult ? 'unavailable' : 'pending'
   // Widest shown value per column (px) among the rows loaded so far. It only grows while one result is
   // shown, so closing a branch or switching the change unit does not move the columns.
-  const widest = useRef({ rootKeys: '', gate: false, widths: new Map<string, number>() })
-  if (widest.current.rootKeys !== rootKeys || widest.current.gate !== !!gateBases) widest.current = { rootKeys, gate: !!gateBases, widths: new Map() }
+  const widest = useRef({ rootKeys: '', gate: false, language: '', widths: new Map<string, number>() })
+  if (widest.current.rootKeys !== rootKeys || widest.current.gate !== !!gateBases || widest.current.language !== i18n.language) widest.current = { rootKeys, gate: !!gateBases, language: i18n.language, widths: new Map() }
   const longest = useMemo(() => {
     const result = widest.current.widths
     const note = (key: string, width: number) => { if (width > (result.get(key) || 0)) result.set(key, width) }

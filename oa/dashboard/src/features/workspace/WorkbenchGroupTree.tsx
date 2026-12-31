@@ -139,6 +139,7 @@ export function WorkbenchGroupTree({
       {modeTree.length > 0 && (
         <div className="ws-mode-tabs" role="tablist" aria-label={t('모드')}>
           {modeTree.map(m => {
+            const modeName = m.mode || t('모드 없음')
             const summary = m.report?.group_review_summary
             const state = m.report
               ? (summary ? (summary.confirmed ? `${n(summary.reviewed)}/${n(summary.total)}` : `${n(summary.total)}`) : '–')
@@ -152,8 +153,8 @@ export function WorkbenchGroupTree({
                 data-other={m.report ? true : undefined}
                 disabled={!!m.report && (!onSelectReport || busy)}
                 title={m.report
-                  ? t('{{mode}} 모드 보고서로 전환 · 로그 {{count}}건 · {{reviewed}}', { mode: m.mode, count: n(m.records), reviewed: summary ? (summary.confirmed ? t('판정 {{reviewed}}/{{total}}', { reviewed: n(summary.reviewed), total: n(summary.total) }) : t('{{total}}그룹 분류 중', { total: n(summary.total) })) : t('분류 전') })
-                  : t('{{mode}} · {{groups}}그룹 · 로그 {{count}}건 · 남음 {{todo}}', { mode: m.mode, groups: n(m.groups), count: n(m.records), todo: n(m.todo) })}
+                  ? t('{{mode}} 모드 보고서로 전환 · 로그 {{count}}건 · {{reviewed}}', { mode: modeName, count: n(m.records), reviewed: summary ? (summary.confirmed ? t('판정 {{reviewed}}/{{total}}', { reviewed: n(summary.reviewed), total: n(summary.total) }) : t('{{total}}그룹 분류 중', { total: n(summary.total) })) : t('분류 전') })
+                  : t('{{mode}} · {{groups}}그룹 · 로그 {{count}}건 · 남음 {{todo}}', { mode: modeName, groups: n(m.groups), count: n(m.records), todo: n(m.todo) })}
                 onClick={() => {
                   if (m.report) {
                     if (dirtyRationale || dirtyName) {
@@ -166,7 +167,7 @@ export function WorkbenchGroupTree({
                   onSelectMode(m.mode)
                 }}
               >
-                <strong>{m.mode}</strong>
+                <strong>{modeName}</strong>
                 <i data-done={(m.report ? summary?.confirmed && summary.reviewed >= summary.total : m.todo === 0) || undefined}>{state}</i>
               </button>
             )
@@ -217,7 +218,7 @@ export function WorkbenchGroupTree({
             disabled={!writable || dirtyName || dirtyRationale || totalSummaryGroups < 2}
             onClick={onToggleMergeMode}
           >
-            <StableLabel reserve={t('병합')}>{mergeMode ? t('취소') : t('병합')}</StableLabel>
+            <StableLabel reserve={[t('병합'), t('취소')]}>{mergeMode ? t('취소') : t('병합')}</StableLabel>
           </Button>
         )}
       </div>
@@ -262,16 +263,16 @@ export function WorkbenchGroupTree({
                 const titles = trimCommonPrefix(bucket.items.map(g => g.target_pattern || ''))
                 const collapsed = !openRules.has(bucket.key)
                 return (
-                  <div key={`code:${bucket.key}`} className="ws-rule-tree-bucket" role="group" aria-label={t('{{rule}} 그룹', { rule: bucket.rule })}>
+                  <div key={`code:${bucket.key}`} className="ws-rule-tree-bucket" role="group" aria-label={t('{{rule}} 그룹', { rule: bucket.rule || t('코드 없음') })}>
                     <button
                       type="button"
                       className="ws-rule-tree-head"
                       aria-expanded={!collapsed}
-                      title={t('{{rule}} · {{itemCount}}그룹 · 로그 {{count}}건', { rule: bucket.rule, itemCount: bucket.items.length, count: n(bucket.totalRecords) })}
+                      title={t('{{rule}} · {{itemCount}}그룹 · 로그 {{count}}건', { rule: bucket.rule || t('코드 없음'), itemCount: bucket.items.length, count: n(bucket.totalRecords) })}
                       onClick={() => onToggleRule(bucket.key)}
                     >
                       {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      <strong>{bucket.rule}<small>{n(bucket.items.length)}</small></strong>
+                      <strong>{bucket.rule || t('코드 없음')}<small>{n(bucket.items.length)}</small></strong>
                       <span>{n(bucket.totalRecords)}</span>
                       <i data-done={bucket.todo === 0 || undefined} title={bucket.todo ? t('남은 그룹 {{todo}}', { todo: n(bucket.todo) }) : t('모두 완료')}>
                         {bucket.todo ? n(bucket.todo) : '✓'}

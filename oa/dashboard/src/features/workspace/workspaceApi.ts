@@ -308,7 +308,7 @@ export async function workspaceRequest<T>(path: string, options: { body?: unknow
 }
 
 export const workspaceLabels: Record<string, string> = { GCA: 'GCA', VCLP: 'VC LP', SPYGLASS: 'SpyGlass', PASS: 'PASS', FAIL: 'FAIL', get DEFER() { return i18n.t('보류') }, get UNKNOWN() { return i18n.t('판정 보류') }, get NOT_PERFORMED() { return i18n.t('판정 미실행') }, get COMPLETE() { return i18n.t('완료') }, get PARTIAL() { return i18n.t('일부 해석') }, get MISSING() { return i18n.t('미수신') } }
-export const workspaceTime = (value: string | null) => value ? new Date(value).toLocaleString(i18n.language, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
+export const workspaceTime = (value: string | null) => value ? new Date(value).toLocaleString(i18n.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 
 // UNKNOWN remains the wire verdict; collection-only metadata explains its cause.
 export function toolResultStatus(value: { check_status: string; evaluation_mode?: string; evaluation_status?: string }): string {

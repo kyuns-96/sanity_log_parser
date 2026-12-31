@@ -109,7 +109,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
         <div className="ws-decide-actions">
           {editable && row && data.status !== 'CONFIRMED' && <Button size="sm" disabled={!canAccept} onClick={() => void accept()} title={t('근거를 채택하고 다음 미검토 그룹으로 이동 (A)')}><Check size={14} />{t('채택 · 다음')}<kbd aria-hidden="true">A</kbd></Button>}
           {editable && <Button size="sm" variant="ghost" disabled={busy || editing} onClick={edit}><Pencil size={14} />{row ? t('수정') : t('작성')}</Button>}
-          {row && <Button size="sm" variant="ghost" aria-expanded={more} aria-label={t('상세 분류 근거 {{more}}', { more: more ? t('접기') : t('보기') })} disabled={editing} onClick={() => setMore(value => !value)}><StableLabel reserve={t('상세')}>{more ? t('접기') : t('상세')}</StableLabel></Button>}
+          {row && <Button size="sm" variant="ghost" aria-expanded={more} aria-label={t('상세 분류 근거 {{more}}', { more: more ? t('접기') : t('보기') })} disabled={editing} onClick={() => setMore(value => !value)}><StableLabel reserve={[t('상세'), t('접기')]}>{more ? t('접기') : t('상세')}</StableLabel></Button>}
         </div>
       </div>
       {(data.status === 'STALE' || (row && data.samples.length !== row.content.evidence_ids.length)) && <p className="ws-rationale-warning">{data.status === 'STALE' ? t('그룹 구성 또는 이름이 변경되었습니다. 분류 근거를 재검토하세요.') : t('대표 로그가 다른 그룹으로 이동했습니다. 근거와 대표 로그를 갱신하세요.')}</p>}

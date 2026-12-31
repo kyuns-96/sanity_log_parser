@@ -272,7 +272,7 @@ export function WorkbenchHeader({
           <button type="button" aria-current={step === 1 ? 'step' : undefined} onClick={() => setStep(1)}>
             <b>{confirmed ? <Check size={16} /> : '1'}</b>
             <span>{t('로그 분류')}</span>
-            <small><StableLabel reserve={t('검토 중')}>{confirmed ? t('확정') : t('검토 중')}</StableLabel></small>
+            <small><StableLabel reserve={[t('검토 중'), t('확정')]}>{confirmed ? t('확정') : t('검토 중')}</StableLabel></small>
           </button>
           <ArrowRight size={15} />
           <button

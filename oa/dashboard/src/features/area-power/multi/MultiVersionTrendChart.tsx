@@ -425,7 +425,7 @@ export function MultiVersionTrendChart({
             <RotateCcw size={12} />{t('Top 전체로 돌아가기')}
           </Button>
           <Button variant="ghost" size="xs" onClick={onToggleCollapsed}>
-            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}<StableLabel reserve={t('추이 차트 펼치기')}>{collapsed ? t('추이 차트 펼치기') : t('추이 차트 접기')}</StableLabel>
+            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}<StableLabel reserve={[t('추이 차트 펼치기'), t('추이 차트 접기')]}>{collapsed ? t('추이 차트 펼치기') : t('추이 차트 접기')}</StableLabel>
           </Button>
         </div>
       </div>

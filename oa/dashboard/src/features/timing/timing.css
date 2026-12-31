@@ -188,6 +188,10 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 .tm-seg-btn.is-active {

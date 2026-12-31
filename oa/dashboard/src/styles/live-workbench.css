@@ -39,6 +39,7 @@
 .ws-studio-workbench .ws-workbench-filter { grid-template-columns: 1fr; gap: 7px; margin-bottom: 9px; }
 .ws-studio-workbench .ws-workbench-filter :is(input, select) { min-height: 33px !important; font-size: var(--text-data); padding-block: 6px; border-radius: 6px; }
 .ws-studio-workbench .ws-workbench-filter input { padding-inline: 10px 31px; }
+:root .ws-studio-workbench .ws-workbench-filter select:not([multiple]):not([size]):not([aria-hidden='true']) { padding-block: 0; }
 .ws-studio-workbench .ws-workbench-group-list { flex: 1; max-height: clamp(340px, calc(100dvh - 420px), 650px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; scrollbar-gutter: stable; }
 .ws-studio-workbench .ws-workbench-group-list > div { align-items: center; padding: 0 8px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 7px; }
 .ws-studio-workbench .ws-workbench-group-list > div:hover { background: var(--surface-soft); }
@@ -539,8 +540,6 @@
   .ws-studio-workbench input:not([type='checkbox']):not([type='radio']), .ws-studio-workbench select { height: 28px; font-size: 12.5px; border-radius: 5px; }
   .ws-studio-workbench .ws-workbench-topline { flex-wrap: wrap; gap: 6px 14px; padding-block: 6px; }
   .ws-studio-workbench .ws-workbench-topline > .ws-workbench-header { flex: 1 1 0; min-width: 300px; }
-  /* English labels are longer: keep the report name readable and let the steps wrap to a second row. */
-  :root[lang='en'] .ws-studio-workbench .ws-workbench-topline > .ws-workbench-header { min-width: 560px; }
   .ws-studio-workbench .ws-workbench-title h1 { font-size: 16px; }
   .ws-studio-workbench .ws-workbench-heading-line [data-slot='badge'] { font-size: 11px; padding-block: 0; }
   .ws-studio-workbench .ws-workbench-topline > .ws-review-progress { flex: none; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; border: 0; white-space: nowrap; }
@@ -661,7 +660,7 @@
 @media (min-width: 1101px) {
   .ws-studio-workbench .ws-record-table-mode { width: 76px; }
   .ws-studio-workbench .ws-record-table-line { width: 66px; }
-  .ws-studio-workbench .ws-record-table-result { width: 64px; }
+  .ws-studio-workbench .ws-record-table-result { width: 92px; }
   .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > span:first-child.ws-record-common { display: inline-flex; }
   .ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 21%; }
   .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 22%; }
@@ -772,7 +771,7 @@
   .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i { margin: 0 13px; }
   .ws-gca-layout .ws-workbench-selected .ws-group-variants, .ws-gca-layout .ws-workbench-selected span.ws-group-rationale > b { color: #fff !important; }
   .ws-studio-workbench .ws-workbench-switcher { display: none; }
-  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns.ws-gca-layout, .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout { grid-template-columns: 340px minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%); grid-template-areas: 'tree ghead ghead' 'tree decide decide' 'tree gline gline' 'tree sel sel' 'tree tools caption' 'tree logs logs' 'tree docktabs docktabs' 'tree dock dock'; }
+  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns.ws-gca-layout, .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout { grid-template-columns: 340px fit-content(62%) minmax(0, 1fr); grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%); grid-template-areas: 'tree ghead ghead' 'tree decide decide' 'tree gline gline' 'tree sel sel' 'tree tools caption' 'tree logs logs' 'tree docktabs docktabs' 'tree dock dock'; }
   .ws-gca-layout > .ws-workbench-detail > .ws-decide-slot { grid-area: decide; min-width: 0; }
   .ws-gca-layout .ws-studio-evidence { border-right: 0; }
   .ws-gca-layout .ws-selected-group-actions { display: flex; align-items: center; gap: 6px; }
@@ -833,6 +832,10 @@
 
   .ws-gca-layout .ws-merge-selection { flex: none; margin: 0; padding: 8px 10px; border-width: 1px 0 0; border-radius: 0; font-size: 12px; }
 
+  /* The filters keep their width; the common fields after them take what is left. */
+  .ws-gca-layout .ws-record-caption-actions { flex: none; }
+  .ws-studio-workbench .ws-gca-layout .ws-record-pages > .ws-record-table-caption { flex-wrap: nowrap; }
+  .ws-gca-layout .ws-record-common { flex: 0 1 auto; }
   /* The caption's text and buttons come and go; the filters before it hold still. */
   .ws-studio-workbench .ws-gca-layout .ws-record-pages > header { flex-wrap: nowrap; justify-content: flex-start; gap: 12px; }
   .ws-gca-layout .ws-record-pages > header > div:first-child, .ws-gca-layout .ws-record-pages > header > .ws-record-filter-row { flex: none; }

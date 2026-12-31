@@ -624,7 +624,7 @@ export const TopFloorplanCanvasFooter = memo(function TopFloorplanCanvasFooter({
         <span><i className="fp-swatch" style={{ background: '#dc2626' }} aria-hidden="true" />{t('과밀')}</span>
         <span>{t('버스: 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회')}</span>
       </div>
-      <span className="fp-status-hint">{TOP_TOOL_HINT[tool]}</span>
+      <span className="fp-status-hint" title={TOP_TOOL_HINT[tool]}>{TOP_TOOL_HINT[tool]}</span>
       <div className="fp-readout">
         <span>X, Y <b ref={readoutRef}>—</b> µm</span>
         <span>Die <b>{formatUm(dieW)} × {formatUm(dieH)}</b> µm</span>

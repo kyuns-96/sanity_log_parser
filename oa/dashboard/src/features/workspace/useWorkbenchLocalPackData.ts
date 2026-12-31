@@ -475,14 +475,15 @@ export function useWorkbenchLocalPackData({
   }), [groups?.items, newOnlyGroups, diff])
 
   const reportMode = (data?.report.source?.mode || '').trim()
+  // An empty mode or rule stays empty here; the tree names it in the current language.
   const modeTree = useMemo(() => {
     const todo = (g: GroupBrief) => step === 1 ? g.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(g.status)
     const modes = new Map<string, ModeNode>()
     const node = (mode: string) => modes.get(mode) || modes.set(mode, { mode, codes: [], severities: [], groups: 0, records: 0, todo: 0 }).get(mode)!
-    if (data?.current) node(reportMode || t('모드 없음'))
+    if (data?.current) node(reportMode)
     for (const g of visibleGroups) {
-      const entry = node(groupMode(g) || reportMode || t('모드 없음'))
-      const rule = groupCode(g) || t('코드 없음')
+      const entry = node(groupMode(g) || reportMode)
+      const rule = groupCode(g)
       let bucket = entry.codes.find(c => c.rule === rule)
       if (!bucket) { bucket = { rule, key: `${entry.mode}\u0000${rule}`, severity: groupSeverity(g), items: [], totalRecords: 0, todo: 0 }; entry.codes.push(bucket) }
       if (severityRank(groupSeverity(g)) < severityRank(bucket.severity)) bucket.severity = groupSeverity(g)
@@ -490,7 +491,7 @@ export function useWorkbenchLocalPackData({
       if (todo(g)) { bucket.todo++; entry.todo++ }
     }
     for (const r of modeReports) {
-      const mode = (r.source?.mode || '').trim() || t('모드 없음')
+      const mode = (r.source?.mode || '').trim()
       if (r.id !== reportId && !modes.has(mode)) modes.set(mode, { mode, report: r, codes: [], severities: [], groups: 0, records: r.record_count, todo: 0 })
     }
     for (const entry of modes.values()) {
@@ -501,8 +502,8 @@ export function useWorkbenchLocalPackData({
       }
       entry.severities = [...bySeverity.values()].sort((x, y) => severityRank(x.severity) - severityRank(y.severity))
     }
-    return [...modes.values()].sort((x, y) => x.mode.localeCompare(y.mode))
-  }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current, t])
+    return [...modes.values()].sort((x, y) => Number(!x.mode) - Number(!y.mode) || x.mode.localeCompare(y.mode))
+  }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
 
   const queueGroups = useMemo(
     () => modeTree.flatMap(m => m.severities.flatMap(sev => sev.codes.flatMap(bucket => bucket.items))),

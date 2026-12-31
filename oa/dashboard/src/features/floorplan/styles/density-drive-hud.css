@@ -284,6 +284,7 @@
   background: var(--surface-subtle);
 }
 .fp-netroute-tab {
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--text-muted);
