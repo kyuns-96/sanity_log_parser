@@ -146,6 +146,116 @@ export const VERSION_SLOT_COLORS = [
 ]
 
 export const MAX_MULTI_VERSIONS = 12
+export const MAX_OBSERVED_METRICS = 16
+
+export function useExtraRowMetrics(
+  auth: Auth,
+  uploadIds: string[],
+  row: MultiCompareRow | null,
+  requestedMetricIds: string[],
+  cacheEpoch: number,
+  alive: RefObject<boolean>,
+): { extraValues: Record<string, unknown[]>; loadingExtra: boolean } {
+  const cacheRef = useRef<Map<string, Record<string, unknown[]>>>(new Map())
+  const [tick, setTick] = useState(0)
+  const [loadingExtra, setLoadingExtra] = useState(false)
+
+  const uploadIdsKey = uploadIds.join(',')
+  const metricKey = requestedMetricIds.join(',')
+  const nodeId = row?.node_id || ''
+  const rowPath = row?.path || ''
+  const parentId = row?.parent_id ?? null
+
+  useEffect(() => {
+    cacheRef.current.clear()
+    setTick(v => v + 1)
+  }, [uploadIdsKey, cacheEpoch])
+
+  const cacheKey = nodeId ? `${uploadIdsKey}|${cacheEpoch}|${nodeId}` : ''
+  const cached = cacheKey ? (cacheRef.current.get(cacheKey) || {}) : {}
+
+  const missingKey = row && uploadIds.length >= 2
+    ? requestedMetricIds.filter(m => !(m in row.values) && !(m in cached)).join(',')
+    : ''
+
+  useEffect(() => {
+    if (!missingKey || !nodeId || uploadIds.length < 2) {
+      setLoadingExtra(false)
+      return
+    }
+    const missing = missingKey.split(',').filter(Boolean)
+    const chunks: string[][] = []
+    for (let i = 0; i < missing.length; i += MAX_OBSERVED_METRICS) {
+      chunks.push(missing.slice(i, i + MAX_OBSERVED_METRICS))
+    }
+
+    const controller = new AbortController()
+    setLoadingExtra(true)
+
+    const fetchChunk = async (chunk: string[]): Promise<MultiCompareRow | null> => {
+      const makeParams = (useParent: boolean) => {
+        const params = new URLSearchParams()
+        params.set('upload_ids', uploadIdsKey)
+        params.set('metrics', chunk.join(','))
+        params.set('offset', '0')
+        if (parentId === null) {
+          params.set('parent', '')
+          params.set('limit', '200')
+          params.set('search', '')
+        } else if (useParent || rowPath.length > 1000) {
+          params.set('parent', parentId)
+          params.set('limit', '500')
+          params.set('search', '')
+        } else {
+          params.set('limit', '200')
+          params.set('search', rowPath)
+        }
+        return params
+      }
+
+      const first = await request(auth, `/multi-compare?${makeParams(false)}`, multiCompareResponseSchema, undefined, controller.signal)
+      const hit = first.items.find(item => item.node_id === nodeId)
+      if (hit || parentId === null || rowPath.length > 1000) return hit || null
+      const fallback = await request(auth, `/multi-compare?${makeParams(true)}`, multiCompareResponseSchema, undefined, controller.signal)
+      return fallback.items.find(item => item.node_id === nodeId) || null
+    }
+
+    Promise.all(chunks.map(fetchChunk))
+      .then(results => {
+        if (controller.signal.aborted || !alive.current) return
+        const prev = cacheRef.current.get(cacheKey) || {}
+        const merged: Record<string, unknown[]> = { ...prev }
+        for (const item of results) {
+          if (!item) continue
+          for (const [k, v] of Object.entries(item.values)) {
+            merged[k] = v
+          }
+        }
+        // Mark any requested metrics that were not returned (e.g. absent row) as empty arrays
+        // so we do not repeatedly refetch on re-render.
+        for (const m of missing) {
+          if (!(m in merged)) merged[m] = []
+        }
+        cacheRef.current.set(cacheKey, merged)
+        setTick(v => v + 1)
+      })
+      .catch(() => {
+        /* ignore transient/aborted extra chart metric fetches; table remains unaffected */
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && alive.current) setLoadingExtra(false)
+      })
+
+    return () => controller.abort()
+  }, [auth, uploadIdsKey, uploadIds.length, nodeId, rowPath, parentId, missingKey, cacheKey, metricKey, alive])
+
+  // Reading tick ensures consumers receive the updated cache reference after async resolution.
+  void tick
+  return {
+    extraValues: cacheKey ? (cacheRef.current.get(cacheKey) || {}) : {},
+    loadingExtra,
+  }
+}
 
 export function useMultiCompare(
   auth: Auth,
@@ -259,6 +369,7 @@ export function useMultiCompare(
     designRoots,
     error,
     loading,
+    reloadNonce,
     reload: () => setReloadNonce(v => v + 1),
     resultSearch,
     setResultSearch,
