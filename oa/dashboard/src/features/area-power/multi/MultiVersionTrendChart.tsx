@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react'
 import { StableLabel } from '@/components/ui/stable-label'
-import { ChevronDown, ChevronUp, RotateCcw, TrendingUp } from 'lucide-react'
+import { ChevronDown, ChevronUp, Layers, RotateCcw, TrendingUp } from 'lucide-react'
 import { format, formatPercent } from '../api'
 import { Button } from '../components/workspace'
 import { compare as compareFraction, display as displayFraction, divide, fraction, multiply, parseDecimal, subtract, type Fraction } from '../fraction'
 import type { MetricDef } from '../metricCatalog'
 import type { MultiCompareRow, VersionColumnMeta } from './multiCompareApi'
+import { MetricStackedBarCard } from './MultiVersionStackedChart'
+import { MAX_ACTIVE_STACK_PRESETS, STACK_PRESETS, STACK_PRESET_MAP, type ChartViewMode, type StackPresetDef } from './stackPresets'
 import { useTranslation } from 'react-i18next'
 
 export type GateBasisEntry = { factor: Fraction | null; note: string }
@@ -20,6 +22,11 @@ interface MultiVersionTrendChartProps {
   gateBases: GateBasisEntry[] | null
   collapsed: boolean
   onToggleCollapsed: () => void
+  activeStackPresets?: string[]
+  onToggleStackPreset?: (presetId: string) => void
+  chartViewMode?: ChartViewMode
+  onChartViewMode?: (mode: ChartViewMode) => void
+  loadingExtraMetrics?: boolean
 }
 
 function toNumericFloat(raw: unknown, metric: MetricDef, basis: GateBasisEntry | null): { exact: Fraction; approx: number } | null {
@@ -361,11 +368,23 @@ export function MultiVersionTrendChart({
   gateBases,
   collapsed,
   onToggleCollapsed,
+  activeStackPresets = [],
+  onToggleStackPreset,
+  chartViewMode = 'both',
+  onChartViewMode,
+  loadingExtraMetrics = false,
 }: MultiVersionTrendChartProps) {
   const { t } = useTranslation()
   const shownMetrics = metrics.slice(0, 4)
+  const activePresets = useMemo<StackPresetDef[]>(
+    () => activeStackPresets.map(id => STACK_PRESET_MAP.get(id)).filter((p): p is StackPresetDef => !!p),
+    [activeStackPresets],
+  )
+  const showLines = chartViewMode !== 'stack'
+  const showStacks = chartViewMode !== 'line'
+  const totalCardCount = (showLines ? shownMetrics.length : 0) + (showStacks ? activePresets.length : 0)
 
-  if (!row || !shownMetrics.length) return null
+  if (!row || (!shownMetrics.length && !onToggleStackPreset)) return null
 
   return (
     <section className="multi-trend-section" aria-label={t('버전별 추이 차트')}>
@@ -374,9 +393,28 @@ export function MultiVersionTrendChart({
           <TrendingUp size={15} />
           <strong>{t('버전 추이')}</strong>
           <code title={row.path}>{row.path}</code>
-          {metrics.length > 4 && <small>{t('상위 4개 선택 지표 표시')}</small>}
+          {showLines && metrics.length > 4 && <small>{t('상위 4개 선택 지표 표시')}</small>}
         </div>
         <div className="multi-trend-actions">
+          {onChartViewMode && (
+            <div className="multi-chart-mode-switch" role="group" aria-label={t('차트 표시 방식')}>
+              {([
+                ['both', t('함께 보기')],
+                ['line', t('선만')],
+                ['stack', t('스택만')],
+              ] as [ChartViewMode, string][]).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={chartViewMode === mode ? 'is-active' : ''}
+                  aria-pressed={chartViewMode === mode}
+                  onClick={() => onChartViewMode(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <Button variant="ghost" size="xs" disabled={isRootFocus} onClick={onResetFocus}>
             <RotateCcw size={12} />{t('Top 전체로 돌아가기')}
           </Button>
@@ -385,19 +423,69 @@ export function MultiVersionTrendChart({
           </Button>
         </div>
       </div>
-      {!collapsed && (
-        <div className={`multi-trend-grid cols-${Math.min(shownMetrics.length, 2)}`}>
-          {shownMetrics.map(metric => (
-            <MetricTrendCard
-              key={metric.id}
-              row={row}
-              metric={metric}
-              versions={versions}
-              baselineIndex={baselineIndex}
-              gateBases={gateBases}
-            />
-          ))}
+
+      {!collapsed && showStacks && onToggleStackPreset && (
+        <div className="multi-stack-toolbar" role="group" aria-label={t('스택 구성 프리셋 선택')}>
+          <span className="multi-stack-toolbar-label">
+            <Layers size={13} aria-hidden="true" />
+            {t('스택 비교')}
+          </span>
+          <div className="multi-stack-preset-chips">
+            {STACK_PRESETS.map(preset => {
+              const active = activeStackPresets.includes(preset.id)
+              const atLimit = !active && activeStackPresets.length >= MAX_ACTIVE_STACK_PRESETS
+              const label = preset.areaMetric && gateBases ? t('Gate Count 구성') : preset.chipLabel
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`multi-stack-preset-chip${active ? ' is-active' : ''}`}
+                  aria-pressed={active}
+                  disabled={atLimit}
+                  onClick={() => onToggleStackPreset(preset.id)}
+                  title={atLimit
+                    ? t('스택 차트는 최대 {{count}}개까지 동시에 표시할 수 있습니다.', { count: MAX_ACTIVE_STACK_PRESETS })
+                    : (preset.areaMetric && gateBases ? t('Gate Count 구성') : preset.title)}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
         </div>
+      )}
+
+      {!collapsed && (
+        totalCardCount > 0 ? (
+          <div className={`multi-trend-grid cols-${Math.min(totalCardCount, 2)}`}>
+            {showLines && shownMetrics.map(metric => (
+              <MetricTrendCard
+                key={metric.id}
+                row={row}
+                metric={metric}
+                versions={versions}
+                baselineIndex={baselineIndex}
+                gateBases={gateBases}
+              />
+            ))}
+            {showStacks && activePresets.map(preset => (
+              <MetricStackedBarCard
+                key={preset.id}
+                row={row}
+                preset={preset}
+                versions={versions}
+                baselineIndex={baselineIndex}
+                gateBases={gateBases}
+                loadingExtra={loadingExtraMetrics}
+                onRemove={onToggleStackPreset ? () => onToggleStackPreset(preset.id) : undefined}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="multi-stack-empty-hint">
+            {t('위에서 비교할 스택 구성을 1개 이상 선택하세요.')}
+          </div>
+        )
       )}
     </section>
   )

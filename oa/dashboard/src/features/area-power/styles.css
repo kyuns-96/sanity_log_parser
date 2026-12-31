@@ -898,6 +898,54 @@
 .area-power .multi-trend-foot-chg { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
 .area-power .multi-trend-foot-hint { color: var(--text-muted); font-size: 11px; }
 
+/* Multi-version stacked breakdown charts */
+.area-power .multi-chart-mode-switch { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 1px; gap: 1px; }
+.area-power .multi-chart-mode-switch button { border: 0; background: transparent; color: var(--text-secondary); font-size: 11px; font-weight: 550; padding: 2px 8px; border-radius: 4px; line-height: 1.4; transition: background .12s, color .12s; }
+.area-power .multi-chart-mode-switch button:hover:not(.is-active) { color: var(--ink); background: var(--surface-soft); }
+.area-power .multi-chart-mode-switch button.is-active { background: var(--accent); color: #fff; font-weight: 600; }
+
+.area-power .multi-stack-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.area-power .multi-stack-toolbar-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 650; color: var(--text-secondary); white-space: nowrap; }
+.area-power .multi-stack-preset-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.area-power .multi-stack-preset-chip { border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font-size: 11.5px; font-weight: 550; padding: 2px 10px; line-height: 1.45; transition: border-color .12s, background .12s, color .12s; }
+.area-power .multi-stack-preset-chip:hover:not(:disabled):not(.is-active) { border-color: var(--accent); color: var(--ink); }
+.area-power .multi-stack-preset-chip.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.area-power .multi-stack-preset-chip:disabled { opacity: 0.45; }
+
+.area-power .multi-stack-card { gap: 5px; }
+.area-power .multi-stack-head-left { display: flex; align-items: baseline; min-width: 0; }
+.area-power .multi-stack-head-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.area-power .multi-stack-scale-switch { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-soft); padding: 1px; gap: 1px; }
+.area-power .multi-stack-scale-switch button { border: 0; background: transparent; color: var(--text-secondary); font-size: 10.5px; font-weight: 550; padding: 1px 6px; border-radius: 3px; line-height: 1.35; }
+.area-power .multi-stack-scale-switch button.is-active { background: var(--surface); color: var(--ink); font-weight: 650; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.area-power .multi-stack-close { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--text-muted); padding: 0; }
+.area-power .multi-stack-close:hover { background: var(--surface-soft); border-color: var(--line); color: var(--ink); }
+
+.area-power .multi-stack-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.area-power .multi-stack-legend-item { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line-soft); border-radius: 5px; background: var(--surface-soft); color: var(--ink); font-size: 11px; font-weight: 550; padding: 1px 7px; line-height: 1.45; transition: opacity .12s, border-color .12s, background .12s; }
+.area-power .multi-stack-legend-item i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.area-power .multi-stack-legend-item:hover:not(:disabled):not(.is-static) { border-color: var(--line); background: var(--surface); }
+.area-power .multi-stack-legend-item.is-highlighted { border-color: var(--accent); background: var(--surface); }
+.area-power .multi-stack-legend-item.is-disabled { opacity: 0.42; text-decoration: line-through; }
+.area-power .multi-stack-legend-item.is-static { cursor: default; color: var(--text-secondary); }
+
+.area-power .multi-stack-svg { width: 100%; height: 184px; display: block; overflow: visible; }
+.area-power .multi-stack-bar-group { cursor: pointer; }
+.area-power .multi-stack-bar-label { fill: #ffffff; font-size: 9px; font-family: var(--font-mono); font-weight: 700; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+.area-power .multi-stack-missing-bar { fill: var(--surface-soft); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 3 3; }
+.area-power .multi-stack-loading { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.area-power .multi-stack-empty-hint { margin-top: 10px; padding: 20px 12px; border: 1px dashed var(--line); border-radius: 8px; background: var(--surface); text-align: center; color: var(--text-muted); font-size: var(--text-caption); }
+
+.area-power .multi-stack-foot { gap: 4px 8px; }
+.area-power .multi-stack-foot-summary-tag { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--text-secondary); }
+.area-power .multi-stack-foot-breakdown { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; }
+.area-power .multi-stack-foot-sep { color: var(--text-muted); }
+.area-power .multi-stack-foot-seg { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); padding: 0 2px; border-radius: 3px; }
+.area-power .multi-stack-foot-seg.is-focused { background: var(--accent-soft); color: var(--ink); }
+.area-power .multi-stack-foot-seg i { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+.area-power .multi-stack-foot-seg strong { font-family: var(--font-mono); font-size: 11px; font-weight: 650; color: var(--ink); }
+.area-power .multi-stack-foot-seg small { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary); }
+
 /* Multi-version hierarchy table */
 .area-power.area-power .multi-hierarchy-browser thead tr:nth-child(2) th { height: 34px; }
 .area-power .multi-ver-head.is-baseline-col { background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface-soft)); }

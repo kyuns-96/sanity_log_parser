@@ -15,6 +15,7 @@ import {
   MAX_CUSTOM_VERSION_NAME_LEN,
   MAX_MULTI_VERSIONS,
   saveCustomVersionNames,
+  useExtraRowMetrics,
   useMultiCompare,
   VERSION_SLOT_COLORS,
   versionNameKey,
@@ -24,6 +25,15 @@ import {
 import { MultiVersionBrowser } from './MultiVersionBrowser'
 import { MultiVersionSelector } from './MultiVersionSelector'
 import { MultiVersionTrendChart, type GateBasisEntry } from './MultiVersionTrendChart'
+import {
+  loadActiveStackPresets,
+  loadChartViewMode,
+  MAX_ACTIVE_STACK_PRESETS,
+  saveActiveStackPresets,
+  saveChartViewMode,
+  stackMetricIds,
+  type ChartViewMode,
+} from './stackPresets'
 import { useTranslation } from 'react-i18next'
 
 interface MultiVersionCompareViewProps {
@@ -120,9 +130,29 @@ export function MultiVersionCompareView({
   const [baselineIndex, setBaselineIndex] = useState(0)
   const [selectorCollapsed, setSelectorCollapsed] = useState(false)
   const [chartCollapsed, setChartCollapsed] = useState(false)
+  const [activeStackPresets, setActiveStackPresets] = useState<string[]>(loadActiveStackPresets)
+  const [chartViewMode, setChartViewMode] = useState<ChartViewMode>(loadChartViewMode)
   const [focusedRow, setFocusedRow] = useState<MultiCompareRow | null>(null)
   const [customNames, setCustomNames] = useState<Record<string, string>>(loadCustomVersionNames)
   const autoSeededBlockRef = useRef('')
+
+  const handleToggleStackPreset = (presetId: string) => {
+    setActiveStackPresets(prev => {
+      const exists = prev.includes(presetId)
+      const next = exists
+        ? prev.filter(id => id !== presetId)
+        : prev.length >= MAX_ACTIVE_STACK_PRESETS
+          ? prev
+          : [...prev, presetId]
+      if (next !== prev) saveActiveStackPresets(next)
+      return next
+    })
+  }
+
+  const handleChartViewMode = (mode: ChartViewMode) => {
+    setChartViewMode(mode)
+    saveChartViewMode(mode)
+  }
 
   const handleRenameVersion = (key: string, nextName: string) => {
     if (!key) return
@@ -255,6 +285,7 @@ export function MultiVersionCompareView({
     designRoots,
     error,
     loading,
+    reloadNonce,
     reload,
     resultSearch,
     setResultSearch,
@@ -329,6 +360,27 @@ export function MultiVersionCompareView({
   }, [focusedRow, response?.items, children, designRoots])
 
   const isRootFocus = !focusedRow || (designRoots[0]?.node_id === activeTrendRow?.node_id)
+  const neededStackMetrics = useMemo(
+    () => (chartCollapsed || chartViewMode === 'line' ? [] : stackMetricIds(activeStackPresets)),
+    [chartCollapsed, chartViewMode, activeStackPresets],
+  )
+  const { extraValues: extraTrendValues, loadingExtra: loadingExtraMetrics } = useExtraRowMetrics(
+    auth,
+    selectedUploadIds,
+    activeTrendRow,
+    neededStackMetrics,
+    refreshVersion * 10000 + reloadNonce,
+    alive,
+  )
+  const chartTrendRow = useMemo<MultiCompareRow | null>(() => {
+    if (!activeTrendRow) return null
+    if (!Object.keys(extraTrendValues).length) return activeTrendRow
+    return {
+      ...activeTrendRow,
+      values: { ...extraTrendValues, ...activeTrendRow.values },
+    }
+  }, [activeTrendRow, extraTrendValues])
+
   const flatResults = Boolean(resultQuery.search)
   const separator = response?.hierarchy_separator || '/'
 
@@ -399,9 +451,9 @@ export function MultiVersionCompareView({
             </p>
           )}
 
-          {activeTrendRow && (
+          {chartTrendRow && (
             <MultiVersionTrendChart
-              row={activeTrendRow}
+              row={chartTrendRow}
               isRootFocus={isRootFocus}
               onResetFocus={() => setFocusedRow(null)}
               versions={versionColumns}
@@ -410,6 +462,11 @@ export function MultiVersionCompareView({
               gateBases={gateBases}
               collapsed={chartCollapsed}
               onToggleCollapsed={() => setChartCollapsed(v => !v)}
+              activeStackPresets={activeStackPresets}
+              onToggleStackPreset={handleToggleStackPreset}
+              chartViewMode={chartViewMode}
+              onChartViewMode={handleChartViewMode}
+              loadingExtraMetrics={loadingExtraMetrics}
             />
           )}
 
