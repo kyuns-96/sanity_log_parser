@@ -17,7 +17,7 @@ UI 문구는 기능명·입력 조건·상태·오류·권한 안내를 중심�
 
 - **글자 크기 토큰**: 15px 미만의 글자 크기는 `src/styles/global-shell.css`의 `--text-micro`(11px)·`--text-caption`(12px)·`--text-data`(13px)·`--text-body`(14px)·`--text-lead`(15px)만 사용한다. 화면별 CSS에 15px 미만 px 값을 직접 쓰지 않는다. 전체 크기를 조정할 때는 토큰 값만 바꾼다. Area · Power 비교 화면(`src/features/area-power/`)의 전용 스타일도 같은 토큰을 쓴다.
 - **줄바꿈**: 본문은 `word-break: keep-all`로 한국어를 어절 단위로 줄바꿈하고, 긴 ID·경로는 `overflow-wrap: break-word`로 넘치지 않게 한다.
-- **페이지 틀**: 데스크톱(1101px 이상)에는 별도 상단 헤더를 두지 않는다. 사이드바 접기 버튼은 상표 줄 오른쪽에, 개인 AI 토큰은 프로필 위에, 색상 모드는 프로필 줄에 둔다. `AtlasShell.tsx`의 사이드바 메뉴는 **공통 홈**(`홈 · 프로젝트` `/`, `버전 · 자료 현황` `/?page=versions`) / **Sanity**(`Sanity 검토` `/?page=workbench`, `Sanity 수신 대장` `/?page=review`) / **분석**(`Area · Power 비교` `/?page=area-power`, `Timing · STA 분석` `/?page=timing`, `Floorplan 리뷰` `/?page=floorplan`) / **관리**(관리자 전용 `서비스 · 권한 관리` `/?page=admin`) 묶음으로 구성하며 묶음 제목은 화면에 표시하지 않고 접근성 이름으로만 둔다. 홈·Sanity·수신 대장·계정·관리 화면은 같은 왼쪽 여백(30px)에서 시작하고 페이지 제목은 22~24px 한 줄로 통일한다.
+- **페이지 틀**: 데스크톱(1101px 이상)에는 별도 상단 헤더를 두지 않는다. 사이드바 접기 버튼은 상표 줄 오른쪽에, 화면 링크 복사와 개인 AI 토큰은 프로필 위에 메뉴와 같은 모양으로 둔다. 맨 아래 줄에는 이름과 단축키 `?` 키캡만 두고, 언어·화면 테마·로그아웃은 이름을 누르면 열리는 계정 메뉴(`AccountMenu.tsx`)에 둔다. `AtlasShell.tsx`의 사이드바 메뉴는 **공통 홈**(`홈 · 프로젝트` `/`, `버전 · 자료 현황` `/?page=versions`) / **Sanity**(`Sanity 검토` `/?page=workbench`, `Sanity 수신 대장` `/?page=review`) / **분석**(`Area · Power 비교` `/?page=area-power`, `Timing · STA 분석` `/?page=timing`, `Floorplan 리뷰` `/?page=floorplan`) / **관리**(관리자 전용 `서비스 · 권한 관리` `/?page=admin`) 묶음으로 구성하며 묶음 제목은 화면에 표시하지 않고 접근성 이름으로만 둔다. 홈·Sanity·수신 대장·계정·관리 화면은 같은 왼쪽 여백(30px)에서 시작하고 페이지 제목은 22~24px 한 줄로 통일한다.
 - **홈**: 위쪽 ‘선택한 범위’ 줄에서 현재 프로젝트 › 블록 › 버전과 **수정·숨김·삭제 / Sanity 검토 열기 / Area · Power 비교 열기**를 바로 사용한다. 아래의 프로젝트·블록·버전 세 열에서 항목 전체를 눌러 선택하며, 선택한 프로젝트·블록·버전은 주소(URL)에 남아 Sanity 검토·수신 대장으로 이어진다. 관리자는 각 열 머리에서 프로젝트·블록 등록, 숨김 프로젝트 포함 토글, 블록 삭제를 수행한다.
 - **버전 · 자료 현황 (`/?page=versions`)**: 좌측 메뉴의 **버전 · 자료 현황**에서 프로젝트·블록·상태 필터별로 모든 버전의 **Sanity 보고서(PASS/WARN/FAIL)**, **Area 기준** 열, **Power 코너** 열, **Timing (STA)** 열(Setup/Hold WNS·TNS·NVP·DRV·Freq 요약), **Floorplan (물리)** 열(물리 단계별 판정·CTS·도구)과 최근 갱신 시각을 분리해 한 표로 조회한다. 각 행을 펼치면 **Area 기준 CSV**·**Power 레이어 CSV**(원본/병합 gzip 다운로드·개별 삭제)·**Sanity 보고서**(개별 삭제)·**Timing (STA)**·**Floorplan (물리)** 카드로 구분해 관리하며 PoR 지정, 버전 삭제, 로그 검토/프로젝트 비교/Timing/Floorplan 바로가기를 한 화면에서 수행한다.
 - **자료 삭제 정책 (B안 + Kill Switch)**: 빈 프로젝트·빈 블록은 이름 확인 후 즉시 삭제하고, 하위 데이터가 있는 경우 일반 삭제를 차단한 뒤 관리자 전용 Kill Switch 토글 + 이름 재입력 + 사유 입력으로 일괄 삭제한다(서버 환경변수 `ATLAS_DISABLE_FORCE_PROJECT_DELETE=true`로 강제 삭제 잠금 가능). 프로젝트는 물리 삭제 대신 데이터를 보존하는 **숨김/복구**도 지원한다. Area/Power CSV 개별 삭제는 미참조 파일은 즉시 삭제하고, 연관 Power 레이어·비교가 있으면 명시적 체크 후 연쇄 삭제한다. 물리 삭제에는 DB 계정의 `DELETE` 권한이 필요하다.
@@ -212,7 +212,7 @@ npm run test:e2e
 
 ## 화면 언어 (KR / EN)
 
-사이드바 아래와 로그인 화면의 `KR/EN` 버튼으로 바꾼다. 기본은 한국어이고 선택은 브라우저(`localStorage`의 `design-atlas-language`)에 저장된다. 새로고침 없이 바뀌므로 입력 중인 내용이 유지된다. 바꾸기 전에 이미 떠 있던 오류·알림 한 줄은 다음에 갱신될 때 바뀐다.
+사이드바 아래 이름을 누르면 열리는 계정 메뉴의 **언어**와 로그인 화면의 `KR/EN` 버튼으로 바꾼다. 기본은 한국어이고 선택은 브라우저(`localStorage`의 `design-atlas-language`)에 저장된다. 새로고침 없이 바뀌므로 입력 중인 내용이 유지된다. 바꾸기 전에 이미 떠 있던 오류·알림 한 줄은 다음에 갱신될 때 바뀐다.
 
 `i18next` + `react-i18next`를 쓴다. **한국어 원문이 키**라서 한국어 사전은 없고, 영어가 없는 문구는 한국어로 보인다. 설정은 `src/lib/i18n.ts`, 영어는 `src/locales/en/`의 기능별 JSON이며 영어를 처음 켤 때만 내려받는다.
 

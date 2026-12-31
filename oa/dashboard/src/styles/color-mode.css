@@ -56,8 +56,6 @@
 .language-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; gap: 1px; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--text-muted); font-size: 10px; font-weight: 600; line-height: 1; cursor: pointer; }
 .language-toggle span { padding: 5px 4px; border-radius: 4px; }
 .language-toggle span[data-active] { background: var(--surface-recessed); color: var(--ink); }
-.atlas-profile .language-toggle { flex-direction: column; padding: 0 2px; }
-.atlas-profile .language-toggle span { padding: 3px 4px; }
 .language-toggle:hover span { color: var(--ink); }
 .color-mode-login { position: absolute; top: 18px; right: 22px; display: flex; align-items: center; gap: 6px; }
 .color-mode-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }

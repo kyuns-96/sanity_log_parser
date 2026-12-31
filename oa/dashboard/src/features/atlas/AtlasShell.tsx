@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { BookOpen, Check, FolderKanban, GitCompareArrows, Home, Keyboard, Layers3, LayoutGrid, Link2, LoaderCircle, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
+import { BookOpen, Check, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, Link2, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
-import { ColorModeControl } from '@/components/layout/ColorModeControl'
-import { LanguageToggle } from '@/components/layout/LanguageToggle'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
@@ -15,6 +13,7 @@ import { Toast } from '@/components/ui/toast'
 import { useAtlas } from './atlasContext'
 import { useShareLink } from './shareLinkContext'
 import { prefetchDashboardPage } from './routePrefetch'
+import AccountMenu from './AccountMenu'
 import AtlasShortcuts from './AtlasShortcuts'
 import { PAGE_KEYS } from './shortcutGuide'
 import { shortcutLabel } from '@/lib/shortcuts'
@@ -120,8 +119,7 @@ export default function AtlasShell({ children, navigatingPage, accessNotice, onD
   const page = params.get('page') || 'home'
   const current = links.find(link => link.page === page)
   const pageTitle = current?.title || (page === 'admin' ? t('서비스 · 권한 관리') : t('홈 · 프로젝트'))
-  const modeLabel = auth.session.auth_method === 'local_token' ? t('로컬 모드') : t('회사 SSO · 권한 적용')
-  const logoutLabel = t('로그아웃')
+  const modeLabel = auth.session.auth_method === 'local_token' ? t('로컬 모드') : t('회사 SSO')
   const go = (path: string) => { close(); hideRailTooltip(); setError(''); void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : t('화면을 열지 못했습니다.'))) }
   return <div className={`atlas-shell${isSidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-page={page}><a className="skip-link" href="#atlas-content">{t('본문으로 건너뛰기')}</a>
     {mobile && <button className="atlas-scrim" aria-label={t('메뉴 닫기')} onClick={close} />}
@@ -176,16 +174,18 @@ export default function AtlasShell({ children, navigatingPage, accessNotice, onD
         {auth.session.auth_method === 'sso' && <PersonalAiToken key={auth.session.user_id} />}
       </div>
       <div className="atlas-profile">
-        <span
-          className="atlas-avatar"
-          onMouseEnter={event => showRailTooltip(`${auth.session!.reviewer} (${modeLabel})`, event.currentTarget)}
-          onMouseLeave={hideRailTooltip}
-        >{auth.session.reviewer.slice(0, 2)}</span>
-        <div><strong>{auth.session.reviewer}</strong><small>{modeLabel}</small></div>
-        <LanguageToggle />
-        <ColorModeControl />
+        <AccountMenu
+          name={auth.session.reviewer}
+          mode={modeLabel}
+          compact={isSidebarCollapsed}
+          signingOut={auth.signingOut}
+          onSignOut={() => void logout().catch(cause => setError(String(cause)))}
+          onPoint={showRailTooltip}
+          onLeave={hideRailTooltip}
+        />
         <button
           type="button"
+          className="atlas-shortcut-trigger"
           onClick={() => setGuideOpen(true)}
           onMouseEnter={event => showRailTooltip(t('단축키 (?)'), event.currentTarget)}
           onMouseLeave={hideRailTooltip}
@@ -193,16 +193,7 @@ export default function AtlasShell({ children, navigatingPage, accessNotice, onD
           onBlur={hideRailTooltip}
           title={isSidebarCollapsed ? undefined : t('단축키 (?)')}
           aria-label={t('단축키 보기')}
-        ><Keyboard size={17} aria-hidden="true" /></button>
-        <button
-          disabled={auth.signingOut}
-          onClick={() => void logout().catch(cause => setError(String(cause)))}
-          onMouseEnter={event => showRailTooltip(logoutLabel, event.currentTarget)}
-          onMouseLeave={hideRailTooltip}
-          onFocus={event => showRailTooltip(logoutLabel, event.currentTarget)}
-          onBlur={hideRailTooltip}
-          aria-label={logoutLabel}
-        ><LogOut size={17} aria-hidden="true" /></button>
+        ><kbd aria-hidden="true">?</kbd></button>
       </div>
     </aside>
     {isSidebarCollapsed && hoveredRailItem && (
