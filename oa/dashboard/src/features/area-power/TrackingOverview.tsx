@@ -25,6 +25,9 @@ import {
 } from './tracking/trackingUtils'
 import { TrackingMailSnapshotBanner } from './tracking/TrackingMailSnapshotBanner'
 import { LATEST_VIEW_ID, TrackingSummaryStrip } from './tracking/TrackingSummaryStrip'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 // Long block names wrap after "_" rather than mid-word.
 function breakableName(name: string) {
@@ -60,6 +63,7 @@ function TrackingVersionCell({
   version: ResolvedVersionMeta | null
   emptyHint: string
 }) {
+  const { t } = useTranslation()
   return (
     <td className="tracking-ver-cell">
       <div className="tracking-ver-box">
@@ -84,7 +88,7 @@ function TrackingVersionCell({
                 : <span className="text-muted">—</span>}
             </dd>
             <dt className="k-rev">REVISION</dt>
-            <dd className="v-rev">{version.revision ? <RevisionText value={version.revision} /> : <span className="text-muted">대기</span>}</dd>
+            <dd className="v-rev">{version.revision ? <RevisionText value={version.revision} /> : <span className="text-muted">{t('대기')}</span>}</dd>
           </dl>
         )}
       </div>
@@ -142,6 +146,7 @@ export function TrackingOverview({
   onClearMailId,
   onOpenResult,
 }: TrackingOverviewProps) {
+  const { t } = useTranslation()
   const [selectedRoundId, setSelectedRoundId] = useState('')
   const [mailSnapshotId, setMailSnapshotId] = useState(initialMailId)
   const [mailSnapshot, setMailSnapshot] = useState<TrackingMailSnapshot | null>(null)
@@ -253,7 +258,7 @@ export function TrackingOverview({
       })
     }
     return map
-  }, [project.blocks, projectUploads])
+  }, [project.blocks, projectUploads, t])
 
   const uploadById = useMemo(() => new Map(uploads.map(u => [u.id, u])), [uploads])
 
@@ -268,7 +273,7 @@ export function TrackingOverview({
       .catch(cause => {
         if (!controller.signal.aborted) {
           setMailSnapshot(null)
-          setMailSnapshotError(cause instanceof Error ? cause.message : '발송 당시 결과를 조회하지 못했습니다.')
+          setMailSnapshotError(cause instanceof Error ? cause.message : i18n.t('발송 당시 결과를 조회하지 못했습니다.'))
         }
       })
     return () => controller.abort()
@@ -279,23 +284,23 @@ export function TrackingOverview({
     const kind = text(next.kind)
     if (kind === 'mapping') {
       return {
-        label: '매핑 확인',
+        label: t('매핑 확인'),
         run: () => onOpenResult({ blockId: row.block_id, uploadId: text(next.upload_id) || undefined, baselineUploadId: text(next.baseline_upload_id) || undefined, openMapping: true }),
       }
     }
     if (kind === 'result' && text(next.comparison_id)) {
       return {
-        label: text(next.label) || '결과 보기',
+        label: text(next.label) || t('결과 보기'),
         run: () => onOpenResult({ blockId: row.block_id, comparisonId: text(next.comparison_id), uploadId: text(next.upload_id) || undefined, baselineUploadId: text(next.baseline_upload_id) || undefined }),
       }
     }
     const fallbackCorner = row.corners.find(c => c.comparison_id)
     if (fallbackCorner?.comparison_id) {
-      return { label: '결과 보기', run: () => onOpenResult({ blockId: row.block_id, comparisonId: fallbackCorner.comparison_id! }) }
+      return { label: t('결과 보기'), run: () => onOpenResult({ blockId: row.block_id, comparisonId: fallbackCorner.comparison_id! }) }
     }
     const latestUpload = latestUploadByBlock.get(row.block_id)?.latestUploadId
     if (latestUpload) {
-      return { label: '직접 비교', run: () => onOpenResult({ blockId: row.block_id, uploadId: latestUpload }) }
+      return { label: t('직접 비교'), run: () => onOpenResult({ blockId: row.block_id, uploadId: latestUpload }) }
     }
     return null
   }
@@ -330,24 +335,24 @@ export function TrackingOverview({
 
   function buildRoundExportTable(): ExportTable {
     const columns: ExportColumn[] = [
-      { header: '구분', kind: 'text' },
-      { header: '블록', kind: 'text' },
+      { header: t('구분'), kind: 'text' },
+      { header: t('블록'), kind: 'text' },
       { header: 'Full-chip', kind: 'text' },
-      { header: '비교 기준 범위', kind: 'text' },
-      { header: '기준 NET_VER', kind: 'text' },
-      { header: '기준 ECO', kind: 'text' },
-      { header: '기준 REVISION', kind: 'text' },
-      { header: '현재 NET_VER', kind: 'text' },
-      { header: '현재 ECO', kind: 'text' },
-      { header: '현재 REVISION', kind: 'text' },
-      { header: '코너 진행', kind: 'text' },
-      { header: '대표 전력 (mW)', kind: 'number' },
-      { header: '대표 전력 Δ%', kind: 'percent' },
-      { header: '코너별 Area · Power 요약', kind: 'text' },
-      { header: '이상', kind: 'integer' },
-      { header: '확인', kind: 'integer' },
-      { header: '설명됨', kind: 'integer' },
-      { header: '상태', kind: 'text' },
+      { header: t('비교 기준 범위'), kind: 'text' },
+      { header: t('기준 NET_VER'), kind: 'text' },
+      { header: t('기준 ECO'), kind: 'text' },
+      { header: t('기준 REVISION'), kind: 'text' },
+      { header: t('현재 NET_VER'), kind: 'text' },
+      { header: t('현재 ECO'), kind: 'text' },
+      { header: t('현재 REVISION'), kind: 'text' },
+      { header: t('코너 진행'), kind: 'text' },
+      { header: t('대표 전력 (mW)'), kind: 'number' },
+      { header: t('대표 전력 Δ%'), kind: 'percent' },
+      { header: t('코너별 Area · Power 요약'), kind: 'text' },
+      { header: t('이상'), kind: 'integer' },
+      { header: t('확인'), kind: 'integer' },
+      { header: t('설명됨'), kind: 'integer' },
+      { header: t('상태'), kind: 'text' },
     ]
     const formatCornersSummary = (row: TrackingBlockRow) =>
       row.corners
@@ -368,7 +373,7 @@ export function TrackingOverview({
       const typMwRaw = row.is_full_chip && typ.current_mw != null ? text(typ.current_mw) : ''
       const typDeltaRaw = row.is_full_chip && typ.delta_pct != null ? text(typ.delta_pct) : ''
       return [
-        textCell(carried ? (row.carried_from_net_ver ? `제외 (${row.carried_from_net_ver} 유지)` : '이번 회차 제외') : '대상'),
+        textCell(carried ? (row.carried_from_net_ver ? t('제외 ({{carriedFromNetVer}} 유지)', { carriedFromNetVer: row.carried_from_net_ver }) : t('이번 회차 제외')) : t('대상')),
         textCell(row.block_name),
         textCell(row.is_full_chip ? 'Y' : ''),
         textCell(baseInfo.label),
@@ -393,40 +398,40 @@ export function TrackingOverview({
       ...sortedCarriedBlocks.map(row => mapRow(row, true)),
     ]
     return {
-      sheetName: activeRound ? `${activeRound.net_ver} 현황` : '블록별 현황',
+      sheetName: activeRound ? t('{{netVer}} 현황', { netVer: activeRound.net_ver }) : t('블록별 현황'),
       filenameBase: `area_power_${project.name}_${activeRound?.net_ver || 'status'}`,
       columns,
       rows,
       metaRows: [
-        ['프로젝트', `${project.name} (${currentProcess})`],
-        ['비교 기준', `${baselineName}${baselineProcess ? ` (${baselineProcess})` : ''}`],
-        ['NET_VER 회차', activeRound?.net_ver || '—'],
-        ['마감', [activeRound?.deadline_date, activeRound?.deadline_time].filter(Boolean).join(' ') || '—'],
-        ['진행률', `${completedBlocks} / ${totalBlocks} (${progressPct}%)`],
-        ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+        [t('프로젝트'), `${project.name} (${currentProcess})`],
+        [t('비교 기준'), `${baselineName}${baselineProcess ? ` (${baselineProcess})` : ''}`],
+        [t('NET_VER 회차'), activeRound?.net_ver || '—'],
+        [t('마감'), [activeRound?.deadline_date, activeRound?.deadline_time].filter(Boolean).join(' ') || '—'],
+        [t('진행률'), `${completedBlocks} / ${totalBlocks} (${progressPct}%)`],
+        [t('내보낸 시각'), new Date().toLocaleString(i18n.language)],
       ],
     }
   }
 
   function buildLatestExportTable(): ExportTable {
     const columns: ExportColumn[] = [
-      { header: '블록', kind: 'text' },
+      { header: t('블록'), kind: 'text' },
       { header: 'Full-chip', kind: 'text' },
-      { header: '비교 기준 범위', kind: 'text' },
-      { header: '기준 NET_VER', kind: 'text' },
-      { header: '기준 ECO', kind: 'text' },
-      { header: '기준 REVISION', kind: 'text' },
-      { header: '최신 NET_VER', kind: 'text' },
-      { header: '최신 ECO', kind: 'text' },
-      { header: '최신 REVISION', kind: 'text' },
-      { header: '업로드된 코너 (PVT · PEX)', kind: 'text' },
+      { header: t('비교 기준 범위'), kind: 'text' },
+      { header: t('기준 NET_VER'), kind: 'text' },
+      { header: t('기준 ECO'), kind: 'text' },
+      { header: t('기준 REVISION'), kind: 'text' },
+      { header: t('최신 NET_VER'), kind: 'text' },
+      { header: t('최신 ECO'), kind: 'text' },
+      { header: t('최신 REVISION'), kind: 'text' },
+      { header: t('업로드된 코너 (PVT · PEX)'), kind: 'text' },
     ]
     const rows = sortedProjectBlocks.map(block => {
       const isFc = isProjectTopBlock(project, block)
       const latest = latestUploadByBlock.get(block.area_id || block.id)
       const baseInfo = block.area_id
         ? baselineForBlock(block.area_id, block.name)
-        : { label: '미연결', emptyHint: '', version: null, configured: false }
+        : { label: t('미연결'), emptyHint: '', version: null, configured: false }
       return [
         textCell(block.name),
         textCell(isFc ? 'Y' : ''),
@@ -441,15 +446,15 @@ export function TrackingOverview({
       ]
     })
     return {
-      sheetName: '최신 버전 현황',
+      sheetName: t('최신 버전 현황'),
       filenameBase: `area_power_${project.name}_latest`,
       columns,
       rows,
       metaRows: [
-        ['프로젝트', `${project.name} (${currentProcess})`],
-        ['비교 기준', `${baselineName}${baselineProcess ? ` (${baselineProcess})` : ''}`],
-        ['블록 수', `${sortedProjectBlocks.length}`],
-        ['내보낸 시각', new Date().toLocaleString('ko-KR')],
+        [t('프로젝트'), `${project.name} (${currentProcess})`],
+        [t('비교 기준'), `${baselineName}${baselineProcess ? ` (${baselineProcess})` : ''}`],
+        [t('블록 수'), `${sortedProjectBlocks.length}`],
+        [t('내보낸 시각'), new Date().toLocaleString(i18n.language)],
       ],
     }
   }
@@ -475,7 +480,7 @@ export function TrackingOverview({
       {mailSnapshotError && (
         <div className="notice error" role="alert">
           <span>{mailSnapshotError}</span>
-          <Button variant="outline" size="sm" onClick={() => { setMailSnapshotId(''); onClearMailId() }}>닫기</Button>
+          <Button variant="outline" size="sm" onClick={() => { setMailSnapshotId(''); onClearMailId() }}>{t('닫기')}</Button>
         </div>
       )}
 
@@ -503,13 +508,13 @@ export function TrackingOverview({
       />
 
       {trendPoints.length >= 2 && (
-        <section className="panel" aria-label="NET_VER PPA 추세" style={{ padding: '12px 16px' }}>
+        <section className="panel" aria-label={t('NET_VER PPA 추세')} style={{ padding: '12px 16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
             <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
               <TrendingUp size={15} aria-hidden="true" />
-              NET_VER 추세 ({trendPoints[0].blockName || project.name} · {trendPoints.length}회차)
+              {t('NET_VER 추세 ({{blockName}} · {{count}}회차)', { blockName: trendPoints[0].blockName || project.name, count: trendPoints.length })}
             </strong>
-            <small className="muted">Power (mW) · Logic Area Δ% · 전체 이상 건수</small>
+            <small className="muted">{t('Power (mW) · Logic Area Δ% · 전체 이상 건수')}</small>
           </div>
           <div style={{ display: 'flex', gap: '12px', overflowX: 'auto', alignItems: 'flex-end', paddingBottom: '4px' }}>
             {(() => {
@@ -527,7 +532,7 @@ export function TrackingOverview({
                     </div>
                     <strong>{pt.netVer}</strong>
                     <span className="muted">{pt.areaDeltaPct != null ? `Area ${pt.areaDeltaPct >= 0 ? '+' : ''}${pt.areaDeltaPct.toFixed(1)}%` : ''}</span>
-                    {pt.unexpected > 0 && <span className="verdict-pill is-danger" style={{ fontSize: '10px', padding: '0 5px' }}>이상 {pt.unexpected}</span>}
+                    {pt.unexpected > 0 && <span className="verdict-pill is-danger" style={{ fontSize: '10px', padding: '0 5px' }}>{t('이상 {{unexpected}}', { unexpected: pt.unexpected })}</span>}
                   </div>
                 )
               })
@@ -537,23 +542,23 @@ export function TrackingOverview({
       )}
 
       {loading && !data ? (
-        <p className="muted">프로젝트 현황을 불러오는 중…</p>
+        <p className="muted">{t('프로젝트 현황을 불러오는 중…')}</p>
       ) : activeRound ? (
-        <section className="panel tracking-table-panel" aria-label="블록별 진행 현황">
+        <section className="panel tracking-table-panel" aria-label={t('블록별 진행 현황')}>
           <div className="tracking-table-head">
             <div>
               <h2>
-                <span>{`${activeRound.net_ver} 블록별 현황`}</span>
-                {activeRound.has_post_top_revisions && <Badge value="발송 후 수정" />}
+                <span>{t('{{netVer}} 블록별 현황', { netVer: activeRound.net_ver })}</span>
+                {activeRound.has_post_top_revisions && <Badge value={t('발송 후 수정')} />}
               </h2>
               <small>
-                <CalendarClock size={13} aria-hidden="true" /> 마감 {activeRound.deadline_date || '—'} {activeRound.deadline_time || ''} · 각 블록의 기준 버전, 현재 리비전, 코너별 분석 결과를 확인합니다.
+                <CalendarClock size={13} aria-hidden="true" /> {t('마감 {{deadlineDate}} {{deadlineTime}} · 각 블록의 기준 버전, 현재 리비전, 코너별 분석 결과를 확인합니다.', { deadlineDate: activeRound.deadline_date || '—', deadlineTime: activeRound.deadline_time || '' })}
               </small>
             </div>
             <TableExportActions
               rowCount={sortedRoundBlocks.length + sortedCarriedBlocks.length}
               buildCopyTable={buildRoundExportTable}
-              ariaLabel="블록별 현황 표 복사 및 내보내기"
+              ariaLabel={t('블록별 현황 표 복사 및 내보내기')}
             />
           </div>
           <div className="table-scroll">
@@ -568,12 +573,12 @@ export function TrackingOverview({
               </colgroup>
               <thead>
                 <tr>
-                  <th>블록</th>
-                  <th>비교 기준</th>
-                  <th>현재 버전</th>
-                  <th>코너 진행</th>
-                  <th>Area · Power 요약</th>
-                  <th>상태 · 결과</th>
+                  <th>{t('블록')}</th>
+                  <th>{t('비교 기준')}</th>
+                  <th>{t('현재 버전')}</th>
+                  <th>{t('코너 진행')}</th>
+                  <th>{t('Area · Power 요약')}</th>
+                  <th>{t('상태 · 결과')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -595,7 +600,7 @@ export function TrackingOverview({
                           <strong>{breakableName(row.block_name)}</strong>
                           {row.is_full_chip && <span className="side-tag">Full-chip</span>}
                         </div>
-                        {row.post_top_mail_revised && <div className="tracking-tags"><Badge value="발송 후 수정" /></div>}
+                        {row.post_top_mail_revised && <div className="tracking-tags"><Badge value={t('발송 후 수정')} /></div>}
                       </td>
                       <TrackingVersionCell
                         scopeLabel={baseInfo.label}
@@ -607,7 +612,7 @@ export function TrackingOverview({
                       <TrackingVersionCell
                         scopeLabel={currentScope}
                         version={currentMeta}
-                        emptyHint="리비전 대기"
+                        emptyHint={t('리비전 대기')}
                       />
                       <td>
                         <div className="tracking-corner-chips">
@@ -617,57 +622,57 @@ export function TrackingOverview({
                               type="button"
                               className={`tracking-chip status-${c.status}`}
                               style={{ cursor: 'pointer', border: 'none', font: 'inherit' }}
-                              title={`${c.corner_label} 비교 결과 열기${c.status_reason ? ` · ${c.status_reason}` : ''}`}
+                              title={t('{{cornerLabel}} 비교 결과 열기{{statusReason}}', { cornerLabel: c.corner_label, statusReason: c.status_reason ? ` · ${dataText(c.status_reason)}` : '' })}
                               onClick={() => onOpenResult({ blockId: row.block_id, comparisonId: c.comparison_id!, uploadId: c.upload_id || undefined, baselineUploadId: c.baseline_upload_id || undefined })}
                             >
                               {c.corner_label} · {SLOT_STATE_LABEL[c.status] || c.status}
-                              {c.last_failed_upload ? ' (수정 실패)' : ''}
+                              {c.last_failed_upload ? ` ${t('(수정 실패)')}` : ''}
                             </button>
                           ) : (
-                            <span key={c.corner_id} className={`tracking-chip status-${c.status}`} title={c.status_reason || ''}>
+                            <span key={c.corner_id} className={`tracking-chip status-${c.status}`} title={dataText(c.status_reason) || ''}>
                               {c.corner_label} · {SLOT_STATE_LABEL[c.status] || c.status}
-                              {c.last_failed_upload ? ' (수정 실패)' : ''}
+                              {c.last_failed_upload ? ` ${t('(수정 실패)')}` : ''}
                             </span>
                           ))}
-                          {!row.corners.length && <small className="text-muted">필수 코너 미지정</small>}
+                          {!row.corners.length && <small className="text-muted">{t('필수 코너 미지정')}</small>}
                         </div>
                       </td>
                       <td>
                         <div className="tracking-cell-stack">
                           {row.is_full_chip && typ.current_mw != null && (
                             <div className="tracking-power-line">
-                              대표 전력 <strong>{format(typ.current_mw)} mW</strong>
+                              {t('대표 전력')} <strong>{format(typ.current_mw)} mW</strong>
                               {typ.delta_pct != null && ` (${formatSignedPct(typ.delta_pct)})`}
-                              {target.status === 'exceeded' && <span className="tracking-alert-text"><AlertTriangle size={13} aria-hidden="true" /> 목표 +{format(target.exceeded_mw)} mW 초과</span>}
-                              {target.status === 'met' && <span className="tracking-ok-text"><CheckCircle2 size={13} aria-hidden="true" /> 목표 달성 ({format(target.target_mw)} mW)</span>}
+                              {target.status === 'exceeded' && <span className="tracking-alert-text"><AlertTriangle size={13} aria-hidden="true" /> {t('목표 +{{exceededMw}} mW 초과', { exceededMw: format(target.exceeded_mw) })}</span>}
+                              {target.status === 'met' && <span className="tracking-ok-text"><CheckCircle2 size={13} aria-hidden="true" /> {t('목표 달성 ({{targetMw}} mW)', { targetMw: format(target.target_mw) })}</span>}
                             </div>
                           )}
                           {completedCornerMetrics.length > 0 ? (
                             <CornerMetricsLines corners={completedCornerMetrics} />
                           ) : !row.is_full_chip || typ.current_mw == null ? (
-                            <small className="text-muted">분석 결과 대기</small>
+                            <small className="text-muted">{t('분석 결과 대기')}</small>
                           ) : null}
                           {(unexpected > 0 || needsReview > 0 || expected > 0) && (
                             <div className="tracking-verdict-summary">
-                              {unexpected > 0 && <span className="verdict-pill is-danger">이상 {unexpected}</span>}
-                              {needsReview > 0 && <span className="verdict-pill is-warn">확인 {needsReview}</span>}
-                              {expected > 0 && <span className="verdict-pill is-ok">설명됨 {expected}</span>}
+                              {unexpected > 0 && <span className="verdict-pill is-danger">{t('이상 {{unexpected}}', { unexpected })}</span>}
+                              {needsReview > 0 && <span className="verdict-pill is-warn">{t('확인 {{needsReview}}', { needsReview })}</span>}
+                              {expected > 0 && <span className="verdict-pill is-ok">{t('설명됨 {{expected}}', { expected })}</span>}
                             </div>
                           )}
                         </div>
                       </td>
                       <td>
                         <div className="tracking-status-action">
-                          <span>{row.status_summary}</span>
+                          <span>{dataText(row.status_summary)}</span>
                           <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {rowAction && <Button variant="outline" size="sm" onClick={rowAction.run}>{rowAction.label} →</Button>}
+                            {rowAction && <Button variant="outline" size="sm" onClick={rowAction.run}>{dataText(rowAction.label)} →</Button>}
                             <Button
                               variant="ghost"
                               size="sm"
-                              title="Floorplan 도면에서 이 블록 보기"
+                              title={t('Floorplan 도면에서 이 블록 보기')}
                               onClick={() => openBlockFloorplan(row, row.corners.find(c => c.comparison_id)?.comparison_id)}
                             >
-                              <MapPin size={13} />도면
+                              <MapPin size={13} />{t('도면')}
                             </Button>
                           </div>
                         </div>
@@ -679,7 +684,7 @@ export function TrackingOverview({
                   <>
                     <tr className="tracking-carryover-divider">
                       <td colSpan={6}>
-                        이번 회차 제외 · 이전 NET_VER 유지 ({sortedCarriedBlocks.length}개) — 완료율·마감 판정에는 포함되지 않습니다
+                        {t('이번 회차 제외 · 이전 NET_VER 유지 ({{count}}개) — 완료율·마감 판정에는 포함되지 않습니다', { count: sortedCarriedBlocks.length })}
                       </td>
                     </tr>
                     {sortedCarriedBlocks.map(row => {
@@ -690,7 +695,7 @@ export function TrackingOverview({
                       const completedCornerMetrics = row.corners.filter(c => c.logic_area_delta_pct || c.power_current_mw)
                       const firstComp = row.corners.find(c => c.comparison_id)
                       const keptAction = firstComp?.comparison_id
-                        ? { label: `${keptNet || '이전'} 결과 보기`, run: () => onOpenResult({ blockId: row.block_id, comparisonId: firstComp.comparison_id! }) }
+                        ? { label: t('{{keptNet}} 결과 보기', { keptNet: keptNet || t('이전') }), run: () => onOpenResult({ blockId: row.block_id, comparisonId: firstComp.comparison_id! }) }
                         : null
                       return (
                         <tr key={`carried:${row.block_id}`} className="tracking-row-carried">
@@ -700,7 +705,7 @@ export function TrackingOverview({
                               {row.is_full_chip && <span className="side-tag">Full-chip</span>}
                             </div>
                             <div className="tracking-tags">
-                              <span className="tracking-skip-pill">{keptNet ? `제외 · ${keptNet} 유지` : '이번 회차 제외'}</span>
+                              <span className="tracking-skip-pill">{keptNet ? t('제외 · {{keptNet}} 유지', { keptNet }) : t('이번 회차 제외')}</span>
                             </div>
                           </td>
                           <TrackingVersionCell
@@ -714,7 +719,7 @@ export function TrackingOverview({
                             scopeLabel={currentScope}
                             muted={!currentMeta}
                             version={currentMeta}
-                            emptyHint="이전 추적 이력 없음"
+                            emptyHint={t('이전 추적 이력 없음')}
                           />
                           <td>
                             <div className="tracking-corner-chips">
@@ -722,7 +727,7 @@ export function TrackingOverview({
                                 <span key={c.corner_id} className="tracking-chip">
                                   {c.corner_label} · {SLOT_STATE_LABEL[c.status] || c.status}
                                 </span>
-                              )) : <small className="text-muted">이번 회차 미대상</small>}
+                              )) : <small className="text-muted">{t('이번 회차 미대상')}</small>}
                             </div>
                           </td>
                           <td>
@@ -730,14 +735,14 @@ export function TrackingOverview({
                               {completedCornerMetrics.length > 0 ? (
                                 <CornerMetricsLines corners={completedCornerMetrics} />
                               ) : (
-                                <small className="text-muted">{keptNet ? `${keptNet} 분석 결과 없음` : '이전 이력 없음'}</small>
+                                <small className="text-muted">{keptNet ? t('{{count}} 분석 결과 없음', { count: keptNet }) : t('이전 이력 없음')}</small>
                               )}
                             </div>
                           </td>
                           <td>
                             <div className="tracking-status-action">
-                              <span className="text-muted">{row.status_summary}</span>
-                              {keptAction && <Button variant="ghost" size="sm" onClick={keptAction.run}>{keptAction.label} →</Button>}
+                              <span className="text-muted">{dataText(row.status_summary)}</span>
+                              {keptAction && <Button variant="ghost" size="sm" onClick={keptAction.run}>{dataText(keptAction.label)} →</Button>}
                             </div>
                           </td>
                         </tr>
@@ -750,16 +755,16 @@ export function TrackingOverview({
           </div>
         </section>
       ) : (
-        <section className="panel tracking-table-panel" aria-label="블록별 최신 버전 현황">
+        <section className="panel tracking-table-panel" aria-label={t('블록별 최신 버전 현황')}>
           <div className="tracking-table-head">
             <div>
-              <h2>블록별 최신 버전 현황</h2>
-              <small>각 블록의 비교 기준과 최신 업로드 버전을 확인하고 바로 비교할 수 있습니다.</small>
+              <h2>{t('블록별 최신 버전 현황')}</h2>
+              <small>{t('각 블록의 비교 기준과 최신 업로드 버전을 확인하고 바로 비교할 수 있습니다.')}</small>
             </div>
             <TableExportActions
               rowCount={sortedProjectBlocks.length}
               buildCopyTable={buildLatestExportTable}
-              ariaLabel="최신 버전 현황 표 복사 및 내보내기"
+              ariaLabel={t('최신 버전 현황 표 복사 및 내보내기')}
             />
           </div>
           {sortedProjectBlocks.length > 0 ? (
@@ -774,11 +779,11 @@ export function TrackingOverview({
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>블록</th>
-                    <th>비교 기준</th>
-                    <th>최신 버전</th>
-                    <th>업로드된 코너 (PVT · PEX)</th>
-                    <th>바로가기</th>
+                    <th>{t('블록')}</th>
+                    <th>{t('비교 기준')}</th>
+                    <th>{t('최신 버전')}</th>
+                    <th>{t('업로드된 코너 (PVT · PEX)')}</th>
+                    <th>{t('바로가기')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -788,7 +793,7 @@ export function TrackingOverview({
                     const currentScope = `${project.name} · ${block.name}`
                     const baseInfo = block.area_id
                       ? baselineForBlock(block.area_id, block.name)
-                      : { label: '미연결', emptyHint: '', version: null, configured: false }
+                      : { label: t('미연결'), emptyHint: '', version: null, configured: false }
                     return (
                       <tr key={block.id}>
                         <td>
@@ -808,7 +813,7 @@ export function TrackingOverview({
                           scopeLabel={currentScope}
                           muted={!latest?.version}
                           version={latest?.version || null}
-                          emptyHint="업로드 없음"
+                          emptyHint={t('업로드 없음')}
                         />
                         <td>
                           <div className="tracking-corner-chips is-grid">
@@ -819,19 +824,19 @@ export function TrackingOverview({
                                 ))}
                                 {latest.corners.length > 8 && (
                                   <span className="tracking-chip is-more" title={latest.corners.slice(8).map(corner => corner.label).join('\n')}>
-                                    +{latest.corners.length - 8}개 더
+                                    {t('+{{count}}개 더', { count: latest.corners.length - 8 })}
                                   </span>
                                 )}
                               </>
                             ) : (
-                              <small className="text-muted">CSV 없음</small>
+                              <small className="text-muted">{t('CSV 없음')}</small>
                             )}
                           </div>
                         </td>
                         <td className="tracking-action-cell">
                           {latest?.latestUploadId ? (
                             <Button variant="outline" size="sm" onClick={() => onOpenResult({ blockId: block.area_id || undefined, uploadId: latest.latestUploadId })}>
-                              직접 비교 →
+                              {t('직접 비교 →')}
                             </Button>
                           ) : (
                             <small className="text-muted">—</small>
@@ -844,7 +849,7 @@ export function TrackingOverview({
               </table>
             </div>
           ) : (
-            <p className="muted">이 프로젝트에 등록된 블록이 없습니다.</p>
+            <p className="muted">{t('이 프로젝트에 등록된 블록이 없습니다.')}</p>
           )}
         </section>
       )}

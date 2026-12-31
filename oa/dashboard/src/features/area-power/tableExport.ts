@@ -1,5 +1,6 @@
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { downloadBlob, downloadText } from '@/lib/download'
+import i18n from '@/lib/i18n'
 
 export type ExportColumnKind = 'text' | 'number' | 'percent' | 'integer'
 export type ExportCellTone = 'up' | 'down' | 'muted'
@@ -460,7 +461,7 @@ function buildWorksheetXml(
 export function tableToXlsx(table: ExportTable, now = new Date()): Uint8Array {
   const mainSheetName = sanitizeSheetName(table.sheetName, 'AreaPower')
   const hasMeta = Boolean(table.metaRows && table.metaRows.length > 0)
-  const metaSheetName = mainSheetName === '요약' ? '정보' : '요약'
+  const metaSheetName = mainSheetName === i18n.t('요약') ? i18n.t('정보') : i18n.t('요약')
 
   const sheetOverrides = [
     '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
@@ -512,8 +513,8 @@ export function tableToXlsx(table: ExportTable, now = new Date()): Uint8Array {
 
   if (hasMeta && table.metaRows) {
     const metaColumns: ExportColumn[] = [
-      { header: '항목', kind: 'text' },
-      { header: '내용', kind: 'text' },
+      { header: i18n.t('항목'), kind: 'text' },
+      { header: i18n.t('내용'), kind: 'text' },
     ]
     const metaCells: ExportCell[][] = table.metaRows.map(([k, v]) => [textCell(k), textCell(v)])
     const sheet2Xml = buildWorksheetXml(metaColumns, metaCells, {

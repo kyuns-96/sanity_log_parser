@@ -15,6 +15,8 @@ import {
 } from '../floorplanApi'
 import { KIND_LABELS } from './InspectorPrimitives'
 import type { FloorplanInspectorProps, SandboxEvaluation } from './inspectorTypes'
+import { useTranslation } from 'react-i18next'
+import { dataText } from '@/lib/dataText'
 
 export function InspectorReviewWizardStep({
   inspectorProps,
@@ -45,6 +47,7 @@ export function InspectorReviewWizardStep({
   ahbPasteText: string
   onAhbPasteTextChange: (next: string) => void
 }) {
+  const { t } = useTranslation()
   const {
     scene,
     cellPackStore = null,
@@ -135,10 +138,10 @@ export function InspectorReviewWizardStep({
     <section className="fp-card fp-wiz-step-card">
       <div className="fp-wiz-step-head">
         <span className="fp-wiz-step-kicker">STEP {stepIndex + 1} / {activeItems.length}</span>
-        <h4>{item.title}</h4>
+        <h4>{dataText(item.title)}</h4>
       </div>
 
-      <div className="fp-wiz-verdict-bar" role="group" aria-label="항목 판정">
+      <div className="fp-wiz-verdict-bar" role="group" aria-label={t('항목 판정')}>
         {(['PASS', 'WARN', 'ACTION', 'N/A'] as const).map(opt => (
           <button
             key={opt}
@@ -208,7 +211,7 @@ export function InspectorReviewWizardStep({
               <strong>Target Clock Longest Path · Generated Point</strong>
             </span>
             <span className={`fp-pill ${ctsLongestPaths.length > 0 ? 'is-ok' : ''}`}>
-              {ctsLongestPaths.length}개 표시 중
+              {t('{{count}}개 표시 중', { count: ctsLongestPaths.length })}
             </span>
           </div>
           <CtsTargetClockPickerBody
@@ -258,7 +261,7 @@ export function InspectorReviewWizardStep({
                           key={`${lp.clockId}-${gp.clockId}`}
                           type="button"
                           className="fp-cts-chk-gp-btn"
-                          title={`Generated Point ${gp.clockName} (${gp.xUm.toFixed(1)}, ${gp.yUm.toFixed(1)}) µm 로 이동`}
+                          title={t('Generated Point {{clockName}} ({{xUm}}, {{yUm}}) µm 로 이동', { clockName: gp.clockName, xUm: gp.xUm.toFixed(1), yUm: gp.yUm.toFixed(1) })}
                           onClick={() => onFocusCtsPoint?.(gp.xUm, gp.yUm)}
                         >
                           <Diamond size={10} aria-hidden="true" />
@@ -282,7 +285,7 @@ export function InspectorReviewWizardStep({
             <span>
               <strong>AHB Access SRAM</strong>{' '}
               <span className={`fp-pill ${ahbSramList.length > 0 ? 'is-ok' : 'is-warn'}`}>
-                {ahbSramList.length}개
+                {t('{{count}}개', { count: ahbSramList.length })}
               </span>
             </span>
             {onHighlightAhbOnCanvasChange && (
@@ -293,7 +296,7 @@ export function InspectorReviewWizardStep({
                 disabled={ahbSramList.length === 0}
                 onClick={() => onHighlightAhbOnCanvasChange(!highlightAhbOnCanvas)}
               >
-                외곽선 강조
+                {t('외곽선 강조')}
               </button>
             )}
           </div>
@@ -301,7 +304,7 @@ export function InspectorReviewWizardStep({
             <div className="fp-dp-row">
               <select
                 value=""
-                aria-label="AHB Access 필요 SRAM 선택 추가"
+                aria-label={t('AHB Access 필요 SRAM 선택 추가')}
                 onChange={e => {
                   const inst = e.target.value
                   if (!inst) return
@@ -309,7 +312,7 @@ export function InspectorReviewWizardStep({
                   onAhbSramListChange([...ahbSramList, { inst_name: inst, master: m?.master || '', note: '' }])
                 }}
               >
-                <option value="">+ SRAM / Macro 추가…</option>
+                <option value="">{t('+ SRAM / Macro 추가…')}</option>
                 {candidateMacros.map(m => (
                   <option key={m.inst_name} value={m.inst_name}>
                     [{KIND_LABELS[m.kind]}] {m.inst_name}
@@ -321,7 +324,7 @@ export function InspectorReviewWizardStep({
                 className="fp-chk-cap-btn"
                 onClick={() => onAhbPasteOpenChange(open => !open)}
               >
-                {ahbPasteOpen ? '닫기' : '붙여넣기'}
+                {ahbPasteOpen ? t('닫기') : t('붙여넣기')}
               </button>
             </div>
           )}
@@ -331,14 +334,14 @@ export function InspectorReviewWizardStep({
               className="fp-link-btn"
               onClick={() => onAhbSramListChange([...ahbSramList, ...attrDetectedAhb])}
             >
-              + 감지된 AHB SRAM {attrDetectedAhb.length}개 불러오기
+              {t('+ 감지된 AHB SRAM {{count}}개 불러오기', { count: attrDetectedAhb.length })}
             </button>
           )}
           {canWrite && ahbPasteOpen && (
             <div className="fp-ahb-paste">
               <textarea
                 rows={2}
-                placeholder="SRAM 인스턴스명 (줄바꿈/쉼표 구분)"
+                placeholder={t('SRAM 인스턴스명 (줄바꿈/쉼표 구분)')}
                 value={ahbPasteText}
                 onChange={e => onAhbPasteTextChange(e.target.value)}
               />
@@ -362,7 +365,7 @@ export function InspectorReviewWizardStep({
                   onAhbPasteOpenChange(false)
                 }}
               >
-                <Plus size={12} />반영
+                <Plus size={12} />{t('반영')}
               </Button>
             </div>
           )}
@@ -382,12 +385,12 @@ export function InspectorReviewWizardStep({
                       >
                         <code>{entry.inst_name}</code>
                       </button>
-                      {!hit && <span className="fp-pill is-warn">미매칭</span>}
+                      {!hit && <span className="fp-pill is-warn">{t('미매칭')}</span>}
                       {canWrite && (
                         <button
                           type="button"
                           className="fp-icon-btn"
-                          aria-label={`${entry.inst_name} 삭제`}
+                          aria-label={t('{{label}} 삭제', { label: entry.inst_name })}
                           onClick={() => onAhbSramListChange(ahbSramList.filter((_, i) => i !== eIdx))}
                         >
                           <X size={12} />
@@ -415,19 +418,19 @@ export function InspectorReviewWizardStep({
                     onClick={() => {
                       if (!onSelectChecklistView || selected) return
                       if (onScheduleViewTransition) {
-                        onScheduleViewTransition(`체크리스트 #${stepIndex + 1} 뷰 ${vIdx + 1} 불러오는 중…`, () => onSelectChecklistView(item.id, vw.id, stepIndex + 1, item.title))
+                        onScheduleViewTransition(t('체크리스트 #{{stepIndex}} 뷰 {{vIdx}} 불러오는 중…', { stepIndex: stepIndex + 1, vIdx: vIdx + 1 }), () => onSelectChecklistView(item.id, vw.id, stepIndex + 1, item.title))
                       } else {
                         onSelectChecklistView(item.id, vw.id, stepIndex + 1, item.title)
                       }
                     }}
                   >
-                    뷰 {vIdx + 1}
+                    {t('뷰 {{vIdx}}', { vIdx: vIdx + 1 })}
                   </button>
                   {itemViews.length > 1 && canWrite && onRemoveChecklistView && (
                     <button
                       type="button"
                       className="fp-view-chip-x"
-                      aria-label={`뷰 ${vIdx + 1} 삭제`}
+                      aria-label={t('뷰 {{vIdx}} 삭제', { vIdx: vIdx + 1 })}
                       onClick={() => onRemoveChecklistView(item.id, vw.id)}
                     >
                       <X size={10} />
@@ -442,15 +445,15 @@ export function InspectorReviewWizardStep({
                 className="fp-view-add-btn"
                 onClick={() => onAddChecklistView(item.id, stepIndex + 1, item.title)}
               >
-                <Plus size={11} />뷰
+                <Plus size={11} />{t('뷰')}
               </button>
             )}
             {onResetChecklistView && (
               <button
                 type="button"
                 className="fp-icon-btn"
-                title="뷰 초기화"
-                aria-label="뷰 초기화"
+                title={t('뷰 초기화')}
+                aria-label={t('뷰 초기화')}
                 onClick={() => onResetChecklistView(item.id, activeViewObj.id, stepIndex + 1, item.title)}
               >
                 <RotateCcw size={11} />
@@ -463,15 +466,15 @@ export function InspectorReviewWizardStep({
                 checked={included}
                 onChange={e => onUpdateChecklistItem(item, { include_in_export: e.target.checked })}
               />
-              <span>포함</span>
+              <span>{t('포함')}</span>
             </label>
           </div>
           <input
             type="text"
             className="fp-wiz-caption-in"
             disabled={!canWrite}
-            aria-label="스크린샷 제목"
-            placeholder="스크린샷 제목"
+            aria-label={t('스크린샷 제목')}
+            placeholder={t('스크린샷 제목')}
             value={activeViewObj.caption}
             onChange={e => onUpdateChecklistViewCaption?.(item.id, activeViewObj.id, e.target.value)}
           />
@@ -482,7 +485,7 @@ export function InspectorReviewWizardStep({
         rows={2}
         className="fp-wiz-memo"
         disabled={!canWrite}
-        placeholder="검토 메모 · 요청 사항"
+        placeholder={t('검토 메모 · 요청 사항')}
         value={cur?.comment || ''}
         onChange={e => onUpdateChecklistItem(item, { comment: e.target.value })}
       />
@@ -494,13 +497,13 @@ export function InspectorReviewWizardStep({
           disabled={stepIndex === 0}
           onClick={() => onGoToStep(Math.max(0, stepIndex - 1))}
         >
-          <ChevronLeft size={13} />이전
+          <ChevronLeft size={13} />{t('이전')}
         </Button>
         <Button
           size="sm"
           onClick={() => onGoToStep(isLast ? 'summary' : stepIndex + 1)}
         >
-          {isLast ? '요약 · 내보내기' : `다음 (${stepIndex + 2}번)`}
+          {isLast ? t('요약 · 내보내기') : t('다음 ({{count}}번)', { count: stepIndex + 2 })}
           <ChevronRight size={13} />
         </Button>
       </div>

@@ -2,6 +2,7 @@ import type { ProcessDefinition } from '@/features/access/accessApi'
 import { object, type Upload } from './api'
 import type { BrowserRow, HierarchyItem } from './HierarchyBrowser'
 import { display, divide, fraction, multiply, parseDecimal, subtract, type Fraction } from './fraction'
+import i18n from '@/lib/i18n'
 
 type Basis = { factor: Fraction | null; note: string }
 export type GateBases = { baseline: Basis; current: Basis }
@@ -28,7 +29,7 @@ const squareMicrometres = new Map<string, Fraction>([
 const UNKNOWN_UNITS = new Set(['', 'unknown', 'unconfirmed', 'none', 'null', 'na', 'n/a', '-'])
 
 export function gateBasis(upload: Upload | undefined, process: string | null | undefined, definitions: ProcessDefinition[]): Basis {
-  if (!upload) return { factor: null, note: '실행 미선택' }
+  if (!upload) return { factor: null, note: i18n.t('실행 미선택') }
   const procName = (process || '').trim()
   const definition = procName
     ? (definitions.find(item => item.name === procName)
@@ -39,12 +40,12 @@ export function gateBasis(upload: Upload | undefined, process: string | null | u
   const reported = UNKNOWN_UNITS.has(rawReported.toLowerCase()) ? '' : rawReported
   const unit = (reported || 'um2').normalize('NFKC').toLowerCase().replace(/μ/g, 'u').replace(/[\s^_-]/g, '')
   const scale = squareMicrometres.get(unit)
-  const notes = [procName || '프로젝트 공정 미지정']
+  const notes = [procName || i18n.t('프로젝트 공정 미지정')]
   if (definition && unitArea && unitArea.n > 0n) notes.push(`NAND2_D1 ${definition.unit_area} µm²`)
-  else if (procName) notes.push('Unit area 미등록')
-  if (!reported || unit === 'um2') notes.push('Area 단위 µm²')
-  else if (!scale) notes.push(`Area 단위 ${reported} 환산 불가`)
-  else notes.push(`원본 Area 단위 ${reported}`)
+  else if (procName) notes.push(i18n.t('Unit area 미등록'))
+  if (!reported || unit === 'um2') notes.push(i18n.t('Area 단위 µm²'))
+  else if (!scale) notes.push(i18n.t('Area 단위 {{reported}} 환산 불가', { reported }))
+  else notes.push(i18n.t('원본 Area 단위 {{reported}}', { reported }))
   const factor = scale && unitArea && unitArea.n > 0n ? divide(scale, unitArea) : null
   return { factor, note: notes.join(' · ') }
 }
@@ -73,7 +74,7 @@ export function gateCountRow(row: BrowserRow, bases: GateBases): BrowserRow {
     const relative = delta && before?.n && value.relative_change_pct != null ? divide(multiply(delta, fraction(100n)), before) : null
     const missing = (value.baseline != null && !before) || (value.current != null && !after)
     metrics[key] = { ...value, baseline: display(before), current: display(after), delta: display(delta), relative_change_pct: display(relative),
-      ...(missing && { comparability: 'unavailable', reason: 'Gate Count 환산 기준 없음' }) }
+      ...(missing && { comparability: 'unavailable', reason: i18n.t('Gate Count 환산 기준 없음') }) }
   }
   return { ...row, baseline, current, result: { ...row.result, metrics } }
 }

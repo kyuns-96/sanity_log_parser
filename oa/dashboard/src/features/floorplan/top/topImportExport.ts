@@ -20,6 +20,7 @@ import {
   type TopSubblockBundle,
   type TopSubblockEntry,
 } from './topCollisionAndEndpoints'
+import i18n from '@/lib/i18n'
 
 export type UtilSeverity = 'empty' | 'low' | 'ok' | 'warn' | 'critical' | 'overflow'
 
@@ -110,25 +111,25 @@ export function computeSubblockUtil(
 
   const target = sb.target_util_pct ?? planTargetUtilPct
   let severity: UtilSeverity = 'empty'
-  let statusLabel = '면적 미입력'
+  let statusLabel = i18n.t('면적 미입력')
   if (stdAreaUm2 === 0 && macroAreaUm2 === 0) {
     severity = 'empty'
-    statusLabel = '면적 미입력'
+    statusLabel = i18n.t('면적 미입력')
   } else if (availStdAreaUm2 <= 0 || (stdUtilPct !== null && stdUtilPct > 100)) {
     severity = 'overflow'
-    statusLabel = availStdAreaUm2 <= 0 ? 'Macro 면적 초과' : '100% 초과'
+    statusLabel = availStdAreaUm2 <= 0 ? i18n.t('Macro 면적 초과') : i18n.t('100% 초과')
   } else if (stdUtilPct !== null && stdUtilPct > Math.max(85, target + 12)) {
     severity = 'critical'
-    statusLabel = '과밀 위험'
+    statusLabel = i18n.t('과밀 위험')
   } else if (stdUtilPct !== null && stdUtilPct > Math.max(75, target + 5)) {
     severity = 'warn'
-    statusLabel = '주의'
+    statusLabel = i18n.t('주의')
   } else if (stdUtilPct !== null && stdUtilPct < Math.max(40, target - 20)) {
     severity = 'low'
-    statusLabel = '여유 과다'
+    statusLabel = i18n.t('여유 과다')
   } else {
     severity = 'ok'
-    statusLabel = '적정'
+    statusLabel = i18n.t('적정')
   }
 
   return {
@@ -248,7 +249,7 @@ export function parseTopBusCsv(
     const cols = line.split(/[,\t]+/).map(c => c.trim())
     if (idx === 0 && /bus/i.test(cols[0]) && /src|from/i.test(cols.join(' '))) return
     if (cols.length < 3) {
-      errors.push(`줄 ${idx + 1}: 최소 3열(bus_name, src, dst) 필요`)
+      errors.push(i18n.t('줄 {{idx}}: 최소 3열(bus_name, src, dst) 필요', { idx: idx + 1 }))
       return
     }
     const busName = cols[0]
@@ -278,11 +279,11 @@ export function parseTopBusCsv(
     const src = validInsts.get(rawSrc.toLowerCase())
     const dst = validInsts.get(rawDst.toLowerCase())
     if (!src || !dst) {
-      errors.push(`줄 ${idx + 1}: 블록을 찾을 수 없음 (${!src ? rawSrc : ''}${!src && !dst ? ', ' : ''}${!dst ? rawDst : ''})`)
+      errors.push(i18n.t('줄 {{idx}}: 블록을 찾을 수 없음 ({{rawSrc}}{{dst}}{{rawDst}})', { idx: idx + 1, rawSrc: !src ? rawSrc : '', dst: !src && !dst ? ', ' : '', rawDst: !dst ? rawDst : '' }))
       return
     }
     if (src === dst) {
-      errors.push(`줄 ${idx + 1}: 출발/도착 블록이 동일함 (${src})`)
+      errors.push(i18n.t('줄 {{idx}}: 출발/도착 블록이 동일함 ({{src}})', { idx: idx + 1, src }))
       return
     }
     const bits = clamp(Number(rawBits) || 32, 1, 200000)
@@ -660,8 +661,8 @@ export function buildBlankTopPlan(
 
   return {
     base_fp_version_id: null,
-    title: `${projectName || 'SOC_TOP'} 초기 TOP What-if`,
-    note: 'DEF 업로드 전 백지 TOP Floorplan 계획',
+    title: i18n.t('{{count}} 초기 TOP What-if', { count: projectName || 'SOC_TOP' }),
+    note: i18n.t('DEF 업로드 전 백지 TOP Floorplan 계획'),
     die_width_um: dieW,
     die_height_um: dieH,
     die_polygon: [[0, 0], [dieW, 0], [dieW, dieH], [0, dieH]],

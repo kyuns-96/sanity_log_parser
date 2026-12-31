@@ -24,6 +24,7 @@ import {
   type FlowStepMode,
   type ResolvedMermaidNode,
 } from './mermaidDataPath'
+import { useTranslation } from 'react-i18next'
 
 export interface MermaidDataPathPanelProps {
   scene: FloorplanScene | null
@@ -61,10 +62,11 @@ function ReviewRow({ item, canWrite, onFocus, onAccept, onMap }: {
   /** Returns why the name cannot be used, or null once it is. */
   onMap: (name: string) => string | null
 }) {
+  const { t } = useTranslation()
   const { node, layers, takenBy } = item
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState('')
-  const [problem, setProblem] = useState(takenBy ? `블록이 이미 '${takenBy}'에 연결됨` : null)
+  const [problem, setProblem] = useState(takenBy ? t('블록이 이미 \'{{takenBy}}\'에 연결됨', { takenBy }) : null)
   const isGuess = layers.length > 0
   const paths = layers.map(l => l.path)
   const submit = () => {
@@ -75,7 +77,7 @@ function ReviewRow({ item, canWrite, onFocus, onAccept, onMap }: {
   }
   return (
     <div className="fp-dc-mmd-rv-row">
-      <button type="button" className="fp-dc-mmd-rv-name" disabled={!isGuess} title={isGuess ? '도면에서 보기' : node.label} onClick={onFocus}>
+      <button type="button" className="fp-dc-mmd-rv-name" disabled={!isGuess} title={isGuess ? t('도면에서 보기') : node.label} onClick={onFocus}>
         {node.label}
       </button>
       {isGuess && !editing ? (
@@ -83,11 +85,11 @@ function ReviewRow({ item, canWrite, onFocus, onAccept, onMap }: {
           <code className="fp-dc-mmd-rv-path" title={paths.join('\n')}>
             <bdi>{paths[0]}</bdi>
           </code>
-          {paths.length > 1 && <small>외 {paths.length - 1}</small>}
+          {paths.length > 1 && <small>{t('외 {{excludedNameCount}}', { excludedNameCount: paths.length - 1 })}</small>}
           {canWrite && (
             <span className="fp-dc-actions">
-              <button type="button" className="fp-dc-btn" onClick={onAccept}>맞음</button>
-              <button type="button" className="fp-dc-btn is-ghost" onClick={() => setEditing(true)}>변경</button>
+              <button type="button" className="fp-dc-btn" onClick={onAccept}>{t('맞음')}</button>
+              <button type="button" className="fp-dc-btn is-ghost" onClick={() => setEditing(true)}>{t('변경')}</button>
             </span>
           )}
         </>
@@ -96,7 +98,7 @@ function ReviewRow({ item, canWrite, onFocus, onAccept, onMap }: {
           <input
             type="text"
             autoFocus={editing}
-            aria-label={`${node.label} 블록 이름`}
+            aria-label={t('{{label}} 블록 이름', { label: node.label })}
             value={name}
             placeholder={NAME_HINT[node.kind]}
             title={node.patterns.join(', ')}
@@ -106,11 +108,11 @@ function ReviewRow({ item, canWrite, onFocus, onAccept, onMap }: {
               if (e.key === 'Escape') setEditing(false)
             }}
           />
-          <button type="button" className="fp-dc-btn" disabled={!name.trim()} onClick={submit}>연결</button>
+          <button type="button" className="fp-dc-btn" disabled={!name.trim()} onClick={submit}>{t('연결')}</button>
           {problem && <small className="fp-dc-mmd-rv-problem">{problem}</small>}
         </>
       ) : (
-        <small>연결된 블록 없음</small>
+        <small>{t('연결된 블록 없음')}</small>
       )}
     </div>
   )
@@ -131,6 +133,7 @@ export function MermaidDataPathPanel({
   editorOpen,
   onEditorOpenChange,
 }: MermaidDataPathPanelProps) {
+  const { t } = useTranslation()
   const [draft, setDraft] = useState(mermaidSource)
   const [replaceExisting, setReplaceExisting] = useState(true)
   const [edgesExpanded, setEdgesExpanded] = useState(false)
@@ -147,11 +150,11 @@ export function MermaidDataPathPanel({
   const previewText = useDeferredValue(draft)
   const preview = useMemo(
     () => (editorOpen && previewText.trim() ? resolveMermaidToFloorplan(previewText, resolveCtx) : null),
-    [editorOpen, previewText, resolveCtx],
+    [editorOpen, previewText, resolveCtx, t],
   )
   const active = useMemo(
     () => (mermaidSource.trim() ? resolveMermaidToFloorplan(mermaidSource, resolveCtx) : null),
-    [mermaidSource, resolveCtx],
+    [mermaidSource, resolveCtx, t],
   )
 
   const { analysis, detours, markedEdgeIds } = useMemo(() => {
@@ -165,7 +168,7 @@ export function MermaidDataPathPanel({
       regionByPath: new Map((scene?.module_regions || []).map(r => [r.hier_path, r])),
     })))
     return { analysis, detours: detourPlaces(analysis.detours), markedEdgeIds: worstDetourEdgeIds(analysis.detours) }
-  }, [flowEdges, moduleLayers, macros, scene, cellPackStore, cellNamePackStore])
+  }, [flowEdges, moduleLayers, macros, scene, cellPackStore, cellNamePackStore, t])
 
   const { guesses, toReview } = useMemo(() => {
     const placed = new Set(moduleLayers.map(l => l.groupId))
@@ -198,7 +201,7 @@ export function MermaidDataPathPanel({
     const res = resolveMermaidToFloorplan(source, resolveCtx)
     const chosen = res.nodes.filter(n => nodeIds.includes(n.node.id))
     const failed = chosen.find(n => !n.layers.length)
-    if (failed) return failed.takenBy ? `블록이 이미 '${failed.takenBy}'에 연결됨` : '도면에 이 이름의 블록이 없음'
+    if (failed) return failed.takenBy ? t('블록이 이미 \'{{takenBy}}\'에 연결됨', { takenBy: failed.takenBy }) : t('도면에 이 이름의 블록이 없음')
     onApplyMermaidDataPath({
       mermaidSource: source,
       moduleLayers: replaceNodeLayers(moduleLayers, chosen, res.parsed),
@@ -221,21 +224,21 @@ export function MermaidDataPathPanel({
           <div className="fp-dc-mmd-ed-head">
             <span className="fp-dc-mmd-ed-title">
               <GitFork size={12} aria-hidden="true" />
-              Mermaid Data-path 입력
+              {t('Mermaid Data-path 입력')}
             </span>
             <div className="fp-dc-actions">
               <button
                 type="button"
                 className="fp-dc-btn is-ghost"
-                title="현재 도면의 실제 모듈·SRAM·핀 기준 샘플 채우기"
+                title={t('현재 도면의 실제 모듈·SRAM·핀 기준 샘플 채우기')}
                 onClick={() => setDraft(buildStarterMermaidFromScene(resolveCtx))}
               >
-                <Sparkles size={11} aria-hidden="true" />예시 넣기
+                <Sparkles size={11} aria-hidden="true" />{t('예시 넣기')}
               </button>
               <button
                 type="button"
                 className="fp-dc-icon"
-                aria-label="Mermaid 편집기 닫기"
+                aria-label={t('Mermaid 편집기 닫기')}
                 onClick={() => onEditorOpenChange(false)}
               >
                 <X size={12} />
@@ -251,23 +254,18 @@ export function MermaidDataPathPanel({
             value={draft}
             onChange={e => setDraft(e.target.value)}
             placeholder={
-              '설계팀 Mermaid를 그대로 붙여 넣으세요.\n\n' +
-              'flowchart LR\n' +
-              '  IN(("axi_rdata[127:0]"))\n' +
-              '  DMA["u_top.u_dma_rd<br/>(DMA read)"]\n' +
-              '  BUF[("Input SRAM<br/>u_top.u_ibuf")]\n' +
-              '  IN ==>|256b| DMA ==>|256b| BUF'
+              t('설계팀 Mermaid를 그대로 붙여 넣으세요.\n\nflowchart LR\n  IN(("axi_rdata[127:0]"))\n  DMA["u_top.u_dma_rd<br/>(DMA read)"]\n  BUF[("Input SRAM<br/>u_top.u_ibuf")]\n  IN ==>|256b| DMA ==>|256b| BUF')
             }
           />
 
           {preview && (
             <div className="fp-dc-mmd-preview">
               <span className="fp-dc-mmd-stat">
-                노드 <b>{preview.nodes.length}</b> · 연결 <b>{preview.flowEdges.length}</b>
-                {' · '}확정 <b className="is-ok">{preview.mappedCount - preview.guessedNodes.length}</b>
-                {preview.guessedNodes.length > 0 && <> · 추정 <b className="is-warn">{preview.guessedNodes.length}</b></>}
-                {preview.unmappedNodes.length > 0 && <> · 미매핑 <b className="is-warn">{preview.unmappedNodes.length}</b></>}
-                {preview.virtualNodes.length > 0 && <> · 그림 전용 <b title="class·점선으로 표시한, 도면에 없는 블록입니다.">{preview.virtualNodes.length}</b></>}
+                {t('노드')} <b>{preview.nodes.length}</b> {t('· 연결')} <b>{preview.flowEdges.length}</b>
+                {t('{{value}}확정', { value: ' · ' })} <b className="is-ok">{preview.mappedCount - preview.guessedNodes.length}</b>
+                {preview.guessedNodes.length > 0 && <> {t('· 추정')} <b className="is-warn">{preview.guessedNodes.length}</b></>}
+                {preview.unmappedNodes.length > 0 && <> {t('· 미매핑')} <b className="is-warn">{preview.unmappedNodes.length}</b></>}
+                {preview.virtualNodes.length > 0 && <> {t('· 그림 전용')} <b title={t('class·점선으로 표시한, 도면에 없는 블록입니다.')}>{preview.virtualNodes.length}</b></>}
               </span>
               {preview.parsed.warnings.map(w => <div key={w} className="fp-dc-mmd-warn-line">{w}</div>)}
             </div>
@@ -280,7 +278,7 @@ export function MermaidDataPathPanel({
                 checked={replaceExisting}
                 onChange={e => setReplaceExisting(e.target.checked)}
               />
-              <span>기존 그룹 교체</span>
+              <span>{t('기존 그룹 교체')}</span>
             </label>
             <div className="fp-dc-actions">
               {hasActiveDag && canWrite && (
@@ -293,7 +291,7 @@ export function MermaidDataPathPanel({
                     onEditorOpenChange(false)
                   }}
                 >
-                  <Trash2 size={11} aria-hidden="true" />DAG 해제
+                  <Trash2 size={11} aria-hidden="true" />{t('DAG 해제')}
                 </button>
               )}
               <button
@@ -302,7 +300,7 @@ export function MermaidDataPathPanel({
                 disabled={!canWrite || !preview || preview.nodes.length === 0}
                 onClick={handleApplyDraft}
               >
-                도면에 적용
+                {t('도면에 적용')}
               </button>
             </div>
           </div>
@@ -314,10 +312,10 @@ export function MermaidDataPathPanel({
       {hasActiveDag && !editorOpen && toReview.length > 0 && (
         <div className="fp-dc-mmd-review">
           <div className="fp-dc-mmd-subhead">
-            <span>확인할 노드 {toReview.length}</span>
+            <span>{t('확인할 노드 {{toReviewCount}}', { toReviewCount: toReview.length })}</span>
             {canWrite && guesses.length > 1 && (
               <button type="button" className="fp-link-btn" onClick={() => acceptGuesses(guesses)}>
-                추정 {guesses.length}개 모두 맞음
+                {t('추정 {{count}}개 모두 맞음', { count: guesses.length })}
               </button>
             )}
           </div>
@@ -339,19 +337,19 @@ export function MermaidDataPathPanel({
       {hasActiveDag && analysis && (
         <div className="fp-dc-mmd-summary">
           <div className="fp-dc-mmd-bar-tools">
-            <span>흐름도 · 연결 {flowEdges.length}</span>
+            <span>{t('흐름도 · 연결 {{flowEdgeCount}}', { flowEdgeCount: flowEdges.length })}</span>
             <div className="fp-dc-actions">
               {!editorOpen && (
                 <button type="button" className="fp-link-btn" onClick={() => onEditorOpenChange(true)}>
-                  편집
+                  {t('편집')}
                 </button>
               )}
               {canWrite && (
                 <button
                   type="button"
                   className="fp-dc-icon is-danger"
-                  title="Mermaid DAG 연결 해제 (그룹은 유지)"
-                  aria-label="Mermaid DAG 연결 해제"
+                  title={t('Mermaid DAG 연결 해제 (그룹은 유지)')}
+                  aria-label={t('Mermaid DAG 연결 해제')}
                   onClick={() => onClearMermaidDataPath({ clearLayers: false })}
                 >
                   <X size={11} />
@@ -363,12 +361,12 @@ export function MermaidDataPathPanel({
           {detours.length > 0 && (
             <div className="fp-dc-mmd-detours">
               <div className="fp-dc-mmd-subhead">
-                <span title="앞뒤 블록 사이에서 배선이 되돌아가는 블록입니다. 누르면 도면과 흐름도에 표시합니다.">
-                  <AlertTriangle size={11} aria-hidden="true" /> 역행 지점 {detours.length}
+                <span title={t('앞뒤 블록 사이에서 배선이 되돌아가는 블록입니다. 누르면 도면과 흐름도에 표시합니다.')}>
+                  <AlertTriangle size={11} aria-hidden="true" /> {t('역행 지점 {{detourCount}}', { detourCount: detours.length })}
                 </span>
                 {detours.length > MAX_DETOUR_ROWS && (
                   <button type="button" className="fp-link-btn" onClick={() => setDetoursExpanded(v => !v)}>
-                    {detoursExpanded ? '접기' : '모두 보기'}
+                    {detoursExpanded ? t('접기') : t('모두 보기')}
                   </button>
                 )}
               </div>
@@ -377,12 +375,12 @@ export function MermaidDataPathPanel({
                   key={viaGroupId}
                   type="button"
                   className="fp-dc-mmd-detour-row"
-                  title={paths.map(d => `${d.fromName} → ${viaName} → ${d.toName}: 직선의 ${d.detourRatio.toFixed(1)}배, +${d.extraUm.toLocaleString()} µm`).join('\n')}
+                  title={paths.map(d => t('{{fromName}} → {{viaName}} → {{toName}}: 직선의 {{detourRatio}}배, +{{extraUm}} µm', { fromName: d.fromName, viaName, toName: d.toName, detourRatio: d.detourRatio.toFixed(1), extraUm: d.extraUm.toLocaleString() })).join('\n')}
                   onClick={() => onFocusModule(`grp:${viaGroupId}`)}
                 >
                   <b>{viaName}</b>
-                  <span>{paths.length > 1 ? `경로 ${paths.length}개` : `${paths[0].fromName} → ${paths[0].toName}`}</span>
-                  <small>{paths.length > 1 && '최대 '}+{paths[0].extraUm.toLocaleString()} µm</small>
+                  <span>{paths.length > 1 ? t('경로 {{count}}개', { count: paths.length }) : `${paths[0].fromName} → ${paths[0].toName}`}</span>
+                  <small>{paths.length > 1 && `${t('최대')} `}+{paths[0].extraUm.toLocaleString()} µm</small>
                 </button>
               ))}
             </div>
@@ -390,10 +388,9 @@ export function MermaidDataPathPanel({
 
           <button type="button" className="fp-dc-mmd-total" aria-expanded={edgesExpanded} onClick={() => setEdgesExpanded(v => !v)}>
             {edgesExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-            <span>전체 연결 {analysis.totalEdges}개</span>
+            <span>{t('전체 연결 {{count}}개', { count: analysis.totalEdges })}</span>
             <small>
-              총 {analysis.totalManhattanUm.toLocaleString()} µm
-              {analysis.criticalManhattanUm < analysis.totalManhattanUm && ` · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm`}
+              {t('총 {{totalManhattanUm}} µm{{criticalManhattanUm}}', { totalManhattanUm: analysis.totalManhattanUm.toLocaleString(), criticalManhattanUm: analysis.criticalManhattanUm < analysis.totalManhattanUm ? ` ${t('· 핵심 {{criticalManhattanUm}} µm', { criticalManhattanUm: analysis.criticalManhattanUm.toLocaleString() })}` : '' })}
             </small>
           </button>
 
@@ -414,7 +411,7 @@ export function MermaidDataPathPanel({
                       {ea.edge.label && <code className="fp-dc-mmd-edge-lbl">{ea.edge.label}</code>}
                     </span>
                     <small>
-                      {ea.manhattanUm !== null ? `${ea.manhattanUm.toLocaleString()} µm` : '미배치'}
+                      {ea.manhattanUm !== null ? `${ea.manhattanUm.toLocaleString()} µm` : t('미배치')}
                     </small>
                   </button>
                 )

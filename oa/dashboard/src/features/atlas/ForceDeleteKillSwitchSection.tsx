@@ -1,6 +1,7 @@
 import { ShieldAlert } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Trans, useTranslation } from 'react-i18next'
 
 export interface ForceDeleteKillSwitchSectionProps {
   killSwitchAllowed: boolean
@@ -33,10 +34,11 @@ export function ForceDeleteKillSwitchSection({
   onReasonChange,
   reasonPlaceholder,
 }: ForceDeleteKillSwitchSectionProps) {
+  const { t } = useTranslation()
   if (!killSwitchAllowed) {
     return (
       <div className="rounded-md border border-border bg-muted/40 p-3 text-xs">
-        서버 설정(<code>ATLAS_DISABLE_FORCE_PROJECT_DELETE</code>)에 의해 강제 삭제(Kill Switch)가 비활성화되어 있습니다.
+        <Trans t={t} i18nKey="서버 설정(<code>ATLAS_DISABLE_FORCE_PROJECT_DELETE</code>)에 의해 강제 삭제(Kill Switch)가 비활성화되어 있습니다." components={{ code: <code /> }} />
       </div>
     )
   }
@@ -56,9 +58,9 @@ export function ForceDeleteKillSwitchSection({
         <div className="space-y-2 text-xs">
           <p className="text-destructive">{warningText}</p>
           <label>
-            확인용 {entityLabel} 이름 (<strong>{targetName}</strong>)
+            {t('확인용 {{entityLabel}} 이름 (', { entityLabel })}<strong>{targetName}</strong>)
             <Input
-              aria-label={`강제 삭제 확인용 ${entityLabel} 이름`}
+              aria-label={t('강제 삭제 확인용 {{entityLabel}} 이름', { entityLabel })}
               value={confirmName}
               disabled={busy}
               placeholder={targetName}
@@ -66,9 +68,9 @@ export function ForceDeleteKillSwitchSection({
             />
           </label>
           <label>
-            강제 삭제 사유 (필수)
+            {t('강제 삭제 사유 (필수)')}
             <Textarea
-              aria-label="강제 삭제 사유"
+              aria-label={t('강제 삭제 사유')}
               value={reason}
               required
               maxLength={1000}

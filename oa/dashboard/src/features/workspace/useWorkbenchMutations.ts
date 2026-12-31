@@ -26,6 +26,7 @@ import {
   type WorkbenchView,
   type WorkspaceSession,
 } from './workspaceApi'
+import { useTranslation } from 'react-i18next'
 
 export interface UseWorkbenchMutationsParams {
   base: string
@@ -172,6 +173,7 @@ export function useWorkbenchMutations({
   load,
   fail,
 }: UseWorkbenchMutationsParams) {
+  const { t } = useTranslation()
   const pending = useRef<{ key: string; id: string } | null>(null)
   const newGroup = useRef<string | null>(null)
 
@@ -250,8 +252,8 @@ export function useWorkbenchMutations({
     }
     if (alive.current) {
       await load()
-      if (current.status === 'COMPLETED') setNotice('전체 로그의 분류 초안을 저장했습니다. 그룹 구성을 확인하고 확정하세요.')
-      if (['FAILED', 'STALE'].includes(current.status)) setError('분류 작업을 완료하지 못했습니다. 실패 범위를 확인하고 명시적으로 이어서 처리하거나 취소하세요. 일부 결과는 확정되지 않았습니다.')
+      if (current.status === 'COMPLETED') setNotice(t('전체 로그의 분류 초안을 저장했습니다. 그룹 구성을 확인하고 확정하세요.'))
+      if (['FAILED', 'STALE'].includes(current.status)) setError(t('분류 작업을 완료하지 못했습니다. 실패 범위를 확인하고 명시적으로 이어서 처리하거나 취소하세요. 일부 결과는 확정되지 않았습니다.'))
     }
   }
 
@@ -305,7 +307,7 @@ export function useWorkbenchMutations({
       const job = await request<CodexJob>(`${base}/clustering/ai`, { csrf: session.csrf, body: { ...command, request_id: pending.current.id } })
       pending.current = null
       await load()
-      if (alive.current && job.status === 'COMPLETED') setNotice('AI 분류 초안을 저장했습니다. 그룹 구성·이름을 검토하고 확정하세요.')
+      if (alive.current && job.status === 'COMPLETED') setNotice(t('AI 분류 초안을 저장했습니다. 그룹 구성·이름을 검토하고 확정하세요.'))
     } catch (value) { fail(value) }
     finally { if (alive.current) { setBusy(false); setAiSubmitting(false) } }
   }
@@ -350,10 +352,10 @@ export function useWorkbenchMutations({
 
   function editGroup(operation: Record<string, unknown>, auditReason = reason, destination?: string) {
     if (dirtyName && operation.kind !== 'RENAME') {
-      setError('그룹 이름 변경을 저장하거나 취소한 뒤 구성을 수정하세요.')
+      setError(t('그룹 이름 변경을 저장하거나 취소한 뒤 구성을 수정하세요.'))
       return
     }
-    void mutate('/clustering/operations', { reason: auditReason, operation }, '그룹 구성과 변경 이력을 저장했습니다. 분류를 다시 확정하세요.', destination)
+    void mutate('/clustering/operations', { reason: auditReason, operation }, t('그룹 구성과 변경 이력을 저장했습니다. 분류를 다시 확정하세요.'), destination)
   }
 
   function selectionMove(id?: string, preview = ''): LogMove {
@@ -368,9 +370,9 @@ export function useWorkbenchMutations({
 
   function moveLogs(move: LogMove, target: string) {
     if (!writable || !data || move.revision !== data.revision || !move.ids.length) return
-    if (dirtyRationale) { setError('작성 중인 그룹 근거를 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return }
-    if (dirtyName) { setError('그룹 이름 변경을 저장하거나 취소한 뒤 로그를 이동하세요.'); return }
-    if (target === move.sourceGroup) { setNotice('현재 그룹입니다. 로그 구성을 유지했습니다.'); return }
+    if (dirtyRationale) { setError(t('작성 중인 그룹 근거를 저장하거나 취소한 뒤 다른 그룹을 선택하세요.')); return }
+    if (dirtyName) { setError(t('그룹 이름 변경을 저장하거나 취소한 뒤 로그를 이동하세요.')); return }
+    if (target === move.sourceGroup) { setNotice(t('현재 그룹입니다. 로그 구성을 유지했습니다.')); return }
     if (target === NEW_LOG_GROUP) {
       setSplitMove(move); setNewName(''); setEditReason(reason); setEditor('split'); return
     }
@@ -378,7 +380,7 @@ export function useWorkbenchMutations({
     if (!destination) return
     editGroup(
       { kind: 'MOVE', record_ids: move.ids, destination_id: target },
-      reason.trim() || `사용자가 로그 ${n(move.ids.length)}건을 “${destination.label}” 그룹으로 이동했습니다.`,
+      reason.trim() || t('사용자가 로그 {{count}}건을 “{{label}}” 그룹으로 이동했습니다.', { count: n(move.ids.length), label: destination.label }),
       target,
     )
   }
@@ -394,20 +396,20 @@ export function useWorkbenchMutations({
     if (editor === 'rename') {
       editGroup(
         { kind: 'RENAME', destination_id: groupId, label: groupName },
-        editReason.trim() || `사용자가 그룹 이름을 “${groupName}”(으)로 변경했습니다.`,
+        editReason.trim() || t('사용자가 그룹 이름을 “{{groupName}}”(으)로 변경했습니다.', { groupName }),
         groupId,
       )
     } else if (editor === 'merge') {
       editGroup(
         { kind: 'MERGE', group_ids: [...selectedGroups.keys()], destination_id: mergeDestination },
-        editReason.trim() || `사용자가 ${n(selectedGroups.size)}개 그룹의 로그 ${n(mergeRecordCount)}건을 “${selectedGroups.get(mergeDestination)?.label}” 그룹으로 병합했습니다.`,
+        editReason.trim() || t('사용자가 {{selectedGroupCount}}개 그룹의 로그 {{mergeRecordCount}}건을 “{{label}}” 그룹으로 병합했습니다.', { selectedGroupCount: n(selectedGroups.size), mergeRecordCount: n(mergeRecordCount), label: selectedGroups.get(mergeDestination)?.label }),
         mergeDestination,
       )
     } else if (splitMove && splitMove.revision === data.revision) {
       const id = (newGroup.current ||= `manual-${crypto.randomUUID()}`)
       editGroup(
         { kind: 'MOVE', record_ids: splitMove.ids, new_group_id: id, label: newName },
-        editReason.trim() || `사용자가 로그 ${n(splitMove.ids.length)}건을 새 그룹 “${newName}”(으)로 분리했습니다.`,
+        editReason.trim() || t('사용자가 로그 {{count}}건을 새 그룹 “{{newName}}”(으)로 분리했습니다.', { count: n(splitMove.ids.length), newName }),
         id,
       )
     }
@@ -419,7 +421,7 @@ export function useWorkbenchMutations({
     if (!historyEvent && all && all.revision === data.revision && all.total <= all.items.length) {
       const items = all.items.filter(g => ['PENDING', 'STALE', 'DEFER'].includes(g.status))
       if (!items.length) {
-        setNotice('현재 분류의 모든 그룹 판정을 확정했습니다.')
+        setNotice(t('현재 분류의 모든 그룹 판정을 확정했습니다.'))
         return
       }
       const currentIdx = items.findIndex(group => group.id === groupId)
@@ -428,14 +430,14 @@ export function useWorkbenchMutations({
       setFilter('UNREVIEWED')
       setGroupOffset(0)
       setGroupId(next.id)
-      setNotice(items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다.' : '다음 미검토·보류·재검토 그룹을 선택했습니다.')
+      setNotice(items.length === 1 && next.id === groupId ? t('현재 그룹이 마지막 미검토 대상입니다.') : t('다음 미검토·보류·재검토 그룹을 선택했습니다.'))
       return
     }
     setGroupNavigating(true)
     try {
       const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&status=UNREVIEWED&limit=100`)
       if (!value.items.length) {
-        setNotice('현재 분류의 모든 그룹 판정을 확정했습니다.')
+        setNotice(t('현재 분류의 모든 그룹 판정을 확정했습니다.'))
         return
       }
       const currentIdx = value.items.findIndex(group => group.id === groupId)
@@ -444,7 +446,7 @@ export function useWorkbenchMutations({
       setFilter('UNREVIEWED')
       setGroupOffset(0)
       setGroupId(next.id)
-      setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다.' : '다음 미검토·보류·재검토 그룹을 선택했습니다.')
+      setNotice(value.items.length === 1 && next.id === groupId ? t('현재 그룹이 마지막 미검토 대상입니다.') : t('다음 미검토·보류·재검토 그룹을 선택했습니다.'))
     } catch (value) { fail(value) }
     finally { if (alive.current) setGroupNavigating(false) }
   }
@@ -455,13 +457,13 @@ export function useWorkbenchMutations({
     if (!historyEvent && all && all.revision === data.revision && all.total <= all.items.length) {
       const items = all.items.filter(g => g.rationale.status !== 'CONFIRMED')
       if (!items.length) {
-        setNotice('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.')
+        setNotice(t('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.'))
         return
       }
       const currentIdx = items.findIndex(group => group.id === groupId)
       const next = currentIdx >= 0 ? items[(currentIdx + 1) % items.length] : items[0]
       if (next.id !== groupId) setMember(null)
-      setNotice(items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
+      setNotice(items.length === 1 && next.id === groupId ? t('현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.') : t('다음 미검토 그룹을 선택했습니다.'))
       setRationaleFilter('UNRESOLVED'); setGroupSearch('')
       setGroupOffset(0)
       setGroupId(next.id)
@@ -471,13 +473,13 @@ export function useWorkbenchMutations({
     try {
       const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&rationale_status=UNRESOLVED&limit=100`)
       if (!value.items.length) {
-        setNotice('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.')
+        setNotice(t('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.'))
         return
       }
       const currentIdx = value.items.findIndex(group => group.id === groupId)
       const next = currentIdx >= 0 ? value.items[(currentIdx + 1) % value.items.length] : value.items[0]
       if (next.id !== groupId) setMember(null)
-      setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
+      setNotice(value.items.length === 1 && next.id === groupId ? t('현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.') : t('다음 미검토 그룹을 선택했습니다.'))
       setRationaleFilter('UNRESOLVED'); setGroupSearch('')
       setGroupOffset(0)
       setGroupId(next.id)
@@ -505,7 +507,7 @@ export function useWorkbenchMutations({
       await request(`/ai/jobs/${job.id}/${action}`, { csrf: session.csrf, body })
       resetPoll(job.id)
       await load()
-      if (alive.current) setNotice(action === 'cancel' ? 'AI 분류 작업 취소를 요청했습니다.' : '중단 지점부터 AI 분류를 재개했습니다.')
+      if (alive.current) setNotice(action === 'cancel' ? t('AI 분류 작업 취소를 요청했습니다.') : t('중단 지점부터 AI 분류를 재개했습니다.'))
     } catch (value) { fail(value) }
     finally { if (alive.current) setBusy(false) }
   }
@@ -526,7 +528,7 @@ export function useWorkbenchMutations({
       })
       await load()
       if (alive.current) {
-        setNotice(`미판정 그룹 ${n(result.queued_count)}건의 AI 판정을 일괄 등록했습니다.${result.skipped_count ? ` (건너뜀 ${n(result.skipped_count)}건)` : ''}${result.error_count ? ` (오류 ${n(result.error_count)}건)` : ''}`)
+        setNotice(t('미판정 그룹 {{count}}건의 AI 판정을 일괄 등록했습니다.{{skippedCount}}{{errorCount}}', { count: n(result.queued_count), skippedCount: result.skipped_count ? ` ${t('(건너뜀 {{count}}건)', { count: n(result.skipped_count) })}` : '', errorCount: result.error_count ? ` ${t('(오류 {{count}}건)', { count: n(result.error_count) })}` : '' }))
       }
     } catch (value) { fail(value) }
     finally { if (alive.current) setBulkBusy('') }
@@ -550,8 +552,8 @@ export function useWorkbenchMutations({
       setRefresh(v => v + 1)
       if (alive.current) {
         setNotice(result.adopted_count
-          ? `유효한 AI 판정 제안 ${n(result.adopted_count)}건을 일괄 채택·확정했습니다.${registerEvidence ? ' (AI 참고 근거 함께 등록)' : ''}`
-          : '일괄 채택할 수 있는 대기 중 AI 제안(PASS/FAIL)이 없습니다.')
+          ? t('유효한 AI 판정 제안 {{count}}건을 일괄 채택·확정했습니다.{{registerEvidence}}', { count: n(result.adopted_count), registerEvidence: registerEvidence ? ` ${t('(AI 참고 근거 함께 등록)')}` : '' })
+          : t('일괄 채택할 수 있는 대기 중 AI 제안(PASS/FAIL)이 없습니다.'))
       }
     } catch (value) { fail(value) }
     finally { if (alive.current) setBulkBusy('') }
@@ -577,8 +579,8 @@ export function useWorkbenchMutations({
       setRefresh(v => v + 1)
       if (alive.current) {
         setNotice(result.saved_count
-          ? `선택한 ${n(result.saved_count)}개 그룹을 ${input.conclusion}(으)로 동시 확정했습니다.${result.skipped_count ? ` (건너뜀 ${n(result.skipped_count)}건)` : ''}`
-          : `확정할 수 있는 대상 그룹이 없습니다.${result.skipped_count ? ` (건너뜀 ${n(result.skipped_count)}건)` : ''}`)
+          ? t('선택한 {{count}}개 그룹을 {{conclusion}}(으)로 동시 확정했습니다.{{skippedCount}}', { count: n(result.saved_count), conclusion: input.conclusion, skippedCount: result.skipped_count ? ` ${t('(건너뜀 {{count}}건)', { count: n(result.skipped_count) })}` : '' })
+          : t('확정할 수 있는 대상 그룹이 없습니다.{{skippedCount}}', { skippedCount: result.skipped_count ? ` ${t('(건너뜀 {{count}}건)', { count: n(result.skipped_count) })}` : '' }))
       }
       return result.saved_count > 0
     } catch (value) { fail(value); return false }
@@ -606,9 +608,7 @@ export function useWorkbenchMutations({
         }
         const co = result.triage_stats.carry_over_groups
         setNotice(
-          `즉시 자동 정리 완료: 로그 ${n(result.triage_stats.total_records)}건 → ${n(result.triage_stats.group_count)}개 그룹`
-          + (co ? ` (이전 ECO 자동 매칭 ${n(co)}그룹 · ${n(result.triage_stats.carry_over_records)}건)` : '')
-          + (result.auto_confirmed ? '. 자동 확정되어 바로 판정을 시작할 수 있습니다.' : '. 구성을 확인한 뒤 확정하세요.'),
+          t('즉시 자동 정리 완료: 로그 {{totalRecords}}건 → {{groupCount}}개 그룹{{value}}{{autoConfirmed}}', { totalRecords: n(result.triage_stats.total_records), groupCount: n(result.triage_stats.group_count), value: co ? ` ${t('(이전 ECO 자동 매칭 {{value}}그룹 · {{count}}건)', { value: n(co), count: n(result.triage_stats.carry_over_records) })}` : '', autoConfirmed: result.auto_confirmed ? t('. 자동 확정되어 바로 판정을 시작할 수 있습니다.') : t('. 구성을 확인한 뒤 확정하세요.') }),
         )
       }
     } catch (value) { fail(value) }
@@ -638,9 +638,7 @@ export function useWorkbenchMutations({
         }
         const m = result.profile_meta
         setNotice(
-          `프로파일 AI 분류 완료: 로그 ${n(m.total_records)}건 → ${n(m.group_count)}개 그룹 (AI 호출 ${n(m.ai_calls)}회 · AI 규칙 ${n(m.ai_rules)}개`
-          + (m.carry_over_groups ? ` · 이전 ECO ${n(m.carry_over_groups)}그룹` : '')
-          + `).${result.auto_confirmed ? ' 자동 확정되어 바로 판정을 시작할 수 있습니다.' : ' 구성을 확인한 뒤 확정하세요.'}`,
+          t('프로파일 AI 분류 완료: 로그 {{totalRecords}}건 → {{groupCount}}개 그룹 (AI 호출 {{aiCalls}}회 · AI 규칙 {{aiRules}}개{{carryOverGroups}}).{{autoConfirmed}}', { totalRecords: n(m.total_records), groupCount: n(m.group_count), aiCalls: n(m.ai_calls), aiRules: n(m.ai_rules), carryOverGroups: m.carry_over_groups ? ` ${t('· 이전 ECO {{carryOverGroups}}그룹', { carryOverGroups: n(m.carry_over_groups) })}` : '', autoConfirmed: result.auto_confirmed ? ` ${t('자동 확정되어 바로 판정을 시작할 수 있습니다.')}` : ` ${t('구성을 확인한 뒤 확정하세요.')}` }),
         )
       }
     } catch (value) { fail(value) }
@@ -668,8 +666,8 @@ export function useWorkbenchMutations({
         const baseName = [result.baseline.net_ver || result.baseline.version_id, result.baseline.revision, result.baseline.eco].filter(Boolean).join('/')
         setNotice(
           result.carried_count > 0
-            ? `이전 버전(${baseName})의 동일 PASS 판정 ${n(result.carried_count)}개 그룹(${n(result.carried_records)}건)을 일괄 승계·확정했습니다.${result.skipped_count ? ` (건너뜀 ${n(result.skipped_count)}건)` : ''}`
-            : `승계할 미판정 PASS 그룹이 없습니다.${result.skipped_count ? ` (이미 판정되었거나 신규/혼합 그룹 ${n(result.skipped_count)}건 건너뜀)` : ''}`,
+            ? t('이전 버전({{baseName}})의 동일 PASS 판정 {{carriedCount}}개 그룹({{carriedRecords}}건)을 일괄 승계·확정했습니다.{{skippedCount}}', { baseName, carriedCount: n(result.carried_count), carriedRecords: n(result.carried_records), skippedCount: result.skipped_count ? ` ${t('(건너뜀 {{count}}건)', { count: n(result.skipped_count) })}` : '' })
+            : t('승계할 미판정 PASS 그룹이 없습니다.{{skippedCount}}', { skippedCount: result.skipped_count ? ` ${t('(이미 판정되었거나 신규/혼합 그룹 {{count}}건 건너뜀)', { count: n(result.skipped_count) })}` : '' }),
         )
       }
     } catch (value) { fail(value) }
@@ -695,7 +693,7 @@ export function useWorkbenchMutations({
         body: {
           expected_revision: data.revision,
           request_id: crypto.randomUUID(),
-          reason: `구성 증명서 분포(${req.kind}: ${req.label}) 일치 로그 ${n(req.count)}건을 새 그룹으로 분리`,
+          reason: t('구성 증명서 분포({{kind}}: {{label}}) 일치 로그 {{count}}건을 새 그룹으로 분리', { kind: req.kind, label: req.label, count: n(req.count) }),
           source_group_id: groupId,
           ...filterPayload,
           new_group_id: newId,
@@ -707,8 +705,7 @@ export function useWorkbenchMutations({
       if (alive.current) {
         setGroupId(newId)
         setNotice(
-          `분포 조건 “${req.label}” 일치 로그 ${n(res.moved_count)}건을 새 그룹으로 즉시 분리했습니다.`
-          + (res.auto_confirmed ? ' 다른 그룹의 기존 판정은 그대로 유지되었습니다.' : ''),
+          t('분포 조건 “{{label}}” 일치 로그 {{count}}건을 새 그룹으로 즉시 분리했습니다.{{autoConfirmed}}', { label: req.label, count: n(res.moved_count), autoConfirmed: res.auto_confirmed ? ` ${t('다른 그룹의 기존 판정은 그대로 유지되었습니다.')}` : '' }),
         )
       }
     } catch (value) { fail(value) }
@@ -737,10 +734,10 @@ export function useWorkbenchMutations({
       invalidateGroupReviewCache(base)
       setRefresh(v => v + 1)
       if (alive.current) {
-        const label = stage === 'CLUSTER' ? '분류 근거' : '판정 근거'
+        const label = stage === 'CLUSTER' ? t('분류 근거') : t('판정 근거')
         setNotice(result.updated_count
-          ? `${label} ${n(result.updated_count)}개 그룹을 AI 참고 사례로 ${enabled ? '일괄 등록' : '일괄 해제'}했습니다.`
-          : `변경할 수 있는 확정 ${label} 그룹이 없습니다.`)
+          ? t('{{label}} {{count}}개 그룹을 AI 참고 사례로 {{enabled}}했습니다.', { label, count: n(result.updated_count), enabled: enabled ? t('일괄 등록') : t('일괄 해제') })
+          : t('변경할 수 있는 확정 {{label}} 그룹이 없습니다.', { label }))
       }
     } catch (value) { fail(value) }
     finally { if (alive.current) setBulkBusy('') }
@@ -750,7 +747,7 @@ export function useWorkbenchMutations({
     if (!data || !writable || !groupId) return
     const desc = [filters.facetLabel, filters.code, filters.mode, filters.severity, filters.diffStatus, filters.search].filter(Boolean).join(' · ')
     const newId = `manual-${crypto.randomUUID()}`
-    const label = `${filters.code || (chosenLabel?.split('·')[0].trim() || 'FILTER')} · ${desc || '필터 분리'}`.slice(0, 120)
+    const label = `${filters.code || (chosenLabel?.split('·')[0].trim() || 'FILTER')} · ${desc || t('필터 분리')}`.slice(0, 120)
     const keepConfirmed = step === 2 && confirmed
     setBusy(true); setError(''); setNotice('')
     try {
@@ -759,7 +756,7 @@ export function useWorkbenchMutations({
         body: {
           expected_revision: data.revision,
           request_id: crypto.randomUUID(),
-          reason: `필터 조건(${desc || '검색'}) 일치 로그 ${n(count)}건을 새 그룹으로 일괄 분리`,
+          reason: t('필터 조건({{desc}}) 일치 로그 {{count}}건을 새 그룹으로 일괄 분리', { desc: desc || t('검색'), count: n(count) }),
           source_group_id: groupId,
           search: filters.search,
           code: filters.code,
@@ -778,8 +775,7 @@ export function useWorkbenchMutations({
       if (alive.current) {
         setGroupId(newId)
         setNotice(
-          `필터 일치 로그 ${n(res.moved_count)}건을 새 그룹 “${label}”(으)로 일괄 분리했습니다.`
-          + (res.auto_confirmed ? ' 다른 그룹의 기존 판정은 그대로 유지되었습니다.' : ''),
+          t('필터 일치 로그 {{count}}건을 새 그룹 “{{label}}”(으)로 일괄 분리했습니다.{{autoConfirmed}}', { count: n(res.moved_count), label, autoConfirmed: res.auto_confirmed ? ` ${t('다른 그룹의 기존 판정은 그대로 유지되었습니다.')}` : '' }),
         )
       }
     } catch (value) { fail(value) }

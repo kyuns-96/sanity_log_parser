@@ -52,6 +52,7 @@ import {
   type TopQuickSelectFilter,
 } from './topCanvasHelpers'
 import type { TopAlignEdge } from './topCommandSchema'
+import { Trans, useTranslation } from 'react-i18next'
 
 export interface TopFloorplanCanvasHeaderProps {
   dieW: number
@@ -107,68 +108,68 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
   onToggleFullscreen,
   embeddedReadOnly = false,
 }: TopFloorplanCanvasHeaderProps) {
+  const { t } = useTranslation()
   const layersOn = TOP_LAYER_META.filter(m => layers[m.key]).length
 
   return (
     <>
       {/* Compact TOP KPI strip */}
-      <div className="fp-top-kpi-strip" aria-label="TOP Floorplan KPI 요약">
+      <div className="fp-top-kpi-strip" aria-label={t('TOP Floorplan KPI 요약')}>
         <span className="fp-top-kpi-chip">
           <strong>Die</strong> {dieW.toFixed(0)} × {dieH.toFixed(0)} µm ({(summary.dieAreaUm2 / 1e6).toFixed(2)} mm²)
         </span>
         <span className="fp-top-kpi-chip">
-          <strong>배치 점유</strong> {summary.packingRatioPct.toFixed(1)}% · 채널 여유 {summary.freeChannelPct.toFixed(1)}%
+          <strong>{t('배치 점유')}</strong> {t('{{packingRatioPct}}% · 채널 여유 {{freeChannelPct}}%', { packingRatioPct: summary.packingRatioPct.toFixed(1), freeChannelPct: summary.freeChannelPct.toFixed(1) })}
         </span>
         <span className={`fp-top-kpi-chip ${summary.overUtilBlockCount > 0 ? 'is-danger' : ''}`}>
-          <strong>가중 Std Util</strong> {summary.weightedStdUtilPct !== null ? `${summary.weightedStdUtilPct.toFixed(1)}%` : '—'}
+          <strong>{t('가중 Std Util')}</strong> {summary.weightedStdUtilPct !== null ? `${summary.weightedStdUtilPct.toFixed(1)}%` : '—'}
           {summary.weightedTotalUtilPct !== null ? ` (Tot ${summary.weightedTotalUtilPct.toFixed(1)}%)` : ''}
         </span>
         <span className={`fp-top-kpi-chip ${summary.detourBusCount > 0 ? 'is-warn' : ''}`}>
-          <strong>Bus</strong> {summary.totalBusCount}개 · {summary.totalBusBits.toLocaleString()}b · WL {(summary.totalBusManhattanUm / 1000).toFixed(2)} mm
-          {summary.detourBusCount > 0 ? ` · 우회 ${summary.detourBusCount}` : ''}
+          <strong>Bus</strong> {t('{{count}}개 · {{totalBusBits}}b · WL {{totalBusManhattanUm}} mm{{detourBusCount}}', { count: summary.totalBusCount, totalBusBits: summary.totalBusBits.toLocaleString(), totalBusManhattanUm: (summary.totalBusManhattanUm / 1000).toFixed(2), detourBusCount: summary.detourBusCount > 0 ? ` ${t('· 우회 {{detourBusCount}}', { detourBusCount: summary.detourBusCount })}` : '' })}
         </span>
         {(overlapCount > 0 || oobCount > 0) && (
           <span className="fp-top-kpi-chip is-danger">
             <AlertTriangle size={12} aria-hidden="true" />
-            겹침 {overlapCount} · Die 이탈 {oobCount}
+            {t('겹침 {{overlapCount}} · Die 이탈 {{oobCount}}', { overlapCount, oobCount })}
           </span>
         )}
         {totalMacroOverflow > 0 && (
           <span className="fp-top-kpi-chip is-danger" data-testid="top-kpi-macro-overflow">
             <AlertTriangle size={12} aria-hidden="true" />
-            매크로 배치 불가 {totalMacroOverflow}건
+            {t('매크로 배치 불가 {{count}}건', { count: totalMacroOverflow })}
           </span>
         )}
       </div>
 
       {/* Shared Floorplan Canvas Toolbar (same structure & classes as Macro Place) */}
-      <div className="fp-canvas-toolbar" role="toolbar" aria-label="TOP 도면 도구">
-        <div className="fp-seg" role="group" aria-label="도구">
+      <div className="fp-canvas-toolbar" role="toolbar" aria-label={t('TOP 도면 도구')}>
+        <div className="fp-seg" role="group" aria-label={t('도구')}>
           <button
             type="button"
             aria-pressed={tool === 'inspect'}
             data-testid="top-inspect-mode-btn"
-            title="선택 · 정보 보기 (블록 이동 잠금 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택)"
+            title={t('선택 · 정보 보기 (블록 이동 잠금 · 빈 공간 드래그 화면 이동 · Shift+드래그 다중 선택)')}
             onClick={() => onToolChange('inspect')}
           >
-            <MousePointer2 size={14} aria-hidden="true" />선택
+            <MousePointer2 size={14} aria-hidden="true" />{t('선택')}
           </button>
           <button
             type="button"
             aria-pressed={tool === 'ruler'}
-            title="자 거리 측정 (단축키 K · 모두 지우기 Shift+K)"
+            title={t('자 거리 측정 (단축키 K · 모두 지우기 Shift+K)')}
             onClick={() => onToolChange(tool === 'ruler' ? 'inspect' : 'ruler')}
           >
-            <Ruler size={14} aria-hidden="true" />자
+            <Ruler size={14} aria-hidden="true" />{t('자')}
             {rulerCount > 0 && <span className="fp-menu-count">{rulerCount}</span>}
           </button>
           <button
             type="button"
             aria-pressed={tool === 'bus'}
-            title="버스 집중 검토 — 블록 클릭 시 연결된 AHB/AXI/APB 버스 강조"
+            title={t('버스 집중 검토 — 블록 클릭 시 연결된 AHB/AXI/APB 버스 강조')}
             onClick={() => onToolChange(tool === 'bus' ? 'inspect' : 'bus')}
           >
-            <Cable size={14} aria-hidden="true" />버스
+            <Cable size={14} aria-hidden="true" />{t('버스')}
           </button>
           {!embeddedReadOnly && (
             <>
@@ -176,19 +177,19 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
                 type="button"
                 aria-pressed={tool === 'place'}
                 data-testid="top-place-mode-btn"
-                title="Sub-block 배치 모드 — 드래그 이동 · 다중 선택 · 리사이즈 · 정렬/배열 (Esc 선택으로)"
+                title={t('Sub-block 배치 모드 — 드래그 이동 · 다중 선택 · 리사이즈 · 정렬/배열 (Esc 선택으로)')}
                 onClick={() => onToolChange(tool === 'place' ? 'inspect' : 'place')}
               >
-                <Move size={14} aria-hidden="true" />배치
+                <Move size={14} aria-hidden="true" />{t('배치')}
               </button>
               <button
                 type="button"
                 aria-pressed={tool === 'polygon'}
-                title="직교 폴리곤 편집 — 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거 (Esc 선택으로)"
+                title={t('직교 폴리곤 편집 — 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거 (Esc 선택으로)')}
                 data-testid="top-polygon-mode-btn"
                 onClick={() => onToolChange(tool === 'polygon' ? 'inspect' : 'polygon')}
               >
-                <Pentagon size={14} aria-hidden="true" />폴리곤
+                <Pentagon size={14} aria-hidden="true" />{t('폴리곤')}
               </button>
             </>
           )}
@@ -196,15 +197,14 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
 
         <Popover.Root>
           <Popover.Trigger asChild>
-            <button type="button" className="fp-menu-trigger" title="TOP 표시 레이어 설정">
-              <Layers size={14} aria-hidden="true" />표시
-              <span className="fp-menu-count">{layersOn}/{TOP_LAYER_META.length}</span>
+            <button type="button" className="fp-menu-trigger" title={t('TOP 표시 레이어 설정')}>
+              <Layers size={14} aria-hidden="true" /><Trans t={t} i18nKey="표시<span>{{layersOn}}/{{tOPLAYERMETACount}}</span>" values={{ layersOn, tOPLAYERMETACount: TOP_LAYER_META.length }} components={{ span: <span className="fp-menu-count" /> }} />
               <ChevronDown size={13} aria-hidden="true" />
             </button>
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content className="fp-layer-menu" align="start" sideOffset={6} collisionPadding={12}>
-              <div className="fp-layer-menu-label">TOP 표시 레이어</div>
+              <div className="fp-layer-menu-label">{t('TOP 표시 레이어')}</div>
               {TOP_LAYER_META.map(item => {
                 const checked = layers[item.key]
                 return (
@@ -222,7 +222,7 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
                   </button>
                 )
               })}
-              <div className="fp-layer-menu-label">이름 표시</div>
+              <div className="fp-layer-menu-label">{t('이름 표시')}</div>
               {TOP_NAME_OPTION_META.map(item => {
                 const checked = layers[item.key]
                 return (
@@ -248,10 +248,10 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
           type="button"
           className={`fp-menu-trigger${focusConnectedOnly ? ' is-on' : ''}`}
           aria-pressed={focusConnectedOnly}
-          title="선택한 Sub-block에 연결된 버스만 강조하고 나머지는 흐리게 표시"
+          title={t('선택한 Sub-block에 연결된 버스만 강조하고 나머지는 흐리게 표시')}
           onClick={onToggleFocusConnectedOnly}
         >
-          <Cable size={13} aria-hidden="true" />연결 버스만
+          <Cable size={13} aria-hidden="true" />{t('연결 버스만')}
         </button>
 
         {!embeddedReadOnly && (tool === 'place' || tool === 'polygon') && (
@@ -260,10 +260,10 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
             className={`fp-menu-trigger${autoCarveL ? ' is-on' : ''}`}
             aria-pressed={autoCarveL}
             data-testid="top-auto-carve-l-btn"
-            title="리사이즈 시 매크로 때문에 더 못 줄이면 빈 영역을 자동으로 L자로 깎습니다"
+            title={t('리사이즈 시 매크로 때문에 더 못 줄이면 빈 영역을 자동으로 L자로 깎습니다')}
             onClick={onToggleAutoCarveL}
           >
-            <Scissors size={13} aria-hidden="true" />L자 자동 깎기
+            <Scissors size={13} aria-hidden="true" />{t('L자 자동 깎기')}
           </button>
         )}
 
@@ -272,21 +272,21 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
         <button
           type="button"
           className="fp-menu-trigger"
-          title="화면 맞춤 (F)"
+          title={t('화면 맞춤 (F)')}
           onClick={onFitView}
         >
-          <Scan size={13} aria-hidden="true" />맞춤
+          <Scan size={13} aria-hidden="true" />{t('맞춤')}
         </button>
         {!embeddedReadOnly && (
           <button
             type="button"
             className={`fp-menu-trigger${isFullscreen ? ' is-on' : ''}`}
             aria-pressed={isFullscreen}
-            title={isFullscreen ? '전체화면 종료 (Esc)' : 'TOP 캔버스 전체화면'}
+            title={isFullscreen ? t('전체화면 종료 (Esc)') : t('TOP 캔버스 전체화면')}
             onClick={onToggleFullscreen}
           >
             {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
-            <span>{isFullscreen ? '종료' : '전체화면'}</span>
+            <span>{isFullscreen ? t('종료') : t('전체화면')}</span>
           </button>
         )}
       </div>
@@ -388,51 +388,52 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
   onRemoveLastRuler,
   onClearRulers,
 }: TopFloorplanPlacementSubbarProps) {
+  const { t } = useTranslation()
   const hasWarnings = overlapCount > 0 || oobCount > 0 || totalMacroOverflow > 0
 
   if (tool === 'ruler') {
     return (
       <div className="fp-stage-subbar">
-        <div className="fp-sandbox fp-ruler-bar" aria-label="TOP 자 측정 도구바">
+        <div className="fp-sandbox fp-ruler-bar" aria-label={t('TOP 자 측정 도구바')}>
           <div className="fp-sandbox-row">
             <button
               type="button"
               className={`fp-ruler-chip${rulerAutoChop ? ' is-on' : ''}`}
               aria-pressed={rulerAutoChop}
-              title="Sub-block·다각형·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 채널 간격과 블록 폭을 표시합니다"
+              title={t('Sub-block·다각형·Die 경계를 지날 때 구간별로 자동 분할(Chop)해 채널 간격과 블록 폭을 표시합니다')}
               onClick={onToggleRulerAutoChop}
             >
-              자동 Chop
+              {t('자동 Chop')}
             </button>
             <button
               type="button"
               className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
               aria-pressed={rulerChannelsOnly}
               disabled={!rulerAutoChop}
-              title="블록 내부 구간을 숨기고 빈 채널 간격만 표시합니다"
+              title={t('블록 내부 구간을 숨기고 빈 채널 간격만 표시합니다')}
               onClick={onToggleRulerChannelsOnly}
             >
-              채널만 표시
+              {t('채널만 표시')}
             </button>
             <i className="fp-divider" aria-hidden="true" />
-            <span className="fp-sb-meta">자 <b>{rulerCount}</b>개</span>
+            <span className="fp-sb-meta"><Trans t={t} i18nKey="자 <b>{{rulerCount}}</b>개" values={{ rulerCount }} components={{ b: <b /> }} /></span>
             <button
               type="button"
               className="fp-sb-mini-btn"
               disabled={rulerCount === 0}
               onClick={onRemoveLastRuler}
             >
-              마지막 삭제
+              {t('마지막 삭제')}
             </button>
             <button
               type="button"
               className="fp-sb-mini-btn"
               disabled={rulerCount === 0}
-              title="모든 자 지우기 (Shift+K)"
+              title={t('모든 자 지우기 (Shift+K)')}
               onClick={onClearRulers}
             >
               <Trash2 size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 3 }} />
-              모두 지우기
+              {t('모두 지우기')}
             </button>
           </div>
         </div>
@@ -446,12 +447,12 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
 
   return (
     <div className="fp-stage-subbar">
-      <div className="fp-sandbox" aria-label="TOP Sub-block 배치 툴바">
+      <div className="fp-sandbox" aria-label={t('TOP Sub-block 배치 툴바')}>
         <div className="fp-sandbox-row">
-          <span className="fp-sb-count"><b>{selectedCount}</b>개 선택</span>
-          <div className="fp-seg is-small" role="group" aria-label="빠른 선택">
+          <span className="fp-sb-count"><Trans t={t} i18nKey="<b>{{selectedCount}}</b>개 선택" values={{ selectedCount }} components={{ b: <b /> }} /></span>
+          <div className="fp-seg is-small" role="group" aria-label={t('빠른 선택')}>
             <button type="button" title="Ctrl+A" onClick={() => onQuickSelect('all')}>
-              전체 <span className="fp-num">{plan.subblocks.length}</span>
+              {t('전체')} <span className="fp-num">{plan.subblocks.length}</span>
             </button>
             {hasSubblockKind && (
               <button type="button" onClick={() => onQuickSelect('subblock')}>Sub-block</button>
@@ -466,26 +467,26 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
               <button type="button" onClick={() => onQuickSelect('blackbox')}>Black-box</button>
             )}
           </div>
-          <IconButton label="선택 해제 (Esc)" disabled={selectedCount === 0} onClick={onClearSelection}>
+          <IconButton label={t('선택 해제 (Esc)')} disabled={selectedCount === 0} onClick={onClearSelection}>
             <X size={15} />
           </IconButton>
 
           <i className="fp-divider" aria-hidden="true" />
-          <span className="fp-sb-label">방향</span>
-          <IconButton label="좌우 미러링 (MY)" disabled={!anySelectedUnlocked} onClick={onFlipX}>
+          <span className="fp-sb-label">{t('방향')}</span>
+          <IconButton label={t('좌우 미러링 (MY)')} disabled={!anySelectedUnlocked} onClick={onFlipX}>
             <FlipHorizontal2 size={15} />
           </IconButton>
-          <IconButton label="상하 미러링 (MX)" disabled={!anySelectedUnlocked} onClick={onFlipY}>
+          <IconButton label={t('상하 미러링 (MX)')} disabled={!anySelectedUnlocked} onClick={onFlipY}>
             <FlipVertical2 size={15} />
           </IconButton>
-          <IconButton label="반시계 90° 회전 (Shift+R)" disabled={!anySelectedUnlocked} onClick={onRotateCcw}>
+          <IconButton label={t('반시계 90° 회전 (Shift+R)')} disabled={!anySelectedUnlocked} onClick={onRotateCcw}>
             <RotateCcw size={14} />
           </IconButton>
-          <IconButton label="시계 90° 회전 (R)" disabled={!anySelectedUnlocked} onClick={onRotateCw}>
+          <IconButton label={t('시계 90° 회전 (R)')} disabled={!anySelectedUnlocked} onClick={onRotateCw}>
             <RotateCw size={15} />
           </IconButton>
           <IconButton
-            label={allSelectedLocked ? '잠금 해제' : '위치·크기 잠금 (정렬·배열 기준점)'}
+            label={allSelectedLocked ? t('잠금 해제') : t('위치·크기 잠금 (정렬·배열 기준점)')}
             pressed={allSelectedLocked && selectedCount > 0}
             disabled={selectedCount === 0}
             onClick={onToggleLock}
@@ -494,33 +495,33 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
           </IconButton>
 
           <i className="fp-divider" aria-hidden="true" />
-          <span className="fp-sb-label">정렬</span>
-          <IconButton label="왼쪽 맞춤" disabled={selectedCount < 2} onClick={() => onAlign('left')}>
+          <span className="fp-sb-label">{t('정렬')}</span>
+          <IconButton label={t('왼쪽 맞춤')} disabled={selectedCount < 2} onClick={() => onAlign('left')}>
             <AlignStartVertical size={15} />
           </IconButton>
-          <IconButton label="가로 가운데 맞춤" disabled={selectedCount < 2} onClick={() => onAlign('hcenter')}>
+          <IconButton label={t('가로 가운데 맞춤')} disabled={selectedCount < 2} onClick={() => onAlign('hcenter')}>
             <AlignCenterVertical size={15} />
           </IconButton>
-          <IconButton label="오른쪽 맞춤" disabled={selectedCount < 2} onClick={() => onAlign('right')}>
+          <IconButton label={t('오른쪽 맞춤')} disabled={selectedCount < 2} onClick={() => onAlign('right')}>
             <AlignEndVertical size={15} />
           </IconButton>
-          <IconButton label="위쪽 맞춤" disabled={selectedCount < 2} onClick={() => onAlign('top')}>
+          <IconButton label={t('위쪽 맞춤')} disabled={selectedCount < 2} onClick={() => onAlign('top')}>
             <AlignStartHorizontal size={15} />
           </IconButton>
-          <IconButton label="세로 가운데 맞춤" disabled={selectedCount < 2} onClick={() => onAlign('vcenter')}>
+          <IconButton label={t('세로 가운데 맞춤')} disabled={selectedCount < 2} onClick={() => onAlign('vcenter')}>
             <AlignCenterHorizontal size={15} />
           </IconButton>
-          <IconButton label="아래쪽 맞춤" disabled={selectedCount < 2} onClick={() => onAlign('bottom')}>
+          <IconButton label={t('아래쪽 맞춤')} disabled={selectedCount < 2} onClick={() => onAlign('bottom')}>
             <AlignEndHorizontal size={15} />
           </IconButton>
-          <IconButton label="가로 배열 (채널 간격)" disabled={selectedCount < 2} onClick={() => onStack('x')}>
+          <IconButton label={t('가로 배열 (채널 간격)')} disabled={selectedCount < 2} onClick={() => onStack('x')}>
             <AlignHorizontalDistributeStart size={15} />
           </IconButton>
-          <IconButton label="세로 배열 (채널 간격)" disabled={selectedCount < 2} onClick={() => onStack('y')}>
+          <IconButton label={t('세로 배열 (채널 간격)')} disabled={selectedCount < 2} onClick={() => onStack('y')}>
             <AlignVerticalDistributeStart size={15} />
           </IconButton>
-          <label className="fp-field" title="배열 시 Sub-block 사이 채널 간격 (µm)">
-            <span>채널</span>
+          <label className="fp-field" title={t('배열 시 Sub-block 사이 채널 간격 (µm)')}>
+            <span>{t('채널')}</span>
             <input
               type="number"
               min={0}
@@ -533,24 +534,24 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
         </div>
 
         <div className="fp-sandbox-row is-foot">
-          <IconButton label={`실행 취소 (${shortcutLabel('mod+Z')})`} disabled={!canUndo} onClick={onUndo}>
+          <IconButton label={t('실행 취소 ({{shortcutLabel}})', { shortcutLabel: shortcutLabel('mod+Z') })} disabled={!canUndo} onClick={onUndo}>
             <Undo2 size={15} />
           </IconButton>
-          <IconButton label={`다시 실행 (${shortcutLabel('mod+shift+Z')})`} disabled={!canRedo} onClick={onRedo}>
+          <IconButton label={t('다시 실행 ({{shortcutLabel}})', { shortcutLabel: shortcutLabel('mod+shift+Z') })} disabled={!canRedo} onClick={onRedo}>
             <Redo2 size={15} />
           </IconButton>
           <i className="fp-divider" aria-hidden="true" />
           <IconButton
-            label={`자석 스냅 ${snapEnabled ? '켜짐' : '꺼짐'} — 다른 블록·Die 경계에 자동 맞춤 (드래그 중 Alt로 일시 해제)`}
+            label={t('자석 스냅 {{snapEnabled}} — 다른 블록·Die 경계에 자동 맞춤 (드래그 중 Alt로 일시 해제)', { snapEnabled: snapEnabled ? t('켜짐') : t('꺼짐') })}
             pressed={snapEnabled}
             onClick={onToggleSnapEnabled}
           >
             <Magnet size={15} />
           </IconButton>
           <label className="fp-field is-tight">
-            <span>그리드</span>
+            <span>{t('그리드')}</span>
             <select value={snapGrid} onChange={e => onSnapGridChange(Number(e.target.value))}>
-              <option value={0}>자유</option>
+              <option value={0}>{t('자유')}</option>
               <option value={1}>1 µm</option>
               <option value={5}>5 µm</option>
               <option value={10}>10 µm</option>
@@ -563,15 +564,14 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
             <i aria-hidden="true" />
             {hasWarnings
               ? [
-                  oobCount > 0 ? `이탈 ${oobCount}` : null,
-                  overlapCount > 0 ? `충돌 ${overlapCount}` : null,
-                  totalMacroOverflow > 0 ? `매크로 초과 ${totalMacroOverflow}` : null,
+                  oobCount > 0 ? t('이탈 {{outlierCount}}', { outlierCount: oobCount }) : null,
+                  overlapCount > 0 ? t('충돌 {{overlapCount}}', { overlapCount }) : null,
+                  totalMacroOverflow > 0 ? t('매크로 초과 {{totalMacroOverflow}}', { totalMacroOverflow }) : null,
                 ].filter(Boolean).join(' · ')
-              : '충돌 없음'}
+              : t('충돌 없음')}
           </span>
           <span className="fp-sb-meta">
-            블록 <b>{plan.subblocks.length}</b> · 잠금 <b>{lockedCount}</b>
-            {isDirty ? <> · <b>미저장 변경</b></> : null}
+            <Trans t={t} i18nKey="블록 <b>{{subblockCount}}</b> · 잠금 <b2>{{lockedCount}}</b2><detail />" values={{ subblockCount: plan.subblocks.length, lockedCount }} components={{ b: <b />, b2: <b />, detail: <>{isDirty ? <> · <b>{t('미저장 변경')}</b></> : null}</> }} />
           </span>
           <span className="fp-push-right" />
           {canWrite && (
@@ -580,19 +580,19 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
                 size="sm"
                 disabled={savingPlan}
                 onClick={() => void onSavePlan()}
-                title="현재 TOP 계획을 DB에 저장"
+                title={t('현재 TOP 계획을 DB에 저장')}
               >
-                <Save size={13} /><StableLabel reserve="계획 저장*">{savingPlan ? '저장 중…' : isDirty ? '계획 저장*' : '계획 저장'}</StableLabel>
+                <Save size={13} /><StableLabel reserve={t('계획 저장*')}>{savingPlan ? t('저장 중…') : isDirty ? t('계획 저장*') : t('계획 저장')}</StableLabel>
               </Button>
               <i className="fp-divider" aria-hidden="true" />
             </>
           )}
-          <span className="fp-sb-label" title="Tcl/CSV/Visio 내보내기"><Download size={14} aria-hidden="true" /></span>
-          <div className="fp-seg is-small" role="group" aria-label="TOP 내보내기 형식">
-            <button type="button" title="Innovus Tcl 내려받기" onClick={() => onExport('innovus')}>Innovus</button>
-            <button type="button" title="ICC2 Tcl 내려받기" onClick={() => onExport('icc2')}>ICC2</button>
-            <button type="button" title="CSV 내려받기" onClick={() => onExport('csv')}>CSV</button>
-            <button type="button" title="Visio (.vsdx) 내보내기 옵션" data-testid="top-subbar-visio-export-btn" onClick={() => onExport('visio')}>Visio</button>
+          <span className="fp-sb-label" title={t('Tcl/CSV/Visio 내보내기')}><Download size={14} aria-hidden="true" /></span>
+          <div className="fp-seg is-small" role="group" aria-label={t('TOP 내보내기 형식')}>
+            <button type="button" title={t('Innovus Tcl 내려받기')} onClick={() => onExport('innovus')}>Innovus</button>
+            <button type="button" title={t('ICC2 Tcl 내려받기')} onClick={() => onExport('icc2')}>ICC2</button>
+            <button type="button" title={t('CSV 내려받기')} onClick={() => onExport('csv')}>CSV</button>
+            <button type="button" title={t('Visio (.vsdx) 내보내기 옵션')} data-testid="top-subbar-visio-export-btn" onClick={() => onExport('visio')}>Visio</button>
           </div>
         </div>
       </div>
@@ -615,13 +615,14 @@ export const TopFloorplanCanvasFooter = memo(function TopFloorplanCanvasFooter({
   dieH,
   zoom,
 }: TopFloorplanCanvasFooterProps) {
+  const { t } = useTranslation()
   return (
     <div className="fp-statusbar">
       <div className="fp-legend">
-        <span><i className="fp-swatch" style={{ background: '#16a34a' }} aria-hidden="true" />적정</span>
-        <span><i className="fp-swatch" style={{ background: '#d97706' }} aria-hidden="true" />주의</span>
-        <span><i className="fp-swatch" style={{ background: '#dc2626' }} aria-hidden="true" />과밀</span>
-        <span>버스: 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회</span>
+        <span><i className="fp-swatch" style={{ background: '#16a34a' }} aria-hidden="true" />{t('적정')}</span>
+        <span><i className="fp-swatch" style={{ background: '#d97706' }} aria-hidden="true" />{t('주의')}</span>
+        <span><i className="fp-swatch" style={{ background: '#dc2626' }} aria-hidden="true" />{t('과밀')}</span>
+        <span>{t('버스: 버스별 색 · 선 굵기 ∝ bit 수 · 점선 = 우회')}</span>
       </div>
       <span className="fp-status-hint">{TOP_TOOL_HINT[tool]}</span>
       <div className="fp-readout">

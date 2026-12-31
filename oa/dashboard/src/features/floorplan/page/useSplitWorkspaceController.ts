@@ -13,6 +13,7 @@ import { type ResolvedCellNameEntry } from '../cellNamePack'
 import { type FloorplanExternalSelectionSignal, type PrimarySchematicLink, type SchematicPhysicalOverlayState } from '../schematicTraceApi'
 import { applyPaneInitialViewToCanvas, type ViewerTabRecord } from './pageHelpers'
 import { runAfterUnsavedCheck } from '@/lib/unsavedWork'
+import i18n from '@/lib/i18n'
 
 interface CompareLayout {
   layout: 'row' | 'col' | 'grid'
@@ -611,14 +612,14 @@ export function useSplitWorkspaceController({
   ) => {
     focusPane(paneId)
     const paneNum = paneOrderById.get(paneId) || 1
-    let paneLabel = `창 ${paneNum}`
+    let paneLabel = i18n.t('창 {{focusedPaneNumber}}', { focusedPaneNumber: paneNum })
     let summary = primaryContextText
     if (!isSplit && paneId === PRIMARY_PANE_ID) {
       const activeTab = viewerTabsRef.current.find(t => t.id === activeViewerTabIdRef.current)
       paneLabel = activeTab?.title || 'Window 1'
     } else if (paneId !== PRIMARY_PANE_ID) {
       const s = secondaryControllersRef.current.get(paneId)?.getSummary()
-      paneLabel = s?.label || `창 ${paneNum}`
+      paneLabel = s?.label || i18n.t('창 {{focusedPaneNumber}}', { focusedPaneNumber: paneNum })
       summary = s?.contextText || ''
     }
     setContextMenu({

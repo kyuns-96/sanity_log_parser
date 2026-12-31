@@ -3,6 +3,7 @@ import { formatUnknownRecoveryError, formatWorkspaceErrorMessage, WORKSPACE_ERRO
 import { productionWorkbench } from '@/lib/entryMode'
 import { fetchJson } from '@/lib/fetchJson'
 import type { PreservedSource, PreservedCitation, PreservedCitationSource } from './PreservedSources'
+import i18n from '@/lib/i18n'
 export type WorkspaceUser = { id: string; name: string; username: string; role: string }
 export type WorkspaceSession = { user: WorkspaceUser; csrf: string; expires_at: string; environment: string; is_admin?: boolean }
 export type WorkspaceVersion = { id: string; project_id: string; block_id: string; net_ver: string; revision: string; layout: 'PRE' | 'POST'; eco_num?: string | null; source_pre_id: string | null; ecos: (string | null)[] }
@@ -214,37 +215,37 @@ export const aiExecutionLabel = (value: { model: string; connection_label?: stri
 export const aiJobActive = (job?: CodexJob | null) => !!job && ['PENDING', 'RUNNING', 'RESULT_READY'].includes(job.status)
 // Only fixed diagnostics and bounded integers are shown; server/model strings are never echoed.
 const rationaleDiagnostics: Record<string, { field: string; message: string }> = {
-  RATIONALE_MISSING: { field: 'group_rationales', message: '그룹별 분류 근거가 누락되었습니다.' },
-  RATIONALE_COUNT: { field: 'group_rationales', message: '그룹 수와 분류 근거 수가 일치하지 않습니다.' },
-  RATIONALE_ENTRY_SHAPE: { field: 'group_rationales', message: '그룹별 분류 근거의 형식이 올바르지 않습니다.' },
-  RATIONALE_GROUP_ID: { field: 'group_id', message: '분류 근거의 그룹 지정이 올바르지 않습니다.' },
-  RATIONALE_REASON: { field: 'reason', message: '분류 근거 설명이 없거나 허용 범위를 벗어났습니다.' },
-  RATIONALE_SUMMARY: { field: 'summary', message: '분류 근거 요약은 1~120자로 작성해야 합니다.' },
-  RATIONALE_EVIDENCE_TYPE: { field: 'evidence_ids', message: '대표 로그 목록의 형식이 올바르지 않습니다.' },
-  RATIONALE_EVIDENCE_COUNT: { field: 'evidence_ids', message: '대표 로그 수가 허용 범위에 맞지 않습니다.' },
-  RATIONALE_EVIDENCE_ITEM_TYPE: { field: 'evidence_ids', message: '대표 로그 항목의 형식이 올바르지 않습니다.' },
-  RATIONALE_EVIDENCE_DUPLICATE: { field: 'evidence_ids', message: '대표 로그가 중복되었습니다.' },
-  RATIONALE_EVIDENCE_OUTSIDE_GROUP: { field: 'evidence_ids', message: '대표 로그에 해당 그룹 밖의 로그가 포함되었습니다.' },
-  RATIONALE_REFERENCE_TYPE: { field: 'reference_groups', message: '참고 사례 목록의 형식이 올바르지 않습니다.' },
-  RATIONALE_REFERENCE_COUNT: { field: 'reference_groups', message: '참고 사례 수가 허용 범위에 맞지 않습니다.' },
-  RATIONALE_REFERENCE_ENTRY_SHAPE: { field: 'reference_groups', message: '참고 사례 항목의 형식이 올바르지 않습니다.' },
-  RATIONALE_REFERENCE_ENTRY_VALUE: { field: 'reference_groups', message: '참고 사례 항목의 값이 올바르지 않습니다.' },
-  RATIONALE_REFERENCE_CASE_UNKNOWN: { field: 'reference_groups', message: '제공되지 않은 참고 사례가 지정되었습니다.' },
-  RATIONALE_REFERENCE_GROUP_UNKNOWN: { field: 'reference_groups', message: '제공되지 않은 참고 그룹이 지정되었습니다.' },
-  RATIONALE_REFERENCE_DUPLICATE: { field: 'reference_groups', message: '참고 사례가 중복되었습니다.' },
-  RATIONALE_REFERENCES_MISMATCH: { field: 'reference_ids', message: '참고 사례 목록이 일치하지 않습니다.' },
-  PARTITION_GROUPS_TYPE: { field: 'groups', message: '분류 그룹 목록의 형식이 올바르지 않습니다.' },
-  PARTITION_GROUPS_COUNT: { field: 'groups', message: '분류 그룹 수가 허용 범위에 맞지 않습니다.' },
-  PARTITION_GROUP_SHAPE: { field: 'groups', message: '그룹 객체의 필수 키 구성이 올바르지 않습니다.' },
-  PARTITION_GROUP_ID: { field: 'id', message: '그룹 식별자 형식이 올바르지 않습니다.' },
-  PARTITION_GROUP_ID_DUPLICATE: { field: 'id', message: '중복된 그룹 식별자가 포함되었습니다.' },
-  PARTITION_LABEL: { field: 'label', message: '그룹 이름은 1~120자로 작성해야 합니다.' },
-  PARTITION_RECORD_IDS_TYPE: { field: 'record_ids', message: '그룹의 로그 ID 목록 형식이 올바르지 않습니다.' },
-  PARTITION_RECORD_IDS_EMPTY: { field: 'record_ids', message: '로그가 배정되지 않은 빈 그룹이 있습니다.' },
-  PARTITION_RECORD_ID_TYPE: { field: 'record_ids', message: '로그 ID 항목의 형식이 올바르지 않습니다.' },
-  PARTITION_DUPLICATE_IDS: { field: 'record_ids', message: '동일 로그가 여러 그룹에 중복 배정되었습니다.' },
-  PARTITION_MISSING_IDS: { field: 'record_ids', message: '배치 로그 중 일부가 어느 그룹에도 배정되지 않았습니다.' },
-  PARTITION_UNKNOWN_IDS: { field: 'record_ids', message: '이번 배치에 없는 로그 ID가 포함되었습니다.' },
+  RATIONALE_MISSING: { field: 'group_rationales', get message() { return i18n.t('그룹별 분류 근거가 누락되었습니다.') } },
+  RATIONALE_COUNT: { field: 'group_rationales', get message() { return i18n.t('그룹 수와 분류 근거 수가 일치하지 않습니다.') } },
+  RATIONALE_ENTRY_SHAPE: { field: 'group_rationales', get message() { return i18n.t('그룹별 분류 근거의 형식이 올바르지 않습니다.') } },
+  RATIONALE_GROUP_ID: { field: 'group_id', get message() { return i18n.t('분류 근거의 그룹 지정이 올바르지 않습니다.') } },
+  RATIONALE_REASON: { field: 'reason', get message() { return i18n.t('분류 근거 설명이 없거나 허용 범위를 벗어났습니다.') } },
+  RATIONALE_SUMMARY: { field: 'summary', get message() { return i18n.t('분류 근거 요약은 1~120자로 작성해야 합니다.') } },
+  RATIONALE_EVIDENCE_TYPE: { field: 'evidence_ids', get message() { return i18n.t('대표 로그 목록의 형식이 올바르지 않습니다.') } },
+  RATIONALE_EVIDENCE_COUNT: { field: 'evidence_ids', get message() { return i18n.t('대표 로그 수가 허용 범위에 맞지 않습니다.') } },
+  RATIONALE_EVIDENCE_ITEM_TYPE: { field: 'evidence_ids', get message() { return i18n.t('대표 로그 항목의 형식이 올바르지 않습니다.') } },
+  RATIONALE_EVIDENCE_DUPLICATE: { field: 'evidence_ids', get message() { return i18n.t('대표 로그가 중복되었습니다.') } },
+  RATIONALE_EVIDENCE_OUTSIDE_GROUP: { field: 'evidence_ids', get message() { return i18n.t('대표 로그에 해당 그룹 밖의 로그가 포함되었습니다.') } },
+  RATIONALE_REFERENCE_TYPE: { field: 'reference_groups', get message() { return i18n.t('참고 사례 목록의 형식이 올바르지 않습니다.') } },
+  RATIONALE_REFERENCE_COUNT: { field: 'reference_groups', get message() { return i18n.t('참고 사례 수가 허용 범위에 맞지 않습니다.') } },
+  RATIONALE_REFERENCE_ENTRY_SHAPE: { field: 'reference_groups', get message() { return i18n.t('참고 사례 항목의 형식이 올바르지 않습니다.') } },
+  RATIONALE_REFERENCE_ENTRY_VALUE: { field: 'reference_groups', get message() { return i18n.t('참고 사례 항목의 값이 올바르지 않습니다.') } },
+  RATIONALE_REFERENCE_CASE_UNKNOWN: { field: 'reference_groups', get message() { return i18n.t('제공되지 않은 참고 사례가 지정되었습니다.') } },
+  RATIONALE_REFERENCE_GROUP_UNKNOWN: { field: 'reference_groups', get message() { return i18n.t('제공되지 않은 참고 그룹이 지정되었습니다.') } },
+  RATIONALE_REFERENCE_DUPLICATE: { field: 'reference_groups', get message() { return i18n.t('참고 사례가 중복되었습니다.') } },
+  RATIONALE_REFERENCES_MISMATCH: { field: 'reference_ids', get message() { return i18n.t('참고 사례 목록이 일치하지 않습니다.') } },
+  PARTITION_GROUPS_TYPE: { field: 'groups', get message() { return i18n.t('분류 그룹 목록의 형식이 올바르지 않습니다.') } },
+  PARTITION_GROUPS_COUNT: { field: 'groups', get message() { return i18n.t('분류 그룹 수가 허용 범위에 맞지 않습니다.') } },
+  PARTITION_GROUP_SHAPE: { field: 'groups', get message() { return i18n.t('그룹 객체의 필수 키 구성이 올바르지 않습니다.') } },
+  PARTITION_GROUP_ID: { field: 'id', get message() { return i18n.t('그룹 식별자 형식이 올바르지 않습니다.') } },
+  PARTITION_GROUP_ID_DUPLICATE: { field: 'id', get message() { return i18n.t('중복된 그룹 식별자가 포함되었습니다.') } },
+  PARTITION_LABEL: { field: 'label', get message() { return i18n.t('그룹 이름은 1~120자로 작성해야 합니다.') } },
+  PARTITION_RECORD_IDS_TYPE: { field: 'record_ids', get message() { return i18n.t('그룹의 로그 ID 목록 형식이 올바르지 않습니다.') } },
+  PARTITION_RECORD_IDS_EMPTY: { field: 'record_ids', get message() { return i18n.t('로그가 배정되지 않은 빈 그룹이 있습니다.') } },
+  PARTITION_RECORD_ID_TYPE: { field: 'record_ids', get message() { return i18n.t('로그 ID 항목의 형식이 올바르지 않습니다.') } },
+  PARTITION_DUPLICATE_IDS: { field: 'record_ids', get message() { return i18n.t('동일 로그가 여러 그룹에 중복 배정되었습니다.') } },
+  PARTITION_MISSING_IDS: { field: 'record_ids', get message() { return i18n.t('배치 로그 중 일부가 어느 그룹에도 배정되지 않았습니다.') } },
+  PARTITION_UNKNOWN_IDS: { field: 'record_ids', get message() { return i18n.t('이번 배치에 없는 로그 ID가 포함되었습니다.') } },
 }
 export const aiValidationMessage = (job: CodexJob) => {
   const detail = job.validation_failure
@@ -254,44 +255,44 @@ export const aiValidationMessage = (job: CodexJob) => {
   if (detail.field !== known.field) return null
   const safeNumber = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000
   const parts = [known.message]
-  if (safeNumber(detail.group_index)) parts.push(`응답 내 그룹 순번 ${detail.group_index + 1}`)
-  if (safeNumber(detail.expected_count)) parts.push(`대상 ${detail.expected_count.toLocaleString()}건`)
-  if (safeNumber(detail.missing_count) && detail.missing_count > 0) parts.push(`누락 ${detail.missing_count.toLocaleString()}건`)
-  if (safeNumber(detail.duplicate_count) && detail.duplicate_count > 0) parts.push(`중복 ${detail.duplicate_count.toLocaleString()}건`)
-  if (safeNumber(detail.unknown_count) && detail.unknown_count > 0) parts.push(`미존재 ${detail.unknown_count.toLocaleString()}건`)
-  if (!safeNumber(detail.expected_count) && safeNumber(detail.actual_count)) parts.push(`항목 수 ${detail.actual_count.toLocaleString()}개`)
-  if (safeNumber(detail.actual_length)) parts.push(`설명 길이 ${detail.actual_length.toLocaleString()}자`)
+  if (safeNumber(detail.group_index)) parts.push(i18n.t('응답 내 그룹 순번 {{groupIndex}}', { groupIndex: detail.group_index + 1 }))
+  if (safeNumber(detail.expected_count)) parts.push(i18n.t('대상 {{count}}건', { count: detail.expected_count.toLocaleString() }))
+  if (safeNumber(detail.missing_count) && detail.missing_count > 0) parts.push(i18n.t('누락 {{count}}건', { count: detail.missing_count.toLocaleString() }))
+  if (safeNumber(detail.duplicate_count) && detail.duplicate_count > 0) parts.push(i18n.t('중복 {{count}}건', { count: detail.duplicate_count.toLocaleString() }))
+  if (safeNumber(detail.unknown_count) && detail.unknown_count > 0) parts.push(i18n.t('미존재 {{count}}건', { count: detail.unknown_count.toLocaleString() }))
+  if (!safeNumber(detail.expected_count) && safeNumber(detail.actual_count)) parts.push(i18n.t('항목 수 {{count}}개', { count: detail.actual_count.toLocaleString() }))
+  if (safeNumber(detail.actual_length)) parts.push(i18n.t('설명 길이 {{actualLength}}자', { actualLength: detail.actual_length.toLocaleString() }))
   return parts.join(' · ')
 }
 export const aiJobParallel = (job?: CodexJob | null) => job?.progress?.execution === 'parallel-v1' || job?.progress?.execution === 'parallel-v2'
 export const aiJobMessage = (job: CodexJob) => {
-  if (job.status === 'COMPLETED' && job.completion_reason === 'MAX_ITERATIONS') return '통합 반복 상한에 도달해 현재 그룹 구성으로 완료했습니다. 그룹을 검토해 확정해 주세요.'
-  if (job.status === 'PENDING' && job.preparation_phase === 'PREPARING') return 'VWP 작업자가 전체 로그와 참고 사례를 준비하고 있습니다.'
-  if (aiJobActive(job) && (job.retry_after || job.progress?.retry_after)) return aiJobParallel(job) ? '일부 배치의 재시도가 예정되어 있습니다. 완료된 배치는 유지합니다.' : job.progress ? 'AI 요청을 다시 처리하기 전 잠시 대기 중입니다. 완료된 배치는 유지합니다.' : 'AI 요청을 다시 처리하기 전 잠시 대기 중입니다.'
-  if (job.status === 'PENDING') return 'AI 작업을 등록했습니다. 처리 시작을 기다리고 있습니다.'
+  if (job.status === 'COMPLETED' && job.completion_reason === 'MAX_ITERATIONS') return i18n.t('통합 반복 상한에 도달해 현재 그룹 구성으로 완료했습니다. 그룹을 검토해 확정해 주세요.')
+  if (job.status === 'PENDING' && job.preparation_phase === 'PREPARING') return i18n.t('VWP 작업자가 전체 로그와 참고 사례를 준비하고 있습니다.')
+  if (aiJobActive(job) && (job.retry_after || job.progress?.retry_after)) return aiJobParallel(job) ? i18n.t('일부 배치의 재시도가 예정되어 있습니다. 완료된 배치는 유지합니다.') : job.progress ? i18n.t('AI 요청을 다시 처리하기 전 잠시 대기 중입니다. 완료된 배치는 유지합니다.') : i18n.t('AI 요청을 다시 처리하기 전 잠시 대기 중입니다.')
+  if (job.status === 'PENDING') return i18n.t('AI 작업을 등록했습니다. 처리 시작을 기다리고 있습니다.')
   if (job.status === 'RUNNING' && job.progress) {
     const p = job.progress
-    if (p.phase === 'TEXT' || p.phase === 'TEXT_MERGE') return `AI가 보존 본문을 나누어 읽고 조건·예외를 통합하고 있습니다. ${p.completed_calls.toLocaleString()}회 검토 완료. 로그 검토와 최종 검증이 남아 있습니다.`
-    if (p.phase === 'REVIEW') return `AI가 확정 그룹의 전체 로그를 나누어 판정하고 있습니다. ${p.completed_records.toLocaleString()} / ${p.total_records.toLocaleString()}건 완료. 통합 판정은 아직 저장되지 않았습니다.`
-    if (p.phase === 'REVIEW_MERGE') return `전체 ${p.total_records.toLocaleString()}건의 분할 판정을 비교하고 있습니다. 반례·보류와 근거를 검증한 뒤 판정 제안을 저장합니다.`
+    if (p.phase === 'TEXT' || p.phase === 'TEXT_MERGE') return i18n.t('AI가 보존 본문을 나누어 읽고 조건·예외를 통합하고 있습니다. {{count}}회 검토 완료. 로그 검토와 최종 검증이 남아 있습니다.', { count: p.completed_calls.toLocaleString() })
+    if (p.phase === 'REVIEW') return i18n.t('AI가 확정 그룹의 전체 로그를 나누어 판정하고 있습니다. {{completedRecords}} / {{count}}건 완료. 통합 판정은 아직 저장되지 않았습니다.', { completedRecords: p.completed_records.toLocaleString(), count: p.total_records.toLocaleString() })
+    if (p.phase === 'REVIEW_MERGE') return i18n.t('전체 {{count}}건의 분할 판정을 비교하고 있습니다. 반례·보류와 근거를 검증한 뒤 판정 제안을 저장합니다.', { count: p.total_records.toLocaleString() })
     return p.phase === 'CLASSIFY'
-      ? `AI가 전체 로그를 나누어 검토하고 있습니다. ${p.completed_records.toLocaleString()} / ${p.total_records.toLocaleString()}건 완료. 전체 검증 후 분류 초안을 공개합니다.`
-      : `전체 ${p.total_records.toLocaleString()}건의 개별 분류를 마치고 그룹의 의미·조건을 비교하고 있습니다. 통합과 전체 배정 검증이 남아 있습니다.`
+      ? i18n.t('AI가 전체 로그를 나누어 검토하고 있습니다. {{completedRecords}} / {{count}}건 완료. 전체 검증 후 분류 초안을 공개합니다.', { completedRecords: p.completed_records.toLocaleString(), count: p.total_records.toLocaleString() })
+      : i18n.t('전체 {{count}}건의 개별 분류를 마치고 그룹의 의미·조건을 비교하고 있습니다. 통합과 전체 배정 검증이 남아 있습니다.', { count: p.total_records.toLocaleString() })
   }
-  if (job.status === 'RUNNING') return 'AI가 전체 로그와 관련 확정 사례를 검토하고 있습니다.'
-  if (job.status === 'RESULT_READY') return 'AI 응답의 근거와 현재 개정을 검증하고 있습니다.'
+  if (job.status === 'RUNNING') return i18n.t('AI가 전체 로그와 관련 확정 사례를 검토하고 있습니다.')
+  if (job.status === 'RESULT_READY') return i18n.t('AI 응답의 근거와 현재 개정을 검증하고 있습니다.')
   if (job.status === 'UNKNOWN') {
-    const warning = '원격 AI가 원 호출을 계속 실행 중일 수 있습니다. 새 작업은 추가 계산과 비용을 발생시킬 수 있습니다.'
-    if (job.can_retry_unknown && job.unknown_recovery && job.progress?.mode === 'BATCH') return `${aiJobParallel(job) ? '일부 배치' : '마지막 배치'}의 호출 결과가 불명확합니다. 완료된 배치는 유지되며 자동 재호출하지 않습니다. ${warning}`
-    const reason = job.unknown_recovery_error ? formatUnknownRecoveryError(job.unknown_recovery_error) || '배치 재시도 조건을 현재 확인할 수 없습니다. 작업 상태를 다시 확인해 주세요.' : '운영 담당자에게 작업 상태를 확인해 주세요.'
-    return `AI 호출 결과가 불명확합니다. 자동 재호출하지 않습니다. ${reason} ${warning}`
+    const warning = i18n.t('원격 AI가 원 호출을 계속 실행 중일 수 있습니다. 새 작업은 추가 계산과 비용을 발생시킬 수 있습니다.')
+    if (job.can_retry_unknown && job.unknown_recovery && job.progress?.mode === 'BATCH') return i18n.t('{{job}}의 호출 결과가 불명확합니다. 완료된 배치는 유지되며 자동 재호출하지 않습니다. {{warning}}', { job: aiJobParallel(job) ? i18n.t('일부 배치') : i18n.t('마지막 배치'), warning })
+    const reason = job.unknown_recovery_error ? formatUnknownRecoveryError(job.unknown_recovery_error) || i18n.t('배치 재시도 조건을 현재 확인할 수 없습니다. 작업 상태를 다시 확인해 주세요.') : i18n.t('운영 담당자에게 작업 상태를 확인해 주세요.')
+    return i18n.t('AI 호출 결과가 불명확합니다. 자동 재호출하지 않습니다. {{reason}} {{warning}}', { reason, warning })
   }
   if (job.status === 'STALE') return job.error === 'AI_CONFIG_CHANGED'
-    ? 'AI 모델 목록이나 연결 설정이 변경되어 작업을 중단했습니다. 최신 설정을 확인한 뒤 다시 요청해 주세요.'
-    : '로그·분류·판정 또는 참고 사례가 변경되어 결과를 적용하지 않았습니다. 최신 내용을 확인해 주세요.'
-  if (job.status === 'CANCELLED') return 'AI 작업이 취소되었습니다. 이전 검토 내용은 유지됩니다.'
-  if (job.status === 'COMPLETED') return 'AI 제안을 저장했습니다. 내용을 검토한 뒤 사람이 확정해 주세요.'
-  return `${WORKSPACE_ERROR_MESSAGES[job.error || ''] || 'AI 작업을 완료하지 못했습니다. 기존 검토 내용은 유지됩니다.'}${job.error ? ` (${job.error})` : ''}`
+    ? i18n.t('AI 모델 목록이나 연결 설정이 변경되어 작업을 중단했습니다. 최신 설정을 확인한 뒤 다시 요청해 주세요.')
+    : i18n.t('로그·분류·판정 또는 참고 사례가 변경되어 결과를 적용하지 않았습니다. 최신 내용을 확인해 주세요.')
+  if (job.status === 'CANCELLED') return i18n.t('AI 작업이 취소되었습니다. 이전 검토 내용은 유지됩니다.')
+  if (job.status === 'COMPLETED') return i18n.t('AI 제안을 저장했습니다. 내용을 검토한 뒤 사람이 확정해 주세요.')
+  return `${WORKSPACE_ERROR_MESSAGES[job.error || ''] || i18n.t('AI 작업을 완료하지 못했습니다. 기존 검토 내용은 유지됩니다.')}${job.error ? ` (${job.error})` : ''}`
 }
 
 export async function workspaceRequest<T>(path: string, options: { body?: unknown; csrf?: string; signal?: AbortSignal } = {}): Promise<T> {
@@ -306,8 +307,8 @@ export async function workspaceRequest<T>(path: string, options: { body?: unknow
   })
 }
 
-export const workspaceLabels: Record<string, string> = { GCA: 'GCA', VCLP: 'VC LP', SPYGLASS: 'SpyGlass', PASS: 'PASS', FAIL: 'FAIL', DEFER: '보류', UNKNOWN: '판정 보류', NOT_PERFORMED: '판정 미실행', COMPLETE: '완료', PARTIAL: '일부 해석', MISSING: '미수신' }
-export const workspaceTime = (value: string | null) => value ? new Date(value).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
+export const workspaceLabels: Record<string, string> = { GCA: 'GCA', VCLP: 'VC LP', SPYGLASS: 'SpyGlass', PASS: 'PASS', FAIL: 'FAIL', get DEFER() { return i18n.t('보류') }, get UNKNOWN() { return i18n.t('판정 보류') }, get NOT_PERFORMED() { return i18n.t('판정 미실행') }, get COMPLETE() { return i18n.t('완료') }, get PARTIAL() { return i18n.t('일부 해석') }, get MISSING() { return i18n.t('미수신') } }
+export const workspaceTime = (value: string | null) => value ? new Date(value).toLocaleString(i18n.language, { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 
 // UNKNOWN remains the wire verdict; collection-only metadata explains its cause.
 export function toolResultStatus(value: { check_status: string; evaluation_mode?: string; evaluation_status?: string }): string {
@@ -320,7 +321,7 @@ export function reportDisplayName(report: WorkspaceReport) {
   const raw = report.submitted_at || report.analysis_created_at
   const at = raw ? new Date(raw) : null
   const label = [report.item_id || report.rule || report.family, report.source?.mode].filter(Boolean).join(' · ')
-  return at && Number.isFinite(at.getTime()) ? `${label} · ${at.toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} 제출` : label
+  return at && Number.isFinite(at.getTime()) ? i18n.t('{{label}} · {{value}} 제출', { label, value: at.toLocaleString(i18n.language, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) }) : label
 }
 
 export function handleWorkspaceFailure(

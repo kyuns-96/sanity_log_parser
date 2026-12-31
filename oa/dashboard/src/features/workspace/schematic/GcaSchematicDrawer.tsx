@@ -31,6 +31,9 @@ import type {
 } from './schematicTypes'
 import { expandExistingConeNodeIds, useSchematicConeControls } from './useSchematicConeControls'
 import './schematic.css'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 export type GcaSchematicDrawerProps = {
   base: string
@@ -48,16 +51,16 @@ export type GcaSchematicDrawerProps = {
 }
 
 const ACTION_LABELS: Record<SchematicAiAnalysis['action_type'], string> = {
-  SDC_FIX: 'SDC 수정 권장',
-  WAIVE: 'Waive 검토 가능',
-  RTL_OR_NETLIST_FIX: 'RTL/넷리스트 확인',
-  NEEDS_MORE_CONE: '추가 콘 탐색 필요',
+  get SDC_FIX() { return i18n.t('SDC 수정 권장') },
+  get WAIVE() { return i18n.t('Waive 검토 가능') },
+  get RTL_OR_NETLIST_FIX() { return i18n.t('RTL/넷리스트 확인') },
+  get NEEDS_MORE_CONE() { return i18n.t('추가 콘 탐색 필요') },
 }
 
 const VERDICT_LABELS: Record<SchematicAiAnalysis['verdict'], string> = {
-  PASS: 'PASS 제안',
-  FAIL: 'FAIL 제안',
-  DEFER: '보류/추가확인',
+  get PASS() { return i18n.t('PASS 제안') },
+  get FAIL() { return i18n.t('FAIL 제안') },
+  get DEFER() { return i18n.t('보류/추가확인') },
 }
 
 export function GcaSchematicDrawer({
@@ -73,6 +76,7 @@ export function GcaSchematicDrawer({
   modelId,
   onClose,
 }: GcaSchematicDrawerProps) {
+  const { t } = useTranslation()
   const apiPrefix = circuitBase || base
   const [status, setStatus] = useState<CircuitStatus | null>(null)
   const [analysis, setAnalysis] = useState<SchematicAiAnalysis | null>(null)
@@ -180,7 +184,7 @@ export function GcaSchematicDrawer({
         null
       setSelectedNodeId(firstSelect)
     } catch (err) {
-      setError(extractErrorMessage(err, '회로도 콘을 불러오지 못했습니다.'))
+      setError(extractErrorMessage(err, t('회로도 콘을 불러오지 못했습니다.')))
     } finally {
       setLoadingCone(false)
     }
@@ -216,7 +220,7 @@ export function GcaSchematicDrawer({
         requestFocusNode(res.analysis.root_cause_node_id)
       }
     } catch (err) {
-      setError(extractErrorMessage(err, 'AI 회로도 분석을 완료하지 못했습니다.'))
+      setError(extractErrorMessage(err, t('AI 회로도 분석을 완료하지 못했습니다.')))
     } finally {
       setLoadingAi(false)
     }
@@ -242,23 +246,23 @@ export function GcaSchematicDrawer({
   return (
     <section
       className={`sch-drawer${expanded ? ' sch-drawer-expanded' : ''}`}
-      aria-label="GCA 인터랙티브 회로도 및 AI 분석"
+      aria-label={t('GCA 인터랙티브 회로도 및 AI 분석')}
     >
       <header className="sch-header">
         <div className="sch-header-title">
           <CircuitBoard size={18} aria-hidden="true" />
           <div>
             <div className="sch-header-row">
-              <h3>GCA 회로도 · Netlist/SDC 분석</h3>
+              <h3>{t('GCA 회로도 · Netlist/SDC 분석')}</h3>
               {gcaRule && <Badge variant="outline" className="sch-rule-badge">{gcaRule}</Badge>}
               {status?.available && (
                 <Badge variant="secondary" className="sch-status-badge">
-                  {status.netlist_summary ? `게이트 ${status.netlist_summary.instance_count.toLocaleString()} · 넷 ${status.netlist_summary.net_count.toLocaleString()}` : 'Netlist 연동됨'}
-                  {status.has_sdc && status.sdc_summary ? ` · SDC 클럭 ${status.sdc_summary.clock_count + status.sdc_summary.generated_clock_count}개` : ''}
+                  {status.netlist_summary ? t('게이트 {{instanceCount}} · 넷 {{netCount}}', { instanceCount: status.netlist_summary.instance_count.toLocaleString(), netCount: status.netlist_summary.net_count.toLocaleString() }) : t('Netlist 연동됨')}
+                  {status.has_sdc && status.sdc_summary ? ` ${t('· SDC 클럭 {{count}}개', { count: status.sdc_summary.clock_count + status.sdc_summary.generated_clock_count })}` : ''}
                 </Badge>
               )}
             </div>
-            {groupLabel && <p className="sch-subtitle">대상 그룹: {groupLabel}</p>}
+            {groupLabel && <p className="sch-subtitle">{t('대상 그룹: {{groupLabel}}', { groupLabel })}</p>}
           </div>
         </div>
 
@@ -269,17 +273,17 @@ export function GcaSchematicDrawer({
             onClick={() => void runAiAnalysis()}
           >
             {loadingAi ? <LoaderCircle size={14} className="spin" /> : <Sparkles size={14} />}
-            <StableLabel reserve="AI 회로도 분석">{loadingAi ? 'AI 분석 중…' : 'AI 회로도 분석'}</StableLabel>
+            <StableLabel reserve={t('AI 회로도 분석')}>{loadingAi ? t('AI 분석 중…') : t('AI 회로도 분석')}</StableLabel>
           </Button>
           <Button
             variant="outline"
             size="icon-sm"
-            aria-label={expanded ? '회로도 축소' : '회로도 전체화면 확대'}
+            aria-label={expanded ? t('회로도 축소') : t('회로도 전체화면 확대')}
             onClick={() => setExpanded(v => !v)}
           >
             {expanded ? <Minimize2 size={14} /> : <Expand size={14} />}
           </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="회로도 닫기" onClick={onClose}>
+          <Button variant="ghost" size="icon-sm" aria-label={t('회로도 닫기')} onClick={onClose}>
             <X size={15} />
           </Button>
         </div>
@@ -289,9 +293,9 @@ export function GcaSchematicDrawer({
         <div className="sch-search-box">
           <Search size={14} className="sch-search-icon" aria-hidden="true" />
           <Input
-            aria-label="핀, 인스턴스, 넷 또는 포트 검색"
+            aria-label={t('핀, 인스턴스, 넷 또는 포트 검색')}
             value={targetInput}
-            placeholder="핀/인스턴스/넷 이름 (예: u_pipe_reg0/CK)"
+            placeholder={t('핀/인스턴스/넷 이름 (예: u_pipe_reg0/CK)')}
             onFocus={openSearchHits}
             onBlur={closeSearchHitsSoon}
             onChange={e => setTargetInput(e.target.value)}
@@ -303,7 +307,7 @@ export function GcaSchematicDrawer({
             }}
           />
           {showSearchHits && searchHits.length > 0 && (
-            <ul className="sch-search-dropdown" role="listbox" aria-label="넷리스트/SDC 검색 결과">
+            <ul className="sch-search-dropdown" role="listbox" aria-label={t('넷리스트/SDC 검색 결과')}>
               {searchHits.map((hit, idx) => (
                 <li key={`${hit.kind}-${hit.name}-${idx}`}>
                   <button
@@ -326,12 +330,12 @@ export function GcaSchematicDrawer({
         </div>
 
         <Button variant="outline" size="sm" disabled={loadingCone} onClick={() => void fetchCone({ target: targetInput })}>
-          추적
+          {t('추적')}
         </Button>
 
         <select
           className="sch-select"
-          aria-label="회로도 추적 방향"
+          aria-label={t('회로도 추적 방향')}
           value={direction}
           onChange={e => {
             const d = e.target.value as 'auto' | 'fanin' | 'fanout' | 'both'
@@ -339,16 +343,16 @@ export function GcaSchematicDrawer({
             void fetchCone({ dir: d })
           }}
         >
-          <option value="auto">방향: 룰 자동</option>
-          <option value="fanin">Fanin (상류)</option>
-          <option value="fanout">Fanout (하류)</option>
-          <option value="both">양방향</option>
+          <option value="auto">{t('방향: 룰 자동')}</option>
+          <option value="fanin">{t('Fanin (상류)')}</option>
+          <option value="fanout">{t('Fanout (하류)')}</option>
+          <option value="both">{t('양방향')}</option>
         </select>
 
         {status && status.available_modes.length > 1 && (
           <select
             className="sch-select"
-            aria-label="SDC 모드 선택"
+            aria-label={t('SDC 모드 선택')}
             value={modeName}
             onChange={e => {
               const nextMode = e.target.value
@@ -372,15 +376,15 @@ export function GcaSchematicDrawer({
               void fetchCone({ collapse: next })
             }}
           />
-          버퍼 체인 축약
+          {t('버퍼 체인 축약')}
           {cone && (cone.collapsed_buffer_count || 0) > 0 && (
-            <span className="sch-collapsed-pill">-{cone.collapsed_buffer_count}단</span>
+            <span className="sch-collapsed-pill">{t('-{{collapsedBufferCount}}단', { collapsedBufferCount: cone.collapsed_buffer_count })}</span>
           )}
         </label>
 
-        <label className="sch-toggle" title="추적 대상 모듈 밖의 셀을 모듈 블록 하나로 묶어 표시">
+        <label className="sch-toggle" title={t('추적 대상 모듈 밖의 셀을 모듈 블록 하나로 묶어 표시')}>
           <input type="checkbox" checked={foldModules} onChange={e => setFoldModules(e.target.checked)} />
-          외부 모듈 접기
+          {t('외부 모듈 접기')}
         </label>
       </div>
 
@@ -396,8 +400,8 @@ export function GcaSchematicDrawer({
               }}
             >
               <GitBranch size={13} />
-              공통 상류 원인: <strong>{cone.common_root_cause.name}</strong>
-              <span>({cone.common_root_cause.covered_count}/{cone.common_root_cause.sample_count}건 · {cone.common_root_cause.coverage_pct}%)</span>
+              {t('공통 상류 원인:')} <strong>{cone.common_root_cause.name}</strong>
+              <span>{t('({{coveredCount}}/{{count}}건 · {{coveragePct}}%)', { coveredCount: cone.common_root_cause.covered_count, count: cone.common_root_cause.sample_count, coveragePct: cone.common_root_cause.coverage_pct })}</span>
             </button>
           )}
           {cone.blocking_findings.slice(0, 2).map((bf, idx) => (
@@ -411,7 +415,7 @@ export function GcaSchematicDrawer({
               }}
             >
               <AlertTriangle size={13} />
-              차단 감지: <strong>{bf.node_name}/{bf.pin}</strong> · {bf.reason}
+              {t('차단 감지:')} <strong>{bf.node_name}/{bf.pin}</strong> · {dataText(bf.reason)}
             </button>
           ))}
         </div>
@@ -424,7 +428,7 @@ export function GcaSchematicDrawer({
           {loadingCone ? (
             <div className="sch-empty-state" role="status">
               <LoaderCircle size={20} className="spin" />
-              <span>넷리스트 연결 그래프와 SDC 제약을 슬라이싱하고 있습니다…</span>
+              <span>{t('넷리스트 연결 그래프와 SDC 제약을 슬라이싱하고 있습니다…')}</span>
             </div>
           ) : cone?.found ? (
             <>
@@ -448,7 +452,7 @@ export function GcaSchematicDrawer({
                 }}
               />
               {selectedNode && (
-                <div className="sch-inspector" aria-label="선택 노드 상세">
+                <div className="sch-inspector" aria-label={t('선택 노드 상세')}>
                   <div className="sch-inspector-head">
                     <div>
                       <Badge variant="outline">{selectedNode.logic_kind}</Badge>
@@ -468,7 +472,7 @@ export function GcaSchematicDrawer({
                             void fetchCone({ collapse: false })
                           }}
                         >
-                          <Layers size={13} />버퍼 {selectedNode.collapsed_count}단 펼치기
+                          <Layers size={13} />{t('버퍼 {{collapsedCount}}단 펼치기', { collapsedCount: selectedNode.collapsed_count })}
                         </Button>
                       ) : (
                         <>
@@ -478,7 +482,7 @@ export function GcaSchematicDrawer({
                             disabled={loadingCone}
                             onClick={() => void fetchCone({ expandNodeId: selectedNode.id, expandDirection: 'fanin', keepExisting: true })}
                           >
-                            <ArrowLeft size={13} />Fanin 확장
+                            <ArrowLeft size={13} />{t('Fanin 확장')}
                           </Button>
                           <Button
                             variant="outline"
@@ -486,7 +490,7 @@ export function GcaSchematicDrawer({
                             disabled={loadingCone}
                             onClick={() => void fetchCone({ expandNodeId: selectedNode.id, expandDirection: 'fanout', keepExisting: true })}
                           >
-                            Fanout 확장<ArrowRight size={13} />
+                            {t('Fanout 확장')}<ArrowRight size={13} />
                           </Button>
                           <Button
                             variant="ghost"
@@ -497,7 +501,7 @@ export function GcaSchematicDrawer({
                               void fetchCone({ target: selectedNode.name, keepExisting: false })
                             }}
                           >
-                            이 노드로 재중심
+                            {t('이 노드로 재중심')}
                           </Button>
                         </>
                       )}
@@ -506,7 +510,7 @@ export function GcaSchematicDrawer({
                   <div className="sch-inspector-pins">
                     {selectedNode.collapsed_members?.length ? (
                       <div className="sch-chain-members">
-                        <span>축약된 체인 ({selectedNode.inversion_parity === 'odd' ? '반전 홀수' : '동상 짝수'}): </span>
+                        <span>{t('축약된 체인 ({{inversionParity}}):', { inversionParity: selectedNode.inversion_parity === 'odd' ? t('반전 홀수') : t('동상 짝수') })} </span>
                         {selectedNode.collapsed_members.map(m => (
                           <code key={m.id}>{m.name} ({m.master})</code>
                         ))}
@@ -516,7 +520,7 @@ export function GcaSchematicDrawer({
                         <span
                           key={pin.name}
                           className={`sch-pin-pill${pin.blocked_reason ? ' sch-pin-blocked' : ''}${pin.role === 'CLOCK' ? ' sch-pin-clock' : ''}`}
-                          title={pin.blocked_reason || `net: ${pin.net}`}
+                          title={dataText(pin.blocked_reason) || `net: ${pin.net}`}
                         >
                           <b>{pin.name}</b>
                           <small>{pin.net.split('/').slice(-1)[0]}</small>
@@ -531,18 +535,18 @@ export function GcaSchematicDrawer({
           ) : (
             <div className="sch-empty-state">
               <CircuitBoard size={26} />
-              <strong>{cone?.message || '표시할 회로도가 없습니다.'}</strong>
-              <p>VWP에서 <code>python -m vwp.circuit --netlist ... --sdc ...</code>으로 압축 팩을 업로드하면 즉시 회로도가 표시됩니다.</p>
+              <strong>{dataText(cone?.message) || t('표시할 회로도가 없습니다.')}</strong>
+              <p><Trans t={t} i18nKey="VWP에서 <code>python -m vwp.circuit --netlist ... --sdc ...</code>으로 압축 팩을 업로드하면 즉시 회로도가 표시됩니다." components={{ code: <code /> }} /></p>
             </div>
           )}
         </div>
 
-        <aside className="sch-ai-col" aria-label="AI 회로도 분석 및 SDC 근거">
+        <aside className="sch-ai-col" aria-label={t('AI 회로도 분석 및 SDC 근거')}>
           <div className="sch-ai-prompt-row">
             <Input
-              aria-label="AI 추가 질문 (선택)"
+              aria-label={t('AI 추가 질문 (선택)')}
               value={aiQuestion}
-              placeholder="AI에게 추가 질문 (예: Func 모드 버그인가요?)"
+              placeholder={t('AI에게 추가 질문 (예: Func 모드 버그인가요?)')}
               onChange={e => setAiQuestion(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter' && cone?.found && !loadingAi) void runAiAnalysis()
@@ -557,22 +561,22 @@ export function GcaSchematicDrawer({
                   {VERDICT_LABELS[analysis.verdict]}
                 </Badge>
                 <Badge variant="outline">{ACTION_LABELS[analysis.action_type]}</Badge>
-                <Badge variant="secondary">신뢰도 {analysis.confidence}</Badge>
+                <Badge variant="secondary">{t('신뢰도 {{confidence}}', { confidence: analysis.confidence })}</Badge>
                 <span className="sch-ai-mode">
                   {analysis.analysis_mode === 'oa_llm'
                     ? `OA AI · ${analysis.model || 'LLM'}`
                     : analysis.analysis_mode === 'demo_synthetic'
-                      ? '합성 데모 분석'
-                      : '규칙 기반 회로 검증'}
+                      ? t('합성 데모 분석')
+                      : t('규칙 기반 회로 검증')}
                 </span>
               </div>
 
-              <h4 className="sch-ai-summary">{analysis.summary}</h4>
-              <p className="sch-ai-explanation">{analysis.explanation}</p>
+              <h4 className="sch-ai-summary">{dataText(analysis.summary)}</h4>
+              <p className="sch-ai-explanation">{dataText(analysis.explanation)}</p>
 
               {analysis.root_cause_pin && (
                 <div className="sch-ai-meta-row">
-                  <span>핵심 원인 핀</span>
+                  <span>{t('핵심 원인 핀')}</span>
                   <button
                     type="button"
                     className="sch-jump-link"
@@ -590,7 +594,7 @@ export function GcaSchematicDrawer({
 
               {analysis.sdc_citations.length > 0 && (
                 <div className="sch-ai-meta-row">
-                  <span>SDC 인용</span>
+                  <span>{t('SDC 인용')}</span>
                   <div className="sch-citations">
                     {analysis.sdc_citations.map(cit => (
                       <code key={cit}>{cit}</code>
@@ -602,26 +606,26 @@ export function GcaSchematicDrawer({
               {analysis.suggested_fix_or_waiver && (
                 <div className="sch-ai-fix-box">
                   <div className="sch-ai-fix-head">
-                    <strong>권장 조치 / 근거 초안</strong>
-                    <Button variant="ghost" size="icon-sm" aria-label="권장 조치 복사" onClick={() => void copySuggestedFix()}>
+                    <strong>{t('권장 조치 / 근거 초안')}</strong>
+                    <Button variant="ghost" size="icon-sm" aria-label={t('권장 조치 복사')} onClick={() => void copySuggestedFix()}>
                       {copiedFix ? <Check size={13} /> : <Copy size={13} />}
                     </Button>
                   </div>
-                  <p>{analysis.suggested_fix_or_waiver}</p>
+                  <p>{dataText(analysis.suggested_fix_or_waiver)}</p>
                 </div>
               )}
             </div>
           ) : (
             <div className="sch-ai-placeholder">
               <Sparkles size={20} />
-              <strong>AI 회로도 기반 원인 분석</strong>
-              <p>상단의 <b>AI 회로도 분석</b>을 누르면 현재 회로도의 게이트 연결·버퍼 축약 경로·SDC <code>set_case_analysis</code> 차단 지점·공통 상류 원인을 종합해 원인과 권장 조치를 제안하고 문제 노드를 강조 표시합니다.</p>
+              <strong>{t('AI 회로도 기반 원인 분석')}</strong>
+              <p><Trans t={t} i18nKey="상단의 <b>AI 회로도 분석</b>을 누르면 현재 회로도의 게이트 연결·버퍼 축약 경로·SDC <code>set_case_analysis</code> 차단 지점·공통 상류 원인을 종합해 원인과 권장 조치를 제안하고 문제 노드를 강조 표시합니다." components={{ b: <b />, code: <code /> }} /></p>
             </div>
           )}
 
           {cone?.found && (
             <div className="sch-sdc-panel">
-              <h4>SDC · 차단 요약</h4>
+              <h4>{t('SDC · 차단 요약')}</h4>
               {cone.blocking_findings.length > 0 ? (
                 <ul className="sch-sdc-list">
                   {cone.blocking_findings.map((bf, i) => (
@@ -634,19 +638,19 @@ export function GcaSchematicDrawer({
                         }}
                       >
                         <strong className="sch-text-danger">{bf.node_name}/{bf.pin}</strong>
-                        <span>{bf.reason}</span>
+                        <span>{dataText(bf.reason)}</span>
                         {bf.const_source && <small>{bf.const_source}</small>}
                       </button>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p className="sch-muted">현재 콘 내 상수/Disable 차단 지점이 없습니다.</p>
+                <p className="sch-muted">{t('현재 콘 내 상수/Disable 차단 지점이 없습니다.')}</p>
               )}
 
               {cone.exceptions.length > 0 && (
                 <div className="sch-sdc-sub">
-                  <h5>관련 Timing Exception ({cone.exceptions.length})</h5>
+                  <h5>{t('관련 Timing Exception ({{exceptionCount}})', { exceptionCount: cone.exceptions.length })}</h5>
                   <ul>
                     {cone.exceptions.slice(0, 6).map((ex, i) => (
                       <li key={i}>
@@ -664,7 +668,7 @@ export function GcaSchematicDrawer({
 
               {cone.clock_groups.length > 0 && (
                 <div className="sch-sdc-sub">
-                  <h5>관련 Clock Groups ({cone.clock_groups.length})</h5>
+                  <h5>{t('관련 Clock Groups ({{clockGroupCount}})', { clockGroupCount: cone.clock_groups.length })}</h5>
                   <ul>
                     {cone.clock_groups.slice(0, 4).map((cg, i) => (
                       <li key={i}>

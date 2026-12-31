@@ -52,6 +52,7 @@ import {
   type PlacedLabelBox,
   type RouteScreenSegment,
 } from './CtsLongestPathOverlay'
+import i18n from '@/lib/i18n'
 
 export type CanvasDensityMapResult = ReturnType<typeof computeDensityMap>
 export type CanvasRoutingHeatmapResult = RenderedRoutingHeatmap
@@ -1030,8 +1031,8 @@ export async function captureFloorplanCanvasSnapshot(
               cx += ctx.measureText(g.label).width + 20
             }
           } else if (ctsView.colorBy === 'bound') {
-            ctx.fillStyle = isDarkTheme ? '#60a5fa' : '#2563eb'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText('Bound 정상', cx + 12, cy); cx += 88
-            ctx.fillStyle = isDarkTheme ? '#f87171' : '#dc2626'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText('Bound 이탈', cx + 12, cy); cx += 88
+            ctx.fillStyle = isDarkTheme ? '#60a5fa' : '#2563eb'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText(i18n.t('Bound 정상'), cx + 12, cy); cx += 88
+            ctx.fillStyle = isDarkTheme ? '#f87171' : '#dc2626'; ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText(i18n.t('Bound 이탈'), cx + 12, cy); cx += 88
           } else if (ctsView.colorBy === 'clock') {
             for (const ck of ctsPackStore.index.clocks.slice(0, 6)) {
               ctx.fillStyle = clockColorHex(ck.id, isDarkTheme); ctx.fillRect(cx, cy - 4, 9, 9); ctx.fillStyle = footerText; ctx.fillText(ck.name, cx + 12, cy)
@@ -1068,17 +1069,17 @@ export async function captureFloorplanCanvasSnapshot(
           ctx.fillRect(cx, cy - 4, 140, 8)
           cx += 148
           ctx.fillStyle = footerMuted
-          ctx.fillText(`최대 ${lay.peak_pct}% · 평균 ${lay.mean_pct}% · P95 ${lay.p95_pct}%`, cx + 4, cy)
+          ctx.fillText(i18n.t('최대 {{peakPct}}% · 평균 {{meanPct}}% · P95 {{p95Pct}}%', { peakPct: lay.peak_pct, meanPct: lay.mean_pct, p95Pct: lay.p95_pct }), cx + 4, cy)
         } else if (densityMapResult) {
           const meta = DENSITY_MAP_META[densityMapResult.mode]
           const drv = densityMapResult.driveBreakdown
           const drvMeta = drv ? DRIVE_FOCUS_META[drv.focusBucket] : null
-          const srcTag = densityMapResult.source === 'csv_hierarchy' ? ' · CSV 계층' : ''
+          const srcTag = densityMapResult.source === 'csv_hierarchy' ? ` ${i18n.t('· CSV 계층')}` : ''
           const vt = densityMapResult.vtBreakdown
           const basisTag = vt
-            ? (vt.splitLlp ? (vt.focusClass !== 'all' ? ` · ${VT_DETAIL_CLASS_MAP[vt.focusClass].label} · Std-cell` : ' · LLP 구분 · Std-cell') : ' · Std-cell 기준')
+            ? (vt.splitLlp ? (vt.focusClass !== 'all' ? ` · ${VT_DETAIL_CLASS_MAP[vt.focusClass].label} · Std-cell` : ` ${i18n.t('· LLP 구분 · Std-cell')}`) : ` ${i18n.t('· Std-cell 기준')}`)
             : drv
-              ? ' · Std-cell 기준'
+              ? ` ${i18n.t('· Std-cell 기준')}`
               : ''
           const titleShort = drvMeta ? drvMeta.shortLabel : meta.shortLabel
           const labelText = `${titleShort} (${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)}µm${basisTag}${srcTag}):`
@@ -1096,21 +1097,21 @@ export async function captureFloorplanCanvasSnapshot(
           ctx.fillStyle = footerMuted
           const summaryText = vt
             ? (vt.splitLlp && vt.focusClass !== 'all' && !isVtLvtFocus(vt.focusClass)
-                ? `${VT_DETAIL_CLASS_MAP[vt.focusClass].label} 최대 ${vt.focusPeakPct}% · 평균 ${vt.focusMeanPct}%`
+                ? i18n.t('{{label}} 최대 {{focusPeakPct}}% · 평균 {{focusMeanPct}}%', { label: VT_DETAIL_CLASS_MAP[vt.focusClass].label, focusPeakPct: vt.focusPeakPct, focusMeanPct: vt.focusMeanPct })
                 : vt.splitLlp
-                  ? `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · L ${vt.meanLvtRegPct}+${vt.meanLvtLlpPct}% · R ${vt.meanRvtRegPct}+${vt.meanRvtLlpPct}% · H ${vt.meanHvtRegPct}+${vt.meanHvtLlpPct}%`
-                  : `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · LVT 최대 ${densityMapResult.peakPct}% · 평균 L${vt.meanLvtPct}%/R${vt.meanRvtPct}%/H${vt.meanHvtPct}%`)
+                  ? i18n.t('목표 {{targetLvtPct}}% · 초과 {{overBins}} · 근접 {{nearBins}} · L {{meanLvtRegPct}}+{{meanLvtLlpPct}}% · R {{meanRvtRegPct}}+{{meanRvtLlpPct}}% · H {{meanHvtRegPct}}+{{meanHvtLlpPct}}%', { targetLvtPct: formatVtPct(vt.targetLvtPct), overBins: vt.overBins, nearBins: vt.nearBins, meanLvtRegPct: vt.meanLvtRegPct, meanLvtLlpPct: vt.meanLvtLlpPct, meanRvtRegPct: vt.meanRvtRegPct, meanRvtLlpPct: vt.meanRvtLlpPct, meanHvtRegPct: vt.meanHvtRegPct, meanHvtLlpPct: vt.meanHvtLlpPct })
+                  : i18n.t('목표 {{targetLvtPct}}% · 초과 {{overBins}} · 근접 {{nearBins}} · LVT 최대 {{peakPct}}% · 평균 L{{meanLvtPct}}%/R{{meanRvtPct}}%/H{{meanHvtPct}}%', { targetLvtPct: formatVtPct(vt.targetLvtPct), overBins: vt.overBins, nearBins: vt.nearBins, peakPct: densityMapResult.peakPct, meanLvtPct: vt.meanLvtPct, meanRvtPct: vt.meanRvtPct, meanHvtPct: vt.meanHvtPct }))
             : drv && drvMeta
               ? (drv.focusBucket === 'all'
-                  ? `D4+ 밀도 최대 ${drv.peakD4AreaDensityPct}% · D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` (D8+ ${drv.meanD8PlusPct}%)` : ''} · 평균 ${drv.meanDriveX.toFixed(1)}x${drv.hasClockSplit && drv.meanLogicD4PlusPct !== null ? ` · Logic ${drv.meanLogicD4PlusPct}%` : ''}${drv.totalPowerMw !== null ? ` · Power ${drv.totalPowerMw}mW` : ''}`
+                  ? i18n.t('D4+ 밀도 최대 {{peakD4AreaDensityPct}}% · D4+ {{meanD4PlusPct}}%{{meanD8PlusPct}} · 평균 {{meanDriveX}}x{{meanLogicD4PlusPct}}{{totalPowerMw}}', { peakD4AreaDensityPct: drv.peakD4AreaDensityPct, meanD4PlusPct: drv.meanD4PlusPct, meanD8PlusPct: drv.meanD8PlusPct !== null ? ` (D8+ ${drv.meanD8PlusPct}%)` : '', meanDriveX: drv.meanDriveX.toFixed(1), meanLogicD4PlusPct: drv.hasClockSplit && drv.meanLogicD4PlusPct !== null ? ` · Logic ${drv.meanLogicD4PlusPct}%` : '', totalPowerMw: drv.totalPowerMw !== null ? ` · Power ${drv.totalPowerMw}mW` : '' })
                   : drv.focusBucket === 'mean'
-                  ? `평균 ${drv.meanDriveX.toFixed(1)}x · 최대 ${drv.peakDriveX.toFixed(1)}x · D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` · D8+ ${drv.meanD8PlusPct}%` : ''}`
+                  ? i18n.t('평균 {{meanDriveX}}x · 최대 {{peakDriveX}}x · D4+ {{meanD4PlusPct}}%{{meanD8PlusPct}}', { meanDriveX: drv.meanDriveX.toFixed(1), peakDriveX: drv.peakDriveX.toFixed(1), meanD4PlusPct: drv.meanD4PlusPct, meanD8PlusPct: drv.meanD8PlusPct !== null ? ` · D8+ ${drv.meanD8PlusPct}%` : '' })
                   : drv.focusBucket === 'lvt_x_drive'
-                    ? `이중병목 ${drv.crossCounts.bottleneck} · 버퍼/클럭 ${drv.crossCounts.bufferClock} · LVT≥${drv.lvtCrossCutPct ?? 25}% × D4+≥${drv.driveCrossCutPct}%`
+                    ? i18n.t('이중병목 {{bottleneck}} · 버퍼/클럭 {{bufferClock}} · LVT≥{{lvtCrossCutPct}}% × D4+≥{{driveCrossCutPct}}%', { bottleneck: drv.crossCounts.bottleneck, bufferClock: drv.crossCounts.bufferClock, lvtCrossCutPct: drv.lvtCrossCutPct ?? 25, driveCrossCutPct: drv.driveCrossCutPct })
                     : drv.focusBucket === 'delta'
-                      ? `최대 증가 +${drv.maxIncDeltaD4Pct ?? 0}%p · 최대 감소 ${drv.maxDecDeltaD4Pct ?? 0}%p · 평균 Δ ${(drv.meanDeltaD4Pct ?? 0) >= 0 ? '+' : ''}${drv.meanDeltaD4Pct ?? 0}%p`
-                      : `${drvMeta.peakLabel} ${densityMapResult.peakPct}% · 평균 ${drv.meanDriveX.toFixed(1)}x · D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` / D8+ ${drv.meanD8PlusPct}%` : ''}`)
-              : `최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`
+                      ? i18n.t('최대 증가 +{{maxIncDeltaD4Pct}}%p · 최대 감소 {{maxDecDeltaD4Pct}}%p · 평균 Δ {{meanDeltaD4Pct}}{{meanDeltaD4Pct2}}%p', { maxIncDeltaD4Pct: drv.maxIncDeltaD4Pct ?? 0, maxDecDeltaD4Pct: drv.maxDecDeltaD4Pct ?? 0, meanDeltaD4Pct: (drv.meanDeltaD4Pct ?? 0) >= 0 ? '+' : '', meanDeltaD4Pct2: drv.meanDeltaD4Pct ?? 0 })
+                      : i18n.t('{{peakLabel}} {{peakPct}}% · 평균 {{meanDriveX}}x · D4+ {{meanD4PlusPct}}%{{meanD8PlusPct}}', { peakLabel: drvMeta.peakLabel, peakPct: densityMapResult.peakPct, meanDriveX: drv.meanDriveX.toFixed(1), meanD4PlusPct: drv.meanD4PlusPct, meanD8PlusPct: drv.meanD8PlusPct !== null ? ` / D8+ ${drv.meanD8PlusPct}%` : '' }))
+              : i18n.t('최대 {{peakPct}}% · 평균 {{meanPct}}%', { peakPct: densityMapResult.peakPct, meanPct: densityMapResult.meanPct })
           ctx.fillText(summaryText, cx + 4, cy)
         }
         ctx.restore()
@@ -1136,10 +1137,10 @@ export async function captureFloorplanCanvasSnapshot(
         }
       }
       const modeDesc = moduleLayers.length > 0
-        ? `셀 뷰 · Instance ${moduleLayers.length}개 색칠 (${Math.round(view.zoom * 100)}%)`
+        ? i18n.t('셀 뷰 · Instance {{count}}개 색칠 ({{zoom}}%)', { count: moduleLayers.length, zoom: Math.round(view.zoom * 100) })
         : densityMapResult
           ? `${densityMapResult.driveBreakdown ? DRIVE_FOCUS_META[densityMapResult.driveBreakdown.focusBucket].shortLabel : DENSITY_MAP_META[densityMapResult.mode].shortLabel} (${Math.round(view.zoom * 100)}%)`
-          : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
+          : `${colorBy === 'bist' ? 'BIST' : i18n.t('기본 배치')} (${Math.round(view.zoom * 100)}%)`
       return {
         id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         filename: opts?.filename || `fp_${isCropped ? 'region' : 'live_view'}_${Date.now().toString(36)}.png`,
@@ -1151,7 +1152,7 @@ export async function captureFloorplanCanvasSnapshot(
         width_px: finalW,
         height_px: finalH,
         checklist_item_id: opts?.checklistItemId ?? null,
-        captured_at: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+        captured_at: new Date().toLocaleTimeString(i18n.language, { hour12: false }),
       }
 }
 
@@ -1186,13 +1187,13 @@ export async function copyCanvasCaptureToClipboard(
       snapshot,
       copied: false,
       errorMessage: typeof window !== 'undefined' && !window.isSecureContext
-        ? 'HTTPS(보안 연결) 환경에서만 이미지 클립보드 복사가 허용됩니다.'
-        : '현재 브라우저에서 이미지 클립보드 복사를 지원하지 않습니다.',
+        ? i18n.t('HTTPS(보안 연결) 환경에서만 이미지 클립보드 복사가 허용됩니다.')
+        : i18n.t('현재 브라우저에서 이미지 클립보드 복사를 지원하지 않습니다.'),
     }
   }
 
   const blobPromise = captureTask.then(shot => {
-    if (!shot) throw new Error('캡처 이미지를 생성하지 못했습니다.')
+    if (!shot) throw new Error(i18n.t('캡처 이미지를 생성하지 못했습니다.'))
     return dataUrlToPngBlob(shot.data_url)
   })
   // Prevent unhandled rejection if clipboard write finishes/fails differently from captureTask
@@ -1209,7 +1210,7 @@ export async function copyCanvasCaptureToClipboard(
   const snapshot = await captureTask
   if (!snapshot) {
     if (writeAttempt) writeAttempt.catch(() => {})
-    return { snapshot: null, copied: false, errorMessage: '캡처 이미지를 생성하지 못했습니다.' }
+    return { snapshot: null, copied: false, errorMessage: i18n.t('캡처 이미지를 생성하지 못했습니다.') }
   }
 
   if (writeAttempt) {
@@ -1227,8 +1228,8 @@ export async function copyCanvasCaptureToClipboard(
     return { snapshot, copied: true }
   } catch (err) {
     const msg = err instanceof Error && err.name === 'NotAllowedError'
-      ? '클립보드 복사 권한이 거부되었습니다. 아래 저장 버튼으로 PNG를 내려받을 수 있습니다.'
-      : '클립보드 복사에 실패했습니다. 아래 저장 버튼으로 PNG를 내려받을 수 있습니다.'
+      ? i18n.t('클립보드 복사 권한이 거부되었습니다. 아래 저장 버튼으로 PNG를 내려받을 수 있습니다.')
+      : i18n.t('클립보드 복사에 실패했습니다. 아래 저장 버튼으로 PNG를 내려받을 수 있습니다.')
     return { snapshot, copied: false, errorMessage: msg }
   }
 }

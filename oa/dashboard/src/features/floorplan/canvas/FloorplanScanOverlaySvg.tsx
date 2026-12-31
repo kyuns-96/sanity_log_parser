@@ -18,6 +18,7 @@ import {
   svgRectCorners,
   type SvgClipRect,
 } from './helpers'
+import { useTranslation } from 'react-i18next'
 
 export interface FloorplanScanOverlaySvgProps {
   scanPackStore: ScanPackStore
@@ -46,6 +47,7 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
   onSelectElement,
   onSelectHop,
 }: FloorplanScanOverlaySvgProps) {
+  const { t } = useTranslation()
   const [polyTick, setPolyTick] = useState(0)
 
   const occResult = useMemo(
@@ -209,7 +211,7 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
             }}
           >
             <title>
-              {`${hop.chain_name} hop #${hop.hop_index} · ${hop.manhattan_um.toFixed(1)}μm${hop.crosses_macro ? ` · Macro 횡단(${hop.crossed_macro_name || ''})` : ''}`}
+              {`${hop.chain_name} hop #${hop.hop_index} · ${hop.manhattan_um.toFixed(1)}μm${hop.crosses_macro ? ` ${t('· Macro 횡단({{crossedMacroName}})', { crossedMacroName: hop.crossed_macro_name || '' })}` : ''}`}
             </title>
             {isHi && (
               <line
@@ -262,7 +264,7 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
             }}
           >
             <title>
-              {`${meta.label}: ${el.name} (${el.cell_count} cells, span ${el.intra_span_um.toFixed(1)}μm${el.nearest_pin_um !== null ? `, pin ${el.nearest_pin_name} ${el.nearest_pin_um.toFixed(1)}μm` : ''}${el.in_macro_channel ? ' · Macro 채널 끼임' : ''})`}
+              {`${meta.label}: ${el.name} (${el.cell_count} cells, span ${el.intra_span_um.toFixed(1)}μm${el.nearest_pin_um !== null ? `, pin ${el.nearest_pin_name} ${el.nearest_pin_um.toFixed(1)}μm` : ''}${el.in_macro_channel ? ` ${t('· Macro 채널 끼임')}` : ''})`}
             </title>
             {el.nearest_pin_pos_um && (el.kind === 'edt' || el.kind === 'edt_decomp' || el.kind === 'edt_comp' || el.kind === 'wbr') && (
               renderClippedDashedSegment({
@@ -311,7 +313,7 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
         const [bx0, by0, bx1, by1] = cl.bbox_um
         const pad = Math.max(px(10), 4)
         const isSel = scanView.selectedClusterId === cl.cluster_id
-        const badgeTxt = `OCC 군집 #${cl.cluster_id + 1} · ${cl.size}개 (${cl.span_um.toFixed(0)}μm)`
+        const badgeTxt = t('OCC 군집 #{{clusterId}} · {{count}}개 ({{spanUm}}μm)', { clusterId: cl.cluster_id + 1, count: cl.size, spanUm: cl.span_um.toFixed(0) })
         const rx = bx0 - pad
         const ry = -(by1 + pad)
         const rw = Math.max(px(20), bx1 - bx0 + pad * 2)
@@ -394,7 +396,7 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
             }}
           >
             <title>
-              {`OCC: ${occ.name} (${occ.cell_count} cells, span ${occ.intra_span_um.toFixed(1)}μm${occ.nearest_peer_um !== null ? `, 최근접 OCC ${occ.nearest_peer_um.toFixed(1)}μm` : ''}${occ.clock_domain ? `, clk ${occ.clock_domain}` : ''}${occ.cts_dist_um !== null ? `, CTS 거리 ${occ.cts_dist_um.toFixed(1)}μm` : ''})`}
+              {`OCC: ${occ.name} (${occ.cell_count} cells, span ${occ.intra_span_um.toFixed(1)}μm${occ.nearest_peer_um !== null ? t(', 최근접 OCC {{nearestPeerUm}}μm', { nearestPeerUm: occ.nearest_peer_um.toFixed(1) }) : ''}${occ.clock_domain ? `, clk ${occ.clock_domain}` : ''}${occ.cts_dist_um !== null ? t(', CTS 거리 {{ctsDistUm}}μm', { ctsDistUm: occ.cts_dist_um.toFixed(1) }) : ''})`}
             </title>
             {scanView.showOccCtsLinks && occ.cts_root_um && (
               <g pointerEvents="none">

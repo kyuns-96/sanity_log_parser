@@ -2,8 +2,11 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { detailSchema, request, type Auth, type ComparisonDetail } from '../api'
 import type { ChildState } from '../HierarchyBrowser'
 import { referenceRows } from './hierarchyUtils'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export function useComparisonDetail(auth: Auth, refreshVersion: number, observed: string, alive: RefObject<boolean>) {
+  const { t } = useTranslation()
   const [comparisonId, setComparisonId] = useState('')
   const [detail, setDetail] = useState<ComparisonDetail | null>(null)
   const [designRoots, setDesignRoots] = useState<ReturnType<typeof referenceRows>>([])
@@ -69,7 +72,7 @@ export function useComparisonDetail(auth: Auth, refreshVersion: number, observed
       } catch (cause) {
         if (!controller.signal.aborted) {
           setDetail(null)
-          setDetailError(cause instanceof Error ? cause.message : '비교 결과를 조회하지 못했습니다.')
+          setDetailError(cause instanceof Error ? cause.message : i18n.t('비교 결과를 조회하지 못했습니다.'))
         }
       } finally {
         if (!controller.signal.aborted) setDetailLoading(false)
@@ -108,7 +111,7 @@ export function useComparisonDetail(auth: Auth, refreshVersion: number, observed
       }))
     } catch (cause) {
       if (alive.current && !signal?.aborted) {
-        update(state => ({ ...state, loading: false, error: cause instanceof Error ? cause.message : '하위 instance를 조회하지 못했습니다.' }))
+        update(state => ({ ...state, loading: false, error: cause instanceof Error ? cause.message : t('하위 instance를 조회하지 못했습니다.') }))
       }
     }
   }

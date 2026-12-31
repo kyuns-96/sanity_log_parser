@@ -24,10 +24,12 @@ import { InspectorPaneBanner } from './inspector/InspectorPrimitives'
 import { InspectorReviewHeaderCard, InspectorReviewSummary } from './inspector/InspectorReviewSummary'
 import { InspectorReviewWizardStep } from './inspector/InspectorReviewWizardStep'
 import type { FloorplanInspectorProps, InspectorTab, MacroKindFilter } from './inspector/inspectorTypes'
+import { useTranslation } from 'react-i18next'
 
 export type { FloorplanInspectorProps, InspectorTab } from './inspector/inspectorTypes'
 
 export function FloorplanInspector(props: FloorplanInspectorProps) {
+  const { t } = useTranslation()
   const {
     scene,
     cellPackStore = null,
@@ -272,7 +274,7 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
       onSelectChecklistView(curItem.id, viewId, target + 1, curItem.title, { ...opts, matchAnyItemTab: true })
     }
     if (!opts?.immediate && onScheduleViewTransition) {
-      onScheduleViewTransition(`체크리스트 #${target + 1} 불러오는 중…`, applyStep)
+      onScheduleViewTransition(t('체크리스트 #{{target}} 불러오는 중…', { target: target + 1 }), applyStep)
     } else {
       applyStep()
     }
@@ -295,7 +297,7 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
   }
 
   return (
-    <aside className="fp-inspector" aria-label="Floorplan 검토 패널">
+    <aside className="fp-inspector" aria-label={t('Floorplan 검토 패널')}>
       {linkedPaneBanner && <InspectorPaneBanner banner={linkedPaneBanner} />}
       <div className="fp-inspector-tabs" role="tablist">
         <button
@@ -316,7 +318,7 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
             const needsRestore = Boolean(tab === 'review' || tab === 'cts' || ctsView?.enabled || activeChecklistView || activeCustomViewId)
             if (tab !== 'layout' && needsRestore && onScheduleViewTransition) {
               setPendingTab('layout')
-              onScheduleViewTransition('Hard Macro 뷰 복원 중…', enterHardMacro)
+              onScheduleViewTransition(t('Hard Macro 뷰 복원 중…'), enterHardMacro)
             } else {
               onCancelViewTransition?.()
               enterHardMacro()
@@ -346,7 +348,7 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
             const needsCtsTransition = Boolean(ctsPackStore && (!ctsView?.enabled || Boolean(activeChecklistView && !activeChecklistView.itemId.startsWith('cts_'))))
             if (tab !== 'cts' && needsCtsTransition && onScheduleViewTransition) {
               setPendingTab('cts')
-              onScheduleViewTransition('CTS 뷰 불러오는 중…', enterCts)
+              onScheduleViewTransition(t('CTS 뷰 불러오는 중…'), enterCts)
             } else {
               onCancelViewTransition?.()
               enterCts()
@@ -404,7 +406,7 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
               }
               if (tab !== 'review' && needsViewSwitch && onScheduleViewTransition) {
                 setPendingTab('review')
-                onScheduleViewTransition('체크리스트 불러오는 중…', enterReview)
+                onScheduleViewTransition(t('체크리스트 불러오는 중…'), enterReview)
               } else {
                 onCancelViewTransition?.()
                 enterReview()
@@ -413,7 +415,7 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
           >
             <span className="fp-tab-label">
               {pendingTab === 'review' && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
-              체크리스트 ({completedCount}/{activeItems.length})
+              {t('체크리스트 ({{completedCount}}/{{activeItemCount}})', { completedCount, activeItemCount: activeItems.length })}
             </span>
           </button>
         )}

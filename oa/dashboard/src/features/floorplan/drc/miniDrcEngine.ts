@@ -21,6 +21,7 @@ import {
   rectInsidePolygonExact,
   rectListsOverlap,
 } from '../api/geometry'
+import type { DrcMessage } from './drcMessage'
 
 export type MiniDrcRuleId =
   | 'legality_containment'
@@ -35,7 +36,7 @@ export interface MiniDrcViolation {
   id: string
   rule: MiniDrcRuleId
   severity: 'error' | 'warning'
-  message: string
+  message: DrcMessage
   targets: string[]
   bbox: [number, number, number, number]
 }
@@ -121,7 +122,7 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
   const pushViolation = (
     rule: MiniDrcRuleId,
     severity: 'error' | 'warning',
-    message: string,
+    message: DrcMessage,
     targets: string[],
     bbox: [number, number, number, number],
   ) => {
@@ -216,7 +217,7 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
       ? m.bodyRects.every(r => rectInsidePolygonExact(r, diePoly, EPS))
       : m.worldPoly.every(([px, py]) => pointInPolygon(px, py, diePoly, true, EPS))
     if (!insideOk) {
-      pushViolation('legality_containment', 'error', `매크로 ${m.name}이(가) 코어/다이 경계를 이탈했습니다.`, [m.name], m.body)
+      pushViolation('legality_containment', 'error', { id: 'containment', values: { name: m.name } }, [m.name], m.body)
     }
     for (const blk of hardBlockages) {
       if (rectsOverlap(m.body, blk.bbox)) {
@@ -232,20 +233,20 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
           hit = polygonsOverlap(rectPoly, blk.pts, EPS)
         }
         if (hit) {
-          pushViolation('legality_blockage', 'error', `매크로 ${m.name}이(가) Hard Blockage(${blk.name})와 겹칩니다.`, [m.name, blk.name], m.body)
+          pushViolation('legality_blockage', 'error', { id: 'hardBlockage', values: { name: m.name, name2: blk.name } }, [m.name, blk.name], m.body)
         }
       }
     }
     // Halo minimum check (2~5um recommendation)
     const minH = Math.min(m.halo[0], m.halo[1], m.halo[2], m.halo[3])
     if (haloMin > 0 && minH < haloMin - EPS) {
-      pushViolation('halo_io_keepout', 'warning', `매크로 ${m.name} Halo(${minH.toFixed(1)}µm)가 권장 최소값(${haloMin}µm) 미만입니다.`, [m.name], m.haloBox)
+      pushViolation('halo_io_keepout', 'warning', { id: 'smallHalo', values: { name: m.name, minH: minH.toFixed(1), haloMin } }, [m.name], m.haloBox)
     }
     // Core boundary sliver check (narrow non-flush gap < bMin)
     const edgeGaps = [m.body[0] - dx0, dx1 - m.body[2], m.body[1] - dy0, dy1 - m.body[3]]
     for (const g of edgeGaps) {
       if (g > 1.0 && g < bMin - EPS) {
-        pushViolation('channel_width', 'warning', `매크로 ${m.name}와 경계 사이 좁은 간격(${g.toFixed(1)}µm < ${bMin}µm).`, [m.name], m.body)
+        pushViolation('channel_width', 'warning', { id: 'boundaryGap', values: { name: m.name, value: g.toFixed(1), bMin } }, [m.name], m.body)
         break
       }
     }
@@ -260,7 +261,7 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
           if (dx + dy < minD) minD = dx + dy
         }
         if (minD < ioKeep - EPS) {
-          pushViolation('halo_io_keepout', 'warning', `매크로 ${m.name}이(가) I/O 핀(${pin.name}) 여유 공간(${ioKeep}µm)을 침범했습니다.`, [m.name, pin.name], m.body)
+          pushViolation('halo_io_keepout', 'warning', { id: 'ioKeepout', values: { name: m.name, name2: pin.name, ioKeep } }, [m.name, pin.name], m.body)
           break
         }
       }
@@ -277,7 +278,7 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
         pushViolation(
           'pdn_grid_snap',
           'warning',
-          `매크로 ${m.name} 원점이 PDN 전력 격자에서 어긋남 (Δx=${errX.toFixed(2)}µm, Δy=${errY.toFixed(2)}µm).`,
+          { id: 'pdnGrid', values: { name: m.name, errX: errX.toFixed(2), errY: errY.toFixed(2) } },
           [m.name],
           m.body,
         )
@@ -303,13 +304,13 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
           Math.max(a.body[0], b.body[0]), Math.max(a.body[1], b.body[1]),
           Math.min(a.body[2], b.body[2]), Math.min(a.body[3], b.body[3]),
         ]
-        pushViolation('legality_overlap', 'error', `매크로 본체 겹침: ${a.name} ↔ ${b.name}`, [a.name, b.name], inter)
+        pushViolation('legality_overlap', 'error', { id: 'bodyOverlap', values: { name: a.name, name2: b.name } }, [a.name, b.name], inter)
       } else if (haloOv) {
         const inter: [number, number, number, number] = [
           Math.max(a.haloBox[0], b.haloBox[0]), Math.max(a.haloBox[1], b.haloBox[1]),
           Math.min(a.haloBox[2], b.haloBox[2]), Math.min(a.haloBox[3], b.haloBox[3]),
         ]
-        pushViolation('legality_overlap', 'error', `매크로 Halo 겹침: ${a.name} ↔ ${b.name}`, [a.name, b.name], inter)
+        pushViolation('legality_overlap', 'error', { id: 'haloOverlap', values: { name: a.name, name2: b.name } }, [a.name, b.name], inter)
       } else {
         const aRects = a.bodyRects ?? [a.body]
         const bRects = b.bodyRects ?? [b.body]
@@ -330,7 +331,7 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
             Math.min(a.body[0], b.body[0]), Math.min(a.body[1], b.body[1]),
             Math.max(a.body[2], b.body[2]), Math.max(a.body[3], b.body[3]),
           ]
-          pushViolation('channel_width', 'warning', `좁은 채널 (${minGap.toFixed(1)}µm < ${chMin}µm): ${a.name} ↔ ${b.name}`, [a.name, b.name], box)
+          pushViolation('channel_width', 'warning', { id: 'narrowChannel', values: { minGap: minGap.toFixed(1), chMin, name: a.name, name2: b.name } }, [a.name, b.name], box)
         }
       }
     }
@@ -461,7 +462,7 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
         dx0 + (maxX + 1) * gdx, dy0 + (maxY + 1) * gdy,
       ]
       pocketBoxes.push(pbox)
-      pushViolation('pocket_notch', 'warning', `표준 셀 배치 불가 좁은 포켓 구역 (${(pbox[2] - pbox[0]).toFixed(1)}×${(pbox[3] - pbox[1]).toFixed(1)}µm)`, [], pbox)
+      pushViolation('pocket_notch', 'warning', { id: 'narrowPocket', values: { pbox: (pbox[2] - pbox[0]).toFixed(1), pbox2: (pbox[3] - pbox[1]).toFixed(1) } }, [], pbox)
     }
   }
 

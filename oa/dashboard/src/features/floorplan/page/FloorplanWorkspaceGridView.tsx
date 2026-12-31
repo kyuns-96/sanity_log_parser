@@ -39,6 +39,7 @@ import type {
   UtilProbeRegion,
 } from '../stdUtilization'
 import { EMPTY_OVERRIDES_MAP, INSPECTOR_MIN_WIDTH, writeStoredInspectorWidth } from './pageHelpers'
+import { useTranslation } from 'react-i18next'
 
 export interface FloorplanWorkspaceGridViewProps {
   workspaceGridRef: import("react").RefObject<HTMLDivElement | null>
@@ -290,7 +291,7 @@ export interface FloorplanWorkspaceGridViewProps {
   handleInspectorResizeLostCapture: (event: ReactPointerEvent<HTMLDivElement>) => void
   handleInspectorResizeKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void
   handleInspectorResizeDoubleClick: () => void
-  activeInspectorTabLabel: "CTS · Clock" | "Area · LVT" | "체크리스트" | "Hard Macro"
+  activeInspectorTabLabel: string
   fullscreenBounds: { w: number; h: number; topInset: number; bottomInset: number; }
   floatingNavDefaultWidth: number
   floatingNavDefaultHeight: number
@@ -682,6 +683,7 @@ export function FloorplanWorkspaceGridView({
   onOpenPpaSplitCompare,
   onFocusPpaHier,
 }: FloorplanWorkspaceGridViewProps) {
+  const { t } = useTranslation()
   return (
     <div
           ref={el => {
@@ -697,11 +699,11 @@ export function FloorplanWorkspaceGridView({
             style={isSplit && !isFullscreen ? { height: `${splitWorkspaceHeight}px` } : undefined}
           >
             {isSplit && (
-              <div className="fp-split-bar" role="toolbar" aria-label="분할 창 제어">
+              <div className="fp-split-bar" role="toolbar" aria-label={t('분할 창 제어')}>
                 <div className="fp-split-bar-left">
-                  <span className="fp-split-count-pill">{paneCount}분할 비교</span>
+                  <span className="fp-split-count-pill">{t('{{count}}분할 비교', { count: paneCount })}</span>
                   <span className="fp-split-focus-label" title={focusedContextText}>
-                    포커스: <strong>창 {focusedPaneNumber}</strong>
+                    {t('포커스:')} <strong>{t('창 {{focusedPaneNumber}}', { focusedPaneNumber })}</strong>
                     {focusedContextText ? ` · ${focusedContextText}` : ''}
                   </span>
                 </div>
@@ -710,50 +712,50 @@ export function FloorplanWorkspaceGridView({
                     type="button"
                     className={`fp-split-bar-btn${cameraSync ? ' is-active' : ''}`}
                     aria-pressed={cameraSync}
-                    title={cameraSync ? '줌·팬 동기화 끄기' : '모든 분할 창의 줌·팬 동기화 켜기'}
+                    title={cameraSync ? t('줌·팬 동기화 끄기') : t('모든 분할 창의 줌·팬 동기화 켜기')}
                     onClick={handleToggleCameraSync}
                   >
                     {cameraSync ? <Unlink2 size={13} aria-hidden="true" /> : <Link2 size={13} aria-hidden="true" />}
-                    <span>줌·팬 동기화</span>
+                    <span>{t('줌·팬 동기화')}</span>
                   </button>
                   <button
                     type="button"
                     className="fp-split-bar-btn"
-                    title="모든 분할 창 화면 맞춤"
+                    title={t('모든 분할 창 화면 맞춤')}
                     onClick={handleFitAllPanes}
                   >
                     <Scan size={13} aria-hidden="true" />
-                    <span>모두 맞춤</span>
+                    <span>{t('모두 맞춤')}</span>
                   </button>
                   {paneCount === 2 && (
                     <button
                       type="button"
                       className="fp-split-bar-btn"
-                      title="분할 창 위치 바꾸기"
+                      title={t('분할 창 위치 바꾸기')}
                       onClick={handleSwapTwoPanes}
                     >
                       <ArrowLeftRight size={13} aria-hidden="true" />
-                      <span>위치 바꾸기</span>
+                      <span>{t('위치 바꾸기')}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     className={`fp-split-bar-btn${isFullscreen ? ' is-active' : ''}`}
                     aria-pressed={isFullscreen}
-                    title={isFullscreen ? '전체화면 종료 (Esc)' : '전체화면으로 비교하기'}
+                    title={isFullscreen ? t('전체화면 종료 (Esc)') : t('전체화면으로 비교하기')}
                     onClick={handleToggleFullscreen}
                   >
                     {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
-                    <span>{isFullscreen ? '전체화면 종료' : '전체화면'}</span>
+                    <span>{isFullscreen ? t('전체화면 종료') : t('전체화면')}</span>
                   </button>
                   <button
                     type="button"
                     className="fp-split-bar-btn is-danger"
-                    title="모든 분할 창 닫고 단일 창으로 돌아가기"
+                    title={t('모든 분할 창 닫고 단일 창으로 돌아가기')}
                     onClick={handleUnsplitAll}
                   >
                     <X size={13} aria-hidden="true" />
-                    <span>분할 해제</span>
+                    <span>{t('분할 해제')}</span>
                   </button>
                 </div>
               </div>
@@ -875,15 +877,15 @@ export function FloorplanWorkspaceGridView({
                   ) : ctsBusy || detailPending || workspacePending ? (
                     <div className="fp-pane-empty" role="status" aria-live="polite">
                       <LoaderCircle size={22} className="spin" aria-hidden="true" />
-                      <strong>CTS Tree 데이터를 불러오는 중…</strong>
+                      <strong>{t('CTS Tree 데이터를 불러오는 중…')}</strong>
                     </div>
                   ) : (
                     <div className="fp-pane-empty">
                       <GitBranch size={20} aria-hidden="true" />
-                      <strong>선택한 버전에 CTS 데이터가 없습니다</strong>
-                      <p>CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.</p>
+                      <strong>{t('선택한 버전에 CTS 데이터가 없습니다')}</strong>
+                      <p>{t('CTS 팩이 포함된 버전을 선택하거나 도면 뷰로 전환하세요.')}</p>
                       <button type="button" className="fp-cts-mini-btn" onClick={() => setPrimaryPaneMode('layout')}>
-                        도면으로 전환
+                        {t('도면으로 전환')}
                       </button>
                     </div>
                   )
@@ -892,13 +894,13 @@ export function FloorplanWorkspaceGridView({
                     {workspacePending || detailPending ? (
                       <>
                         <LoaderCircle size={22} className="spin" aria-hidden="true" />
-                        <strong>{detailPending ? 'Floorplan DB를 불러오는 중…' : '버전 목록을 불러오는 중…'}</strong>
+                        <strong>{detailPending ? t('Floorplan DB를 불러오는 중…') : t('버전 목록을 불러오는 중…')}</strong>
                       </>
                     ) : (
                       <>
                         <Terminal size={20} aria-hidden="true" />
-                        <strong>수집된 Floorplan 데이터가 없습니다</strong>
-                        <p>상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택하세요.</p>
+                        <strong>{t('수집된 Floorplan 데이터가 없습니다')}</strong>
+                        <p>{t('상단 선택바에서 다른 프로젝트 · 블록 · 버전을 선택하세요.')}</p>
                       </>
                     )}
                   </div>
@@ -1023,11 +1025,11 @@ export function FloorplanWorkspaceGridView({
                           <button
                             type="button"
                             className="fp-vtab-action-btn"
-                            title="창 분할 (또는 캔버스·탭 우클릭)"
-                            aria-label="창 분할"
+                            title={t('창 분할 (또는 캔버스·탭 우클릭)')}
+                            aria-label={t('창 분할')}
                           >
                             <Columns2 size={13} aria-hidden="true" />
-                            <span>분할</span>
+                            <span>{t('분할')}</span>
                             <ChevronDown size={12} aria-hidden="true" />
                           </button>
                         </DropdownMenu.Trigger>
@@ -1035,11 +1037,11 @@ export function FloorplanWorkspaceGridView({
                           <DropdownMenu.Content className="fp-layer-menu" align="end" sideOffset={6} collisionPadding={12}>
                             <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'row')}>
                               <Columns2 size={14} aria-hidden="true" />
-                              <span>좌우 분할</span>
+                              <span>{t('좌우 분할')}</span>
                             </DropdownMenu.Item>
                             <DropdownMenu.Item className="fp-layer-option" onSelect={() => handleSplitPane(PRIMARY_PANE_ID, 'col')}>
                               <Rows2 size={14} aria-hidden="true" />
-                              <span>상하 분할</span>
+                              <span>{t('상하 분할')}</span>
                             </DropdownMenu.Item>
                           </DropdownMenu.Content>
                         </DropdownMenu.Portal>
@@ -1247,13 +1249,13 @@ export function FloorplanWorkspaceGridView({
               className="fp-inspector-resizer"
               role="separator"
               tabIndex={0}
-              aria-label="오른쪽 패널 너비 조절"
+              aria-label={t('오른쪽 패널 너비 조절')}
               aria-orientation="vertical"
               aria-valuemin={INSPECTOR_MIN_WIDTH}
               aria-valuemax={maxInspectorWidth}
               aria-valuenow={effectiveInspectorWidth}
-              aria-valuetext={`${effectiveInspectorWidth}픽셀`}
-              title="드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원"
+              aria-valuetext={t('{{width}}픽셀', { width: effectiveInspectorWidth })}
+              title={t('드래그로 오른쪽 패널 크기 조절 · 더블클릭하면 기본 너비로 복원')}
               onPointerDown={handleInspectorResizePointerDown}
               onPointerMove={handleInspectorResizePointerMove}
               onPointerUp={handleInspectorResizePointerUp}
@@ -1267,8 +1269,8 @@ export function FloorplanWorkspaceGridView({
             floating={isFullscreen}
             storageKey="design_atlas.fp.floating_nav.v1"
             className="fp-floating-nav"
-            ariaLabel="Floorplan 플로팅 검토 패널"
-            title={<span>검토 패널</span>}
+            ariaLabel={t('Floorplan 플로팅 검토 패널')}
+            title={<span>{t('검토 패널')}</span>}
             headerExtra={<span className="fp-fl-nav-tab-badge">{activeInspectorTabLabel}</span>}
             stageSize={{ w: fullscreenBounds.w, h: fullscreenBounds.h }}
             stageRef={workspaceGridRef}
@@ -1287,11 +1289,11 @@ export function FloorplanWorkspaceGridView({
             onFocus={() => bringFloatingPanelToFront('nav')}
             collapsed={floatingNavCollapsed}
             onToggleCollapse={handleToggleFloatingNav}
-            hideLabel="오른쪽 네비게이션바 숨기기 (한 줄로 접기)"
-            hideTitle="숨기기 (한 줄로 접기)"
-            expandLabel="오른쪽 네비게이션바 다시 보기"
-            expandTitle="다시 보기 (클릭하여 펼치기 · 드래그로 이동)"
-            resetLabel="검토 패널 위치·크기 초기화"
+            hideLabel={t('오른쪽 네비게이션바 숨기기 (한 줄로 접기)')}
+            hideTitle={t('숨기기 (한 줄로 접기)')}
+            expandLabel={t('오른쪽 네비게이션바 다시 보기')}
+            expandTitle={t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)')}
+            resetLabel={t('검토 패널 위치·크기 초기화')}
             onInteractingChange={setFloatingNavInteracting}
             onAnchoredRightSpanChange={setFloatingNavRightSpan}
           >

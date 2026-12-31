@@ -1,5 +1,6 @@
 import type { EditableBlockage, MacroOverride } from '../floorplanApi'
 import type { UserFloorplanBound } from '../boundCommands'
+import i18n from '@/lib/i18n'
 
 /** The three things a designer edits on the drawing. One Ctrl+Z order covers them all. */
 export interface CanvasEdits {
@@ -38,7 +39,7 @@ export function changedEdits(from: CanvasEdits, to: CanvasEdits) {
 
 export function describeEdits(changed: ReturnType<typeof changedEdits>): string {
   return [
-    changed.overrides && '매크로 배치',
+    changed.overrides && i18n.t('매크로 배치'),
     changed.blockages && 'Blockage',
     changed.bounds && 'Bound',
   ].filter(Boolean).join(' · ')

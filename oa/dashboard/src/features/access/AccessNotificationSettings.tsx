@@ -14,6 +14,8 @@ import type {
   AccessNotificationSettingsData,
   AccessNotificationTestResponse,
 } from './accessApi'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const MAX_RECIPIENTS = 20
 const SIMPLE_EMAIL_PATTERN = /^[^\s@,;<>()[\]\\"]+@[^\s@,;<>()[\]\\"]+$/
@@ -26,11 +28,11 @@ function normalizeDomainInput(raw: string): string {
 }
 
 function deliveryTitle(item: AccessNotificationDelivery): string {
-  if (item.kind === 'test') return '테스트 메일'
-  const subject = `${item.project_name || '프로젝트'} · ${item.requester_display_name || item.requester_user_id || '사용자'}`
-  if (item.kind === 'access_approved') return `[승인 완료] ${subject}`
-  if (item.kind === 'access_rejected') return `[신청 거절] ${subject}`
-  return `[신청 알림] ${subject}`
+  if (item.kind === 'test') return i18n.t('테스트 메일')
+  const subject = `${item.project_name || i18n.t('프로젝트')} · ${item.requester_display_name || item.requester_user_id || i18n.t('사용자')}`
+  if (item.kind === 'access_approved') return i18n.t('[승인 완료] {{subject}}', { subject })
+  if (item.kind === 'access_rejected') return i18n.t('[신청 거절] {{subject}}', { subject })
+  return i18n.t('[신청 알림] {{subject}}', { subject })
 }
 
 function parseRecipientTokens(raw: string): string[] {
@@ -58,25 +60,25 @@ function sameRecipients(a: string[], b: string[]): boolean {
 function deliveryStatusMeta(delivery: AccessNotificationDelivery): { label: string; className: string } {
   switch (delivery.state) {
     case 'accepted':
-      return { label: '접수 완료', className: 'am-status-approved' }
+      return { label: i18n.t('접수 완료'), className: 'am-status-approved' }
     case 'requested':
-      return { label: '발송 대기', className: 'am-status-pending' }
+      return { label: i18n.t('발송 대기'), className: 'am-status-pending' }
     case 'partially_accepted':
-      return { label: '일부 접수', className: 'am-status-pending' }
+      return { label: i18n.t('일부 접수'), className: 'am-status-pending' }
     case 'ambiguous':
-      return { label: '확인 필요', className: 'am-status-pending' }
+      return { label: i18n.t('확인 필요'), className: 'am-status-pending' }
     case 'rejected':
     case 'failed':
-      return { label: '발송 실패', className: 'am-status-rejected' }
+      return { label: i18n.t('발송 실패'), className: 'am-status-rejected' }
     default:
-      return { label: delivery.state || '상태 확인', className: '' }
+      return { label: delivery.state || i18n.t('상태 확인'), className: '' }
   }
 }
 
 function summarizeRecipients(recipients: string[]): string {
   if (!recipients.length) return '—'
   if (recipients.length === 1) return recipients[0]
-  return `${recipients[0]} 외 ${recipients.length - 1}명`
+  return i18n.t('{{recipients}} 외 {{count}}명', { recipients: recipients[0], count: recipients.length - 1 })
 }
 
 type Props = {
@@ -86,6 +88,7 @@ type Props = {
 }
 
 export default function AccessNotificationSettings({ api, initialData, users }: Props) {
+  const { t } = useTranslation()
   const inputId = useId()
   const toggleId = useId()
   const decisionToggleId = useId()
@@ -201,7 +204,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
       setRecipientsText(saved.recipients.join(', '))
       setNotifyRequesterOnDecision(saved.notify_requester_on_decision ?? true)
       setUserMailDomain(saved.user_mail_domain ?? '')
-      setNotice('권한 알림 메일 설정을 저장했습니다.')
+      setNotice(t('권한 알림 메일 설정을 저장했습니다.'))
     } catch (cause) {
       setError(accessError(cause))
     } finally {
@@ -217,7 +220,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
     try {
       const result = await api<AccessNotificationTestResponse>('/api/admin/access/notifications/test', {})
       setData(prev => ({ ...prev, mail_queue: result.mail_queue, recent_deliveries: result.recent_deliveries }))
-      setNotice(`테스트 메일 발송을 요청했습니다 (${summarizeRecipients(result.delivery.recipients)}). 잠시 후 ‘상태 새로고침’으로 접수 여부를 확인하세요.`)
+      setNotice(t('테스트 메일 발송을 요청했습니다 ({{recipients}}). 잠시 후 ‘상태 새로고침’으로 접수 여부를 확인하세요.', { recipients: summarizeRecipients(result.delivery.recipients) }))
     } catch (cause) {
       setError(accessError(cause))
     } finally {
@@ -230,13 +233,13 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
   const hasEffectiveDomain = Boolean(normalizedDomain || queue?.env_user_mail_domain_configured)
 
   return (
-    <section className="am-panel an-panel" aria-label="권한 신청 알림 메일 설정">
+    <section className="am-panel an-panel" aria-label={t('권한 신청 알림 메일 설정')}>
       <div className="am-panel-heading">
         <div className="an-heading-title">
           <div>
-            <h2>권한 신청 · 승인 알림 메일</h2>
+            <h2>{t('권한 신청 · 승인 알림 메일')}</h2>
             <p className="studio-section-description">
-              권한 신청 시 관리자에게 알림을 보내고, 승인·거절 시 신청자(<code>사내ID@도메인</code>)에게 결과를 자동 발송합니다.
+              <Trans t={t} i18nKey="권한 신청 시 관리자에게 알림을 보내고, 승인·거절 시 신청자(<code>사내ID@도메인</code>)에게 결과를 자동 발송합니다." components={{ code: <code /> }} />
             </p>
           </div>
         </div>
@@ -247,7 +250,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               className={`am-status ${data.enabled ? 'am-status-approved' : ''}`}
             >
               {data.enabled ? <Bell size={12} aria-hidden="true" /> : <BellOff size={12} aria-hidden="true" />}
-              {data.enabled ? `관리자 알림 켜짐 · ${savedRecipients.length}명` : '관리자 알림 꺼짐'}
+              {data.enabled ? t('관리자 알림 켜짐 · {{count}}명', { count: savedRecipients.length }) : t('관리자 알림 꺼짐')}
             </Badge>
           )}
           {data && (
@@ -260,8 +263,8 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               }`}
             >
               {savedNotifyDecision
-                ? (savedDomain || queue?.env_user_mail_domain_configured ? '결과 메일 켜짐' : '결과 메일 · 도메인 필요')
-                : '결과 메일 꺼짐'}
+                ? (savedDomain || queue?.env_user_mail_domain_configured ? t('결과 메일 켜짐') : t('결과 메일 · 도메인 필요'))
+                : t('결과 메일 꺼짐')}
             </Badge>
           )}
           {queue && (
@@ -276,10 +279,10 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               }`}
             >
               {queue.worker_online
-                ? '메일 워커 실행 중'
+                ? t('메일 워커 실행 중')
                 : queue.available
-                  ? '발송 대기열 준비됨'
-                  : '메일 서비스 미연결'}
+                  ? t('발송 대기열 준비됨')
+                  : t('메일 서비스 미연결')}
             </Badge>
           )}
           <Mail size={18} aria-hidden="true" />
@@ -291,7 +294,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
         <Toast tone="error" message={data ? error : ''} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
 
         {loading && !data ? (
-          <p className="an-muted" role="status">알림 설정을 불러오고 있습니다.</p>
+          <p className="an-muted" role="status">{t('알림 설정을 불러오고 있습니다.')}</p>
         ) : data ? (
           <>
             <label className="an-toggle-row" htmlFor={toggleId}>
@@ -307,13 +310,13 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                 }}
               />
               <span>
-                <strong>권한 신청 시 메일 알림 받기</strong>
-                <small>새 권한 신청이 접수될 때마다 아래 수신자에게 신청자·프로젝트 정보와 승인 링크를 메일로 발송합니다.</small>
+                <strong>{t('권한 신청 시 메일 알림 받기')}</strong>
+                <small>{t('새 권한 신청이 접수될 때마다 아래 수신자에게 신청자·프로젝트 정보와 승인 링크를 메일로 발송합니다.')}</small>
               </span>
             </label>
 
             <label htmlFor={inputId}>
-              알림 수신 이메일
+              {t('알림 수신 이메일')}
               <Input
                 id={inputId}
                 type="text"
@@ -328,13 +331,12 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                 }}
               />
               <small>
-                쉼표(,)·세미콜론(;)·공백으로 여러 이메일을 구분해 입력할 수 있습니다 (최대 {MAX_RECIPIENTS}명).
-                권한 신청 알림은 여기 등록한 수신자에게만 발송되며 Area·Power 기본 수신자에는 발송되지 않습니다.
+                {t('쉼표(,)·세미콜론(;)·공백으로 여러 이메일을 구분해 입력할 수 있습니다 (최대 {{count}}명). 권한 신청 알림은 여기 등록한 수신자에게만 발송되며 Area·Power 기본 수신자에는 발송되지 않습니다.', { count: MAX_RECIPIENTS })}
               </small>
             </label>
 
             {parsedRecipients.length > 0 && (
-              <div className="an-chip-list" aria-label="입력된 수신자 목록">
+              <div className="an-chip-list" aria-label={t('입력된 수신자 목록')}>
                 {parsedRecipients.map(email => {
                   const invalid = !SIMPLE_EMAIL_PATTERN.test(email)
                   return (
@@ -343,7 +345,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                       <button
                         type="button"
                         disabled={busy || testing}
-                        aria-label={`${email} 수신자 제거`}
+                        aria-label={t('{{email}} 수신자 제거', { email })}
                         onClick={() => removeRecipient(email)}
                       >
                         <X size={12} />
@@ -357,19 +359,19 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
             {invalidRecipients.length > 0 && (
               <p className="an-inline-warn" role="alert">
                 <TriangleAlert size={14} aria-hidden="true" />
-                이메일 형식을 확인해 주세요: {invalidRecipients.join(', ')}
+                {t('이메일 형식을 확인해 주세요: {{invalidRecipients}}', { invalidRecipients: invalidRecipients.join(', ') })}
               </p>
             )}
             {tooManyRecipients && (
               <p className="an-inline-warn" role="alert">
                 <TriangleAlert size={14} aria-hidden="true" />
-                수신자는 최대 {MAX_RECIPIENTS}명까지 등록할 수 있습니다.
+                {t('수신자는 최대 {{count}}명까지 등록할 수 있습니다.', { count: MAX_RECIPIENTS })}
               </p>
             )}
             {missingRecipientsWhenEnabled && (
               <p className="an-inline-warn">
                 <TriangleAlert size={14} aria-hidden="true" />
-                알림을 켜려면 수신자 이메일을 1개 이상 입력해 주세요.
+                {t('알림을 켜려면 수신자 이메일을 1개 이상 입력해 주세요.')}
               </p>
             )}
 
@@ -387,22 +389,21 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                   }}
                 />
                 <span>
-                  <strong>승인 · 거절 시 신청자에게 결과 메일 자동 발송</strong>
+                  <strong>{t('승인 · 거절 시 신청자에게 결과 메일 자동 발송')}</strong>
                   <small>
-                    관리자가 권한 요청을 승인하거나 거절하면 신청자의 사내 ID에 아래 도메인을 붙여
-                    (<code>사내ID@도메인</code>) 승인·거절 결과를 즉시 메일로 보냅니다.
+                    <Trans t={t} i18nKey="관리자가 권한 요청을 승인하거나 거절하면 신청자의 사내 ID에 아래 도메인을 붙여 (<code>사내ID@도메인</code>) 승인·거절 결과를 즉시 메일로 보냅니다." components={{ code: <code /> }} />
                   </small>
                 </span>
               </label>
 
               <label htmlFor={domainInputId}>
-                신청자 사내 이메일 도메인
+                {t('신청자 사내 이메일 도메인')}
                 <Input
                   id={domainInputId}
                   type="text"
                   value={userMailDomain}
                   disabled={busy || testing}
-                  placeholder={queue?.env_user_mail_domain_configured ? '서버 환경변수 도메인 사용 중 (필요 시 덮어쓰기)' : 'company.com'}
+                  placeholder={queue?.env_user_mail_domain_configured ? t('서버 환경변수 도메인 사용 중 (필요 시 덮어쓰기)') : 'company.com'}
                   aria-invalid={invalidDomain}
                   onChange={event => {
                     setUserMailDomain(event.target.value)
@@ -411,27 +412,25 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                   }}
                 />
                 <small>
-                  <code>@</code> 없이 도메인만 입력해도 됩니다 (예: <code>company.com</code>). 비워 두면 OA 서버 환경변수
-                  <code>ACCESS_MAIL_USER_DOMAIN</code>을 사용합니다.
+                  <Trans t={t} i18nKey="<code>@</code> 없이 도메인만 입력해도 됩니다 (예: <code2>company.com</code2>). 비워 두면 OA 서버 환경변수<code3>ACCESS_MAIL_USER_DOMAIN</code3>을 사용합니다." components={{ code: <code />, code2: <code />, code3: <code /> }} />
                 </small>
               </label>
 
               {invalidDomain && (
                 <p className="an-inline-warn" role="alert">
                   <TriangleAlert size={14} aria-hidden="true" />
-                  이메일 도메인 형식을 확인해 주세요. (예: company.com)
+                  {t('이메일 도메인 형식을 확인해 주세요. (예: company.com)')}
                 </p>
               )}
               {notifyRequesterOnDecision && !invalidDomain && !hasEffectiveDomain && (
                 <p className="an-hint">
                   <TriangleAlert size={14} aria-hidden="true" />
-                  도메인이 아직 설정되지 않았습니다. 위 도메인을 입력해 저장하거나 OA 서버 환경변수
-                  <code>ACCESS_MAIL_USER_DOMAIN</code>을 설정해야 신청자에게 결과 메일이 발송됩니다.
+                  <Trans t={t} i18nKey="도메인이 아직 설정되지 않았습니다. 위 도메인을 입력해 저장하거나 OA 서버 환경변수<code>ACCESS_MAIL_USER_DOMAIN</code>을 설정해야 신청자에게 결과 메일이 발송됩니다." components={{ code: <code /> }} />
                 </p>
               )}
               {notifyRequesterOnDecision && !normalizedDomain && queue?.env_user_mail_domain_configured && (
                 <p className="an-hint">
-                  서버 환경변수(<code>ACCESS_MAIL_USER_DOMAIN</code>)에 설정된 도메인으로 신청자 결과 메일을 발송합니다.
+                  <Trans t={t} i18nKey="서버 환경변수(<code>ACCESS_MAIL_USER_DOMAIN</code>)에 설정된 도메인으로 신청자 결과 메일을 발송합니다." components={{ code: <code /> }} />
                 </p>
               )}
             </div>
@@ -439,7 +438,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
             <div className="an-actions-bar">
               <div className="an-actions-buttons">
                 <Button type="submit" disabled={!canSave}>
-                  <StableLabel reserve="알림 설정 저장">{busy ? '저장 중…' : '알림 설정 저장'}</StableLabel>
+                  <StableLabel reserve={t('알림 설정 저장')}>{busy ? t('저장 중…') : t('알림 설정 저장')}</StableLabel>
                 </Button>
                 <Button
                   type="button"
@@ -447,17 +446,17 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                   disabled={!canSendTest}
                   title={
                     dirty
-                      ? '변경한 설정을 먼저 저장한 뒤 테스트 메일을 발송하세요.'
+                      ? t('변경한 설정을 먼저 저장한 뒤 테스트 메일을 발송하세요.')
                       : !data.mail_queue.available
-                        ? 'OA 메일 발송 대기열이 연결되어 있지 않습니다.'
+                        ? t('OA 메일 발송 대기열이 연결되어 있지 않습니다.')
                         : !savedRecipients.length
-                          ? '수신자 이메일을 먼저 저장해 주세요.'
-                          : '현재 저장된 수신자에게 테스트 메일을 발송합니다.'
+                          ? t('수신자 이메일을 먼저 저장해 주세요.')
+                          : t('현재 저장된 수신자에게 테스트 메일을 발송합니다.')
                   }
                   onClick={() => void handleSendTest()}
                 >
                   <Send size={14} />
-                  <StableLabel reserve="테스트 메일 발송">{testing ? '발송 요청 중…' : '테스트 메일 발송'}</StableLabel>
+                  <StableLabel reserve={t('테스트 메일 발송')}>{testing ? t('발송 요청 중…') : t('테스트 메일 발송')}</StableLabel>
                 </Button>
                 <Button
                   type="button"
@@ -467,29 +466,28 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                   onClick={() => void load(dirty)}
                 >
                   <RefreshCw size={14} />
-                  상태 새로고침
+                  {t('상태 새로고침')}
                 </Button>
               </div>
               {data.revision > 0 && (
                 <span className="an-meta">
-                  마지막 저장: {updatedByLabel} · {formatKoDateTime(data.updated_at)}
+                  {t('마지막 저장: {{updatedByLabel}} · {{updatedAt}}', { updatedByLabel, updatedAt: formatKoDateTime(data.updated_at) })}
                 </span>
               )}
             </div>
 
             {dirty && !enabled && parsedRecipients.length > 0 && (
-              <p className="an-hint">알림이 꺼진 상태입니다. 권한 신청 시 메일을 받으려면 위 ‘권한 신청 시 메일 알림 받기’를 켜고 저장해 주세요.</p>
+              <p className="an-hint">{t('알림이 꺼진 상태입니다. 권한 신청 시 메일을 받으려면 위 ‘권한 신청 시 메일 알림 받기’를 켜고 저장해 주세요.')}</p>
             )}
             {dirty && savedRecipients.length > 0 && (
-              <p className="an-hint">변경 사항을 저장한 뒤 테스트 메일을 발송할 수 있습니다.</p>
+              <p className="an-hint">{t('변경 사항을 저장한 뒤 테스트 메일을 발송할 수 있습니다.')}</p>
             )}
 
             {!data.mail_queue.available && (
               <p className="an-queue-note">
                 <TriangleAlert size={15} aria-hidden="true" />
                 <span>
-                  설정은 DB에 저장되지만 현재 서버에 메일 발송 대기열이 연결되어 있지 않습니다.
-                  운영 OA 서버에서 Area/Power DB(<code>AREA_POWER_ENABLED=true</code>)와 사내 메일 워커(<code>python -m oa.mail_app</code>)가 연결되면 저장된 수신자로 알림이 자동 발송됩니다.
+                  <Trans t={t} i18nKey="설정은 DB에 저장되지만 현재 서버에 메일 발송 대기열이 연결되어 있지 않습니다. 운영 OA 서버에서 Area/Power DB(<code>AREA_POWER_ENABLED=true</code>)와 사내 메일 워커(<code2>python -m oa.mail_app</code2>)가 연결되면 저장된 수신자로 알림이 자동 발송됩니다." components={{ code: <code />, code2: <code /> }} />
                 </span>
               </p>
             )}
@@ -497,15 +495,15 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
             {data.mail_queue.available && !data.mail_queue.worker_online && (
               <p className="an-hint">
                 <Clock size={14} aria-hidden="true" />
-                발송 요청은 DB 대기열에 기록되며 OA 메일 워커(<code>python -m oa.mail_app</code>)가 실행 중일 때 사내 메일 서비스로 전송됩니다.
+                <Trans t={t} i18nKey="발송 요청은 DB 대기열에 기록되며 OA 메일 워커(<code>python -m oa.mail_app</code>)가 실행 중일 때 사내 메일 서비스로 전송됩니다." components={{ code: <code /> }} />
               </p>
             )}
 
             {deliveries.length > 0 && (
               <div className="an-deliveries">
                 <div className="an-deliveries-head">
-                  <h3>최근 알림 발송 상태</h3>
-                  <span>최근 {deliveries.length}건</span>
+                  <h3>{t('최근 알림 발송 상태')}</h3>
+                  <span>{t('최근 {{count}}건', { count: deliveries.length })}</span>
                 </div>
                 <ul className="an-delivery-list">
                   {deliveries.map(item => {
@@ -523,7 +521,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                           </span>
                           {item.error && (
                             <span className="an-delivery-error">
-                              오류: {item.error.code}{item.error.message ? ` — ${item.error.message}` : ''}
+                              {t('오류: {{code}}{{message}}', { code: item.error.code, message: item.error.message ? ` — ${item.error.message}` : '' })}
                             </span>
                           )}
                         </div>

@@ -55,6 +55,9 @@ import {
   type SchematicTraceHandle,
   type SchematicTraceStateSummary,
 } from './schematicTraceApi'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 export interface FloorplanSchematicPaneViewProps {
   fpVersionId: string
@@ -97,6 +100,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
     },
     ref,
   ) {
+    const { t } = useTranslation()
     const searchConnectivity = useCallback(
       async (q: string, signal: AbortSignal) => {
         const res = await searchFloorplanConnectivity(authRequest, fpVersionId, q, 'all', 14, signal)
@@ -324,7 +328,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           return res
         } catch (err) {
           if (ctrl.signal.aborted || coneReqSeqRef.current !== reqSeq) return null
-          setError(extractErrorMessage(err, '회로도 트레이스를 불러오지 못했습니다.'))
+          setError(extractErrorMessage(err, i18n.t('회로도 트레이스를 불러오지 못했습니다.')))
           return null
         } finally {
           if (coneReqSeqRef.current === reqSeq) {
@@ -540,7 +544,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           })
           .catch(err => {
             if (ctrl.signal.aborted || instPinReqSeqRef.current !== reqSeq) return
-            setPinSearchError(extractErrorMessage(err, '핀 목록을 불러오지 못했습니다.'))
+            setPinSearchError(extractErrorMessage(err, i18n.t('핀 목록을 불러오지 못했습니다.')))
           })
           .finally(() => {
             if (instPinReqSeqRef.current === reqSeq) setPinSearchLoading(false)
@@ -746,7 +750,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             setSelectedEdgeId(null)
             setNetPickerNet(null)
             linkedFloorplan?.onUpdatePhysicalOverlay(null)
-            return { ok: true, detail: 'Schematic Trace 초기화', summary: buildSummary() }
+            return { ok: true, detail: t('Schematic Trace 초기화'), summary: buildSummary() }
           }
           if (patch.direction !== undefined) setDirection(patch.direction)
           if (patch.depth !== undefined) setDepth(Math.max(0, Math.min(12, Math.round(patch.depth))))
@@ -766,7 +770,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             if (hit) {
               handleSelectNode(hit.id)
               requestFocusNode(hit.id)
-              return { ok: true, detail: `회로도 노드 선택: ${hit.name}`, summary: buildSummary() }
+              return { ok: true, detail: t('회로도 노드 선택: {{name}}', { name: hit.name }), summary: buildSummary() }
             }
           }
 
@@ -777,7 +781,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             )
             if (hit) {
               handleClickEdge(hit)
-              return { ok: true, detail: `회로도 넷 선택: ${hit.net}`, summary: buildSummary() }
+              return { ok: true, detail: t('회로도 넷 선택: {{net}}', { net: hit.net }), summary: buildSummary() }
             }
           }
 
@@ -793,7 +797,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             })
             return {
               ok: Boolean(res?.found),
-              detail: res?.found ? `회로도 확장 완료 (${res.nodes.length} nodes)` : (res?.message || '확장 실패'),
+              detail: res?.found ? t('회로도 확장 완료 ({{nodeCount}} nodes)', { nodeCount: res.nodes.length }) : (res?.message || t('확장 실패')),
               summary: buildSummary(),
             }
           }
@@ -813,7 +817,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               ok: Boolean(res?.found),
               detail: res?.found
                 ? `Schematic Trace: ${patch.target} (${res.nodes.length} nodes · ${res.edges.length} edges)`
-                : (res?.message || `대상 '${patch.target}'을(를) 넷리스트에서 찾지 못했습니다.`),
+                : (res?.message || t('대상 \'{{target}}\'을(를) 넷리스트에서 찾지 못했습니다.', { target: patch.target })),
               summary: buildSummary(),
             }
           }
@@ -835,12 +839,12 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             })
             return {
               ok: Boolean(res?.found),
-              detail: res?.found ? `회로도 재추적 완료 (${res.nodes.length} nodes)` : '재추적 실패',
+              detail: res?.found ? t('회로도 재추적 완료 ({{nodeCount}} nodes)', { nodeCount: res.nodes.length }) : t('재추적 실패'),
               summary: buildSummary(),
             }
           }
 
-          return { ok: true, detail: 'Schematic Trace 설정 변경', summary: buildSummary() }
+          return { ok: true, detail: t('Schematic Trace 설정 변경'), summary: buildSummary() }
         },
       }),
       [buildSummary, cancelConeQuery, handleClickEdge, handleSelectNode, linkedFloorplan, requestFocusNode, runConeQuery],
@@ -850,11 +854,11 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
       return (
         <div className="fp-pane-empty">
           <CircuitBoard size={22} aria-hidden="true" />
-          <strong>선택한 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다</strong>
-          <p>VWP에서 `--netlist-pack`(기본 ON)으로 추출·적재된 버전을 선택하면 Verdi 스타일 Schematic Trace와 도면 양방향 연동을 사용할 수 있습니다.</p>
+          <strong>{t('선택한 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다')}</strong>
+          <p>{t('VWP에서 `--netlist-pack`(기본 ON)으로 추출·적재된 버전을 선택하면 Verdi 스타일 Schematic Trace와 도면 양방향 연동을 사용할 수 있습니다.')}</p>
           {onSwitchToLayout && (
             <button type="button" className="fp-cts-mini-btn" onClick={onSwitchToLayout}>
-              도면으로 전환
+              {t('도면으로 전환')}
             </button>
           )}
         </div>
@@ -879,8 +883,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             <input
               type="text"
               className="fp-sch-search-input"
-              aria-label="Schematic Trace 대상 검색 (인스턴스 · 넷 · 포트)"
-              placeholder="셀 · 매크로 · 넷 · 포트 검색 또는 도면에서 클릭…"
+              aria-label={t('Schematic Trace 대상 검색 (인스턴스 · 넷 · 포트)')}
+              placeholder={t('셀 · 매크로 · 넷 · 포트 검색 또는 도면에서 클릭…')}
               value={targetInput}
               onFocus={openSearchHits}
               onBlur={closeSearchHitsSoon}
@@ -896,7 +900,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               }}
             />
             {showSearchHits && searchHits.length > 0 && (
-              <div className="fp-sch-search-dd" role="listbox" aria-label="넷리스트 자동완성">
+              <div className="fp-sch-search-dd" role="listbox" aria-label={t('넷리스트 자동완성')}>
                 {searchHits.map(hit => (
                   <button
                     key={`${hit.kind}-${hit.name}`}
@@ -924,13 +928,13 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             className="fp-sch-btn is-primary"
             disabled={loading || !targetInput.trim()}
             onClick={() => void runConeQuery({ target: targetInput.trim(), keepExisting: false })}
-            title="입력한 대상 기준 Structural Trace 실행"
+            title={t('입력한 대상 기준 Structural Trace 실행')}
           >
             {loading ? <LoaderCircle size={12} className="spin" /> : <CircuitBoard size={12} />}
             <span>Trace</span>
           </button>
 
-          <div className="fp-sch-seg" role="group" aria-label="추적 방향">
+          <div className="fp-sch-seg" role="group" aria-label={t('추적 방향')}>
             {([
               ['both', 'Both'],
               ['fanin', 'In'],
@@ -950,7 +954,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             ))}
           </div>
 
-          <label className="fp-sch-depth" title="초기 탐색 단계 수 (0-Hop 기본: 선택한 블록/셀만 즉시 표시 후 원하는 핀만 확장)">
+          <label className="fp-sch-depth" title={t('초기 탐색 단계 수 (0-Hop 기본: 선택한 블록/셀만 즉시 표시 후 원하는 핀만 확장)')}>
             <span>Hop</span>
             <select
               value={depth}
@@ -968,14 +972,14 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             </select>
           </label>
 
-          <div className="fp-sch-history" role="group" aria-label="트레이스 이력">
+          <div className="fp-sch-history" role="group" aria-label={t('트레이스 이력')}>
             <button
               type="button"
               className="fp-sch-icon-btn"
               disabled={historyIdx <= 0}
               onClick={() => handleHistoryStep(-1)}
-              title="이전 트레이스 (Back)"
-              aria-label="이전 트레이스"
+              title={t('이전 트레이스 (Back)')}
+              aria-label={t('이전 트레이스')}
             >
               <ChevronLeft size={13} />
             </button>
@@ -984,8 +988,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               className="fp-sch-icon-btn"
               disabled={historyIdx < 0 || historyIdx >= history.length - 1}
               onClick={() => handleHistoryStep(1)}
-              title="다음 트레이스 (Forward)"
-              aria-label="다음 트레이스"
+              title={t('다음 트레이스 (Forward)')}
+              aria-label={t('다음 트레이스')}
             >
               <ChevronRight size={13} />
             </button>
@@ -1003,19 +1007,19 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               setCollapseBuffers(next)
               if (cone?.found) void runConeQuery({ collapse: next, keepExisting: true })
             }}
-            title="연속 버퍼/인버터 체인을 1개 블록으로 축약"
+            title={t('연속 버퍼/인버터 체인을 1개 블록으로 축약')}
           >
             <Layers size={11} />
-            <span>BUF 축약</span>
+            <span>{t('BUF 축약')}</span>
           </button>
           <button
             type="button"
             className={`fp-sch-toggle${foldModules ? ' is-on' : ''}`}
             aria-pressed={foldModules}
             onClick={() => setFoldModules(v => !v)}
-            title="추적 대상 모듈 밖의 셀을 모듈 블록 하나로 묶어 표시 (블록 더블클릭: 펼치기)"
+            title={t('추적 대상 모듈 밖의 셀을 모듈 블록 하나로 묶어 표시 (블록 더블클릭: 펼치기)')}
           >
-            <span>모듈 접기</span>
+            <span>{t('모듈 접기')}</span>
           </button>
           <button
             type="button"
@@ -1026,9 +1030,9 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               setStopAtSeq(next)
               if (cone?.found) void runConeQuery({ target: targetInput || cone.query, stopSeq: next, keepExisting: false })
             }}
-            title="초기 탐색 시 FF/Latch/Macro 경계에서 정지 (핀 더블클릭 시 경계 돌파 가능)"
+            title={t('초기 탐색 시 FF/Latch/Macro 경계에서 정지 (핀 더블클릭 시 경계 돌파 가능)')}
           >
-            <span>FF 정지</span>
+            <span>{t('FF 정지')}</span>
           </button>
           <button
             type="button"
@@ -1039,9 +1043,9 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               setPullControlPins(next)
               if (cone?.found) void runConeQuery({ target: targetInput || cone.query, pullCtrl: next, keepExisting: false })
             }}
-            title="MUX Select · ICG Enable · Clock 제어핀까지 함께 역추적"
+            title={t('MUX Select · ICG Enable · Clock 제어핀까지 함께 역추적')}
           >
-            <span>제어핀</span>
+            <span>{t('제어핀')}</span>
           </button>
 
           <span className="fp-sch-sep" aria-hidden="true" />
@@ -1053,7 +1057,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                 className={`fp-sch-toggle${followSelection ? ' is-on' : ''}`}
                 aria-pressed={followSelection}
                 onClick={() => setFollowSelection(v => !v)}
-                title={followSelection ? '도면에서 매크로/셀 클릭 시 회로도 자동 추적 (ON)' : '회로도 고정 — 도면 클릭으로 새 추적 안 함 (Lock)'}
+                title={followSelection ? t('도면에서 매크로/셀 클릭 시 회로도 자동 추적 (ON)') : t('회로도 고정 — 도면 클릭으로 새 추적 안 함 (Lock)')}
               >
                 {followSelection ? <Unlock size={11} /> : <Lock size={11} />}
                 <span>{followSelection ? 'Follow' : 'Locked'}</span>
@@ -1063,20 +1067,20 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                 className={`fp-sch-toggle${autoZoom ? ' is-on' : ''}`}
                 aria-pressed={autoZoom}
                 onClick={() => setAutoZoom(v => !v)}
-                title="회로도에서 셀/넷 클릭 시 도면 카메라 자동 줌 이동"
+                title={t('회로도에서 셀/넷 클릭 시 도면 카메라 자동 줌 이동')}
               >
                 <Crosshair size={11} />
-                <span>자동 줌</span>
+                <span>{t('자동 줌')}</span>
               </button>
               <button
                 type="button"
                 className={`fp-sch-toggle${showPhysicalOverlay ? ' is-on' : ''}`}
                 aria-pressed={showPhysicalOverlay}
                 onClick={() => setShowPhysicalOverlay(v => !v)}
-                title="추적된 게이트·경로를 도면 위에 오버레이로 표시"
+                title={t('추적된 게이트·경로를 도면 위에 오버레이로 표시')}
               >
                 <MapPin size={11} />
-                <span>도면 경로</span>
+                <span>{t('도면 경로')}</span>
               </button>
               {hasNetRoutePack && (
                 <button
@@ -1086,12 +1090,12 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                   onClick={() => setAutoLoadRoutes(v => !v)}
                   title={
                     autoLoadRoutes
-                      ? '와이어/핀 클릭 시 실제 메탈 배선(DAFPNET1) 자동 점등 (ON 기본 — 대형 넷은 느릴 수 있음)'
-                      : '와이어/핀 클릭 시 핀-핀 직선만 표시 (OFF — 하단 배선 점등 버튼으로 수동 로드)'
+                      ? t('와이어/핀 클릭 시 실제 메탈 배선(DAFPNET1) 자동 점등 (ON 기본 — 대형 넷은 느릴 수 있음)')
+                      : t('와이어/핀 클릭 시 핀-핀 직선만 표시 (OFF — 하단 배선 점등 버튼으로 수동 로드)')
                   }
                 >
                   <Route size={11} />
-                  <span>배선 점등</span>
+                  <span>{t('배선 점등')}</span>
                 </button>
               )}
             </>
@@ -1101,11 +1105,11 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
             {cone?.found && (
               <span className="fp-sch-counts">
                 <b>{cone.nodes.length}</b> nodes · <b>{cone.edges.length}</b> edges
-                {cone.truncated ? ' · 일부 생략' : ''}
+                {cone.truncated ? ` ${t('· 일부 생략')}` : ''}
               </span>
             )}
             {linkedLayoutLabel && (
-              <span className="fp-sch-link-badge" title="왼쪽 도면과 셀·넷 클릭이 양방향으로 연동됩니다">
+              <span className="fp-sch-link-badge" title={t('왼쪽 도면과 셀·넷 클릭이 양방향으로 연동됩니다')}>
                 <Link2 size={10} />
                 {linkedLayoutLabel}
               </span>
@@ -1116,7 +1120,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
         {error && (
           <div className="fp-sch-error" role="alert">
             <span>{error}</span>
-            <button type="button" onClick={() => setError('')} aria-label="오류 닫기">
+            <button type="button" onClick={() => setError('')} aria-label={t('오류 닫기')}>
               <X size={12} />
             </button>
           </div>
@@ -1127,9 +1131,9 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           {loading && !cone ? (
             <div className="fp-pane-empty" role="status">
               <LoaderCircle size={22} className="spin" />
-              <strong>Structural Schematic Trace 조회 중…</strong>
+              <strong>{t('Structural Schematic Trace 조회 중…')}</strong>
               <button type="button" className="fp-sch-mini-btn" onClick={cancelConeQuery}>
-                <X size={11} />취소
+                <X size={11} />{t('취소')}
               </button>
             </div>
           ) : cone?.found ? (
@@ -1147,7 +1151,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                 aiRootNodeId={null}
                 focusRequest={focusRequest}
                 foldModules={foldModules}
-                focusBadgeLabel="추적 기준"
+                focusBadgeLabel={t('추적 기준')}
                 showGcaLegend={false}
                 onSelectNode={handleSelectNode}
                 onDoubleClickNode={handleDoubleClickNode}
@@ -1160,13 +1164,13 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               {loading && (
                 <div className="fp-sch-loading-pill" role="status">
                   <LoaderCircle size={12} className="spin" />
-                  <span>조회 중…</span>
+                  <span>{t('조회 중…')}</span>
                   <button
                     type="button"
                     className="fp-sch-cancel-inline"
                     onClick={cancelConeQuery}
-                    title="진행 중인 트레이스 요청 취소"
-                    aria-label="트레이스 취소"
+                    title={t('진행 중인 트레이스 요청 취소')}
+                    aria-label={t('트레이스 취소')}
                   >
                     <X size={11} />
                   </button>
@@ -1176,17 +1180,16 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           ) : (
             <div className="fp-pane-empty fp-sch-empty">
               <CircuitBoard size={26} aria-hidden="true" />
-              <strong>{cone?.message || '추적할 매크로 · 셀 · 넷을 선택하세요'}</strong>
+              <strong>{dataText(cone?.message) || t('추적할 매크로 · 셀 · 넷을 선택하세요')}</strong>
               <p>
-                왼쪽 도면에서 매크로나 표준셀을 클릭하거나, 위 검색창에서 인스턴스·넷 이름을 입력해
-                Verdi처럼 Driver/Load 연결을 단계적으로 추적할 수 있습니다.
+                {t('왼쪽 도면에서 매크로나 표준셀을 클릭하거나, 위 검색창에서 인스턴스·넷 이름을 입력해 Verdi처럼 Driver/Load 연결을 단계적으로 추적할 수 있습니다.')}
               </p>
             </div>
           )}
 
           {/* High-Fanout Selective Load Picker Popover */}
           {netPickerNet && (
-            <div className="fp-sch-net-picker" role="dialog" aria-label="High-Fanout 로드 선택">
+            <div className="fp-sch-net-picker" role="dialog" aria-label={t('High-Fanout 로드 선택')}>
               <div className="fp-sch-np-head">
                 <div className="fp-sch-np-title">
                   <Route size={13} />
@@ -1197,7 +1200,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                     </span>
                   )}
                 </div>
-                <button type="button" className="fp-sch-icon-btn" onClick={() => setNetPickerNet(null)} aria-label="닫기">
+                <button type="button" className="fp-sch-icon-btn" onClick={() => setNetPickerNet(null)} aria-label={t('닫기')}>
                   <X size={13} />
                 </button>
               </div>
@@ -1206,33 +1209,33 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                   type="text"
                   value={netPickerQuery}
                   onChange={e => setNetPickerQuery(e.target.value)}
-                  placeholder="로드 인스턴스·핀 필터…"
-                  aria-label="로드 이름 필터"
+                  placeholder={t('로드 인스턴스·핀 필터…')}
+                  aria-label={t('로드 이름 필터')}
                 />
-                <div className="fp-sch-seg" role="group" aria-label="정렬 기준">
+                <div className="fp-sch-seg" role="group" aria-label={t('정렬 기준')}>
                   <button
                     type="button"
                     aria-pressed={netPickerSort === 'distance'}
                     onClick={() => setNetPickerSort('distance')}
                   >
-                    원거리순
+                    {t('원거리순')}
                   </button>
                   <button
                     type="button"
                     aria-pressed={netPickerSort === 'name'}
                     onClick={() => setNetPickerSort('name')}
                   >
-                    이름순
+                    {t('이름순')}
                   </button>
                 </div>
               </div>
               <div className="fp-sch-np-list">
                 {netPickerLoading ? (
                   <div className="fp-sch-np-empty">
-                    <LoaderCircle size={14} className="spin" /> 불러오는 중…
+                    <LoaderCircle size={14} className="spin" /> {t('불러오는 중…')}
                   </div>
                 ) : !netPickerData?.loads.length ? (
-                  <div className="fp-sch-np-empty">조건에 맞는 로드가 없습니다.</div>
+                  <div className="fp-sch-np-empty">{t('조건에 맞는 로드가 없습니다.')}</div>
                 ) : (
                   netPickerData.loads.map(ld => {
                     const alreadyIn = existingNodeIdSet.has(ld.node_id)
@@ -1252,7 +1255,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                             <button
                               type="button"
                               className="fp-sch-mini-btn"
-                              title="도면에서 위치 포커스"
+                              title={t('도면에서 위치 포커스')}
                               onClick={() => linkedFloorplan.onFocusPointInFloorplan(ld.x_um!, ld.y_um!, 3)}
                             >
                               <Crosshair size={11} />
@@ -1269,7 +1272,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                               })
                             }}
                           >
-                            {alreadyIn ? '표시됨' : <><Plus size={10} />추가</>}
+                            {alreadyIn ? t('표시됨') : <><Plus size={10} />{t('추가')}</>}
                           </button>
                         </div>
                       </div>
@@ -1283,7 +1286,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
 
         {/* Bottom Selected Node / Net Inspector & Verdi Step Controls */}
         {(selectedNode || selectedNetName) && (
-          <div className={`fp-sch-inspector${showPinExplorer ? ' is-pin-explorer' : ''}`} aria-label="선택 회로 요소 상세">
+          <div className={`fp-sch-inspector${showPinExplorer ? ' is-pin-explorer' : ''}`} aria-label={t('선택 회로 요소 상세')}>
             {selectedNetName && (
               <div className="fp-sch-net-bar">
                 <span className="fp-sch-net-tag">NET</span>
@@ -1300,10 +1303,10 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                           loadRoutes: hasNetRoutePack,
                         })
                       }}
-                      title={hasNetRoutePack ? '도면에서 실제 메탈 배선(DAFPNET1) 점등' : '도면에서 연결 셀·경로 포커스'}
+                      title={hasNetRoutePack ? t('도면에서 실제 메탈 배선(DAFPNET1) 점등') : t('도면에서 연결 셀·경로 포커스')}
                     >
                       <Route size={11} />
-                      <span>{hasNetRoutePack ? '도면 배선 점등' : '도면 경로 포커스'}</span>
+                      <span>{hasNetRoutePack ? t('도면 배선 점등') : t('도면 경로 포커스')}</span>
                     </button>
                   )}
                   <button
@@ -1313,9 +1316,9 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                       setNetPickerNet(selectedNetName)
                       setNetPickerQuery('')
                     }}
-                    title="이 넷의 전체 Driver/Load 목록 보기 (원거리순)"
+                    title={t('이 넷의 전체 Driver/Load 목록 보기 (원거리순)')}
                   >
-                    <span>전체 로드 보기</span>
+                    <span>{t('전체 로드 보기')}</span>
                   </button>
                 </div>
               </div>
@@ -1348,7 +1351,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                           void runConeQuery({ collapse: false, keepExisting: true })
                         }}
                       >
-                        <Layers size={11} />버퍼 {selectedNode.collapsed_count}단 펼치기
+                        <Layers size={11} />{t('버퍼 {{collapsedCount}}단 펼치기', { collapsedCount: selectedNode.collapsed_count })}
                       </button>
                     ) : (
                       <>
@@ -1366,8 +1369,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                           }
                           title={
                             selectedNodeIsHighPin
-                              ? '고핀 매크로: 상위 최대 14개 입력만 제한 확장 (특정 핀은 아래 핀 검색에서 선택)'
-                              : '이 노드의 입력 드라이버 1단계 확장'
+                              ? t('고핀 매크로: 상위 최대 14개 입력만 제한 확장 (특정 핀은 아래 핀 검색에서 선택)')
+                              : t('이 노드의 입력 드라이버 1단계 확장')
                           }
                         >
                           <ArrowLeft size={11} />Fanin +1
@@ -1386,8 +1389,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                           }
                           title={
                             selectedNodeIsHighPin
-                              ? '고핀 매크로: 상위 최대 14개 출력만 제한 확장 (특정 핀은 아래 핀 검색에서 선택)'
-                              : '이 노드의 출력 로드 1단계 확장'
+                              ? t('고핀 매크로: 상위 최대 14개 출력만 제한 확장 (특정 핀은 아래 핀 검색에서 선택)')
+                              : t('이 노드의 출력 로드 1단계 확장')
                           }
                         >
                           Fanout +1<ArrowRight size={11} />
@@ -1397,9 +1400,9 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                             type="button"
                             className={`fp-sch-mini-btn${pinExplorerForced ? ' is-add' : ''}`}
                             onClick={() => setPinExplorerForced(v => !v)}
-                            title="핀·넷 검색 패널 열기/닫기"
+                            title={t('핀·넷 검색 패널 열기/닫기')}
                           >
-                            <Search size={11} />핀 검색 ({(selectedNode.total_pin_count ?? selectedNode.pins.length).toLocaleString()})
+                            <Search size={11} />{t('핀 검색 ({{totalPinCount}})', { totalPinCount: (selectedNode.total_pin_count ?? selectedNode.pins.length).toLocaleString() })}
                           </button>
                         )}
                         <button
@@ -1410,18 +1413,18 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                             setTargetInput(selectedNode.name)
                             void runConeQuery({ target: selectedNode.name, keepExisting: false })
                           }}
-                          title="이 노드를 새 중심으로 재추적"
+                          title={t('이 노드를 새 중심으로 재추적')}
                         >
-                          <RotateCcw size={11} />재추적
+                          <RotateCcw size={11} />{t('재추적')}
                         </button>
                         {linkedFloorplan && (
                           <button
                             type="button"
                             className="fp-sch-mini-btn"
                             onClick={() => linkedFloorplan.onSelectNodeInFloorplan(selectedNode, { autoZoom: true })}
-                            title="도면에서 이 셀/매크로 선택 및 줌"
+                            title={t('도면에서 이 셀/매크로 선택 및 줌')}
                           >
-                            <Crosshair size={11} />도면
+                            <Crosshair size={11} />{t('도면')}
                           </button>
                         )}
                         {(cone?.nodes.length ?? 0) > 1 && (
@@ -1430,7 +1433,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                             className="fp-sch-mini-btn is-danger"
                             disabled={loading}
                             onClick={() => handlePruneNode(selectedNode.id)}
-                            title="이 노드를 현재 회로도에서 숨기기 (Prune)"
+                            title={t('이 노드를 현재 회로도에서 숨기기 (Prune)')}
                           >
                             <EyeOff size={11} />
                           </button>
@@ -1445,7 +1448,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                   <div className="fp-sch-pins-row">
                     {selectedNode.collapsed_members?.length ? (
                       <div className="fp-sch-chain-members">
-                        <span>체인 ({selectedNode.inversion_parity === 'odd' ? '반전 홀수' : '동상 짝수'}):</span>
+                        <span>{t('체인 ({{inversionParity}}):', { inversionParity: selectedNode.inversion_parity === 'odd' ? t('반전 홀수') : t('동상 짝수') })}</span>
                         {selectedNode.collapsed_members.map(m => (
                           <button
                             key={m.id}
@@ -1481,7 +1484,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                               className="fp-sch-pin-main"
                               onClick={() => handleClickPin(selectedNode, pin)}
                               onDoubleClick={() => handleDoubleClickPin(selectedNode, pin)}
-                              title={`${pin.name} (${pin.direction}) · net: ${pin.net} · 클릭=도면 선택 / 더블클릭=1-Hop 확장`}
+                              title={t('{{name}} ({{direction}}) · net: {{net}} · 클릭=도면 선택 / 더블클릭=1-Hop 확장', { name: pin.name, direction: pin.direction, net: pin.net })}
                             >
                               <b>{pin.name}</b>
                               <small>{pin.net.includes('/') ? pin.net.split('/').slice(-1)[0] : pin.net}</small>
@@ -1496,8 +1499,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                                 disabled={loading}
                                 title={
                                   pin.direction !== 'INPUT' && unloaded > 10
-                                    ? `미표시 로드 ${unloaded}개 선택 확장 (거리순)`
-                                    : `이 핀 ${pin.direction === 'INPUT' ? 'Driver' : 'Load'} 1-Hop 확장 (+${unloaded})`
+                                    ? t('미표시 로드 {{count}}개 선택 확장 (거리순)', { count: unloaded })
+                                    : t('이 핀 {{direction}} 1-Hop 확장 (+{{unloaded}})', { direction: pin.direction === 'INPUT' ? 'Driver' : 'Load', unloaded })
                                 }
                                 onClick={() => handleDoubleClickPin(selectedNode, pin)}
                               >
@@ -1513,12 +1516,12 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
 
                 {/* On-demand Paginated Pin Explorer for high-pin Macros / SRAMs */}
                 {showPinExplorer && (
-                  <div className="fp-sch-pin-explorer" aria-label="고핀 인스턴스 핀 검색 및 선택 확장">
+                  <div className="fp-sch-pin-explorer" aria-label={t('고핀 인스턴스 핀 검색 및 선택 확장')}>
                     <div className="fp-sch-pe-bar">
                       <span className="fp-sch-pe-summary">
                         {selectedNodeIsHighPin
-                          ? `표시 ${selectedNode.pins.length} / 총 ${(selectedNode.total_pin_count ?? selectedNode.pins.length).toLocaleString()}핀`
-                          : `전체 ${(selectedNode.total_pin_count ?? selectedNode.pins.length).toLocaleString()}핀`}
+                          ? t('표시 {{pinCount}} / 총 {{totalPinCount}}핀', { pinCount: selectedNode.pins.length, totalPinCount: (selectedNode.total_pin_count ?? selectedNode.pins.length).toLocaleString() })
+                          : t('전체 {{totalPinCount}}핀', { totalPinCount: (selectedNode.total_pin_count ?? selectedNode.pins.length).toLocaleString() })}
                       </span>
                       <div className="fp-sch-pe-search">
                         <Search size={11} aria-hidden="true" />
@@ -1529,8 +1532,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                             setPinSearchQuery(e.target.value)
                             setPinSearchOffset(0)
                           }}
-                          placeholder="핀 이름 또는 넷 이름 검색 후 1-Hop 확장…"
-                          aria-label="인스턴스 핀 또는 넷 이름 검색"
+                          placeholder={t('핀 이름 또는 넷 이름 검색 후 1-Hop 확장…')}
+                          aria-label={t('인스턴스 핀 또는 넷 이름 검색')}
                         />
                         {pinSearchQuery && (
                           <button
@@ -1540,13 +1543,13 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                               setPinSearchQuery('')
                               setPinSearchOffset(0)
                             }}
-                            aria-label="핀 검색어 지우기"
+                            aria-label={t('핀 검색어 지우기')}
                           >
                             <X size={10} />
                           </button>
                         )}
                       </div>
-                      <div className="fp-sch-seg" role="group" aria-label="핀 방향 필터">
+                      <div className="fp-sch-seg" role="group" aria-label={t('핀 방향 필터')}>
                         {([
                           ['all', 'All'],
                           ['INPUT', 'IN'],
@@ -1568,7 +1571,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                       </div>
                       {pinSearchData && (
                         <span className="fp-sch-pe-count">
-                          {pinSearchData.filtered_count.toLocaleString()}건
+                          {t('{{count}}건', { count: pinSearchData.filtered_count.toLocaleString() })}
                         </span>
                       )}
                     </div>
@@ -1577,10 +1580,10 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                       <div className="fp-sch-pe-empty">{pinSearchError}</div>
                     ) : pinSearchLoading && pinSearchItems.length === 0 ? (
                       <div className="fp-sch-pe-empty">
-                        <LoaderCircle size={12} className="spin" /> 핀 목록 조회 중…
+                        <LoaderCircle size={12} className="spin" /> {t('핀 목록 조회 중…')}
                       </div>
                     ) : pinSearchItems.length === 0 ? (
-                      <div className="fp-sch-pe-empty">조건에 맞는 핀이 없습니다.</div>
+                      <div className="fp-sch-pe-empty">{t('조건에 맞는 핀이 없습니다.')}</div>
                     ) : (
                       <div className="fp-sch-pe-list">
                         {pinSearchItems.map(pin => {
@@ -1618,7 +1621,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                                     className="fp-sch-mini-btn is-add"
                                     disabled={loading}
                                     onClick={() => handleTraceInstPin(selectedNode, pin, 'fanin')}
-                                    title={`${pin.name} 입력 드라이버 1-Hop 추적`}
+                                    title={t('{{name}} 입력 드라이버 1-Hop 추적', { name: pin.name })}
                                   >
                                     <ArrowLeft size={10} />In
                                   </button>
@@ -1631,8 +1634,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                                     onClick={() => handleTraceInstPin(selectedNode, pin, 'fanout')}
                                     title={
                                       pin.fanout_count > 14
-                                        ? `${pin.name} 출력 로드 ${pin.fanout_count}개 선택 창 열기`
-                                        : `${pin.name} 출력 로드 1-Hop 추적`
+                                        ? t('{{name}} 출력 로드 {{count}}개 선택 창 열기', { name: pin.name, count: pin.fanout_count })
+                                        : t('{{name}} 출력 로드 1-Hop 추적', { name: pin.name })
                                     }
                                   >
                                     Out<ArrowRight size={10} />
@@ -1650,8 +1653,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                             onClick={() => setPinSearchOffset(pinSearchItems.length)}
                           >
                             {pinSearchLoading
-                              ? '불러오는 중…'
-                              : `더 보기 (${pinSearchItems.length.toLocaleString()} / ${pinSearchData.filtered_count.toLocaleString()})`}
+                              ? t('불러오는 중…')
+                              : t('더 보기 ({{pinSearchItemCount}} / {{filteredCount}})', { pinSearchItemCount: pinSearchItems.length.toLocaleString(), filteredCount: pinSearchData.filtered_count.toLocaleString() })}
                           </button>
                         )}
                       </div>

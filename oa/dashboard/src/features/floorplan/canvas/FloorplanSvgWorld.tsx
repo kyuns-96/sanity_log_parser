@@ -36,6 +36,7 @@ import type { OccClusterEntry, ScanElementEntry, ScanLongHopEntry, ScanPackStore
 import { type BlockageTransformDraft } from './BlockageAndHaloOverlay'
 import { blockageBbox, isBlockageRegion } from './blockageModel'
 import { highlightedEntryToFallbackCell, type SelectedCellItem } from './cellPaintOverlay'
+import { useTranslation } from 'react-i18next'
 
 interface PrecomputedMacroSvg {
   m: EffectiveMacroBox
@@ -669,6 +670,7 @@ export function FloorplanSvgWorld({
   miniDrcViolations,
   showMiniDrcOverlay = false,
 }: FloorplanSvgWorldProps) {
+  const { t } = useTranslation()
   const macroHandlersRef = useRef<HardMacrosSvgHandlers>({
     onMacroMouseDown,
     onMacroHover,
@@ -1142,7 +1144,7 @@ export function FloorplanSvgWorld({
             const regStrokeW = px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))
             const regSvgPts = dash ? reg.points.map(([pxu, pyu]) => [pxu, -pyu] as [number, number]) : null
             const clipRegDash = Boolean(dash && regSvgPts && polylinePerimeter(regSvgPts, true) / k > DASH_CLIP_THRESHOLD_PX)
-            const badgeText = `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
+            const badgeText = `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` ${t('· 이탈 {{violationSinkCount}}', { violationSinkCount: ctsBound.violation_sink_count })}` : ''}` : ''}`
             return (
               <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isRegionDimmed ? 0.22 : 1}>
                 <polygon
@@ -1620,7 +1622,7 @@ export function FloorplanSvgWorld({
 
           {/* Drive Strength Top-5 Spatial Hotspot Markers (#1~#5) */}
           {!ctsActive && driveShowHotspots && densityMapResult?.driveBreakdown && densityMapResult.driveBreakdown.hotspots.length > 0 && (
-            <g className="fp-drive-hotspots-layer" aria-label="Drive Strength 핫스팟 마커">
+            <g className="fp-drive-hotspots-layer" aria-label={t('Drive Strength 핫스팟 마커')}>
               {densityMapResult.driveBreakdown.hotspots.map(hs => {
                 const [bx0, by0, bx1, by1] = hs.bboxUm
                 const bw = Math.max(4, bx1 - bx0)
@@ -1664,7 +1666,7 @@ export function FloorplanSvgWorld({
                         onFocusDriveHotspot?.(hs)
                       }}
                     >
-                      <title>{`#${hs.rank} ${hs.modulePath || '구역'} · ${hs.scoreLabel} (셀 ${hs.cellUtilPct}% × D4+ ${hs.d4PlusPct}%${hs.modulePowerMw !== null ? ` · ${hs.modulePowerMw}mW` : ''}) · ${hs.reasonTag} — ${hs.actionHint} (클릭하여 확대)`}</title>
+                      <title>{t('#{{rank}} {{modulePath}} · {{scoreLabel}} (셀 {{cellUtilPct}}% × D4+ {{d4PlusPct}}%{{modulePowerMw}}) · {{reasonTag}} — {{actionHint}} (클릭하여 확대)', { rank: hs.rank, modulePath: hs.modulePath || t('구역'), scoreLabel: hs.scoreLabel, cellUtilPct: hs.cellUtilPct, d4PlusPct: hs.d4PlusPct, modulePowerMw: hs.modulePowerMw !== null ? ` · ${hs.modulePowerMw}mW` : '', reasonTag: hs.reasonTag, actionHint: hs.actionHint })}</title>
                       <circle r={10} className="fp-drive-hs-circle" />
                       <text y={3.5} textAnchor="middle" className="fp-drive-hs-num">{hs.rank}</text>
                       <g transform="translate(13, -9)">

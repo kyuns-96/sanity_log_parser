@@ -14,6 +14,7 @@ import {
 import { DriveStrengthCard, VtTargetAndHeatmapBlock } from './InspectorHeatmapCards'
 import { fmtMetric, num } from './InspectorPrimitives'
 import type { ActiveMetricSliceInfo, FloorplanInspectorProps, VtTargetEditorState } from './inspectorTypes'
+import { useTranslation } from 'react-i18next'
 
 export function InspectorMetricsTab({
   inspectorProps,
@@ -30,6 +31,7 @@ export function InspectorMetricsTab({
   driveModSort: DriveModuleSortMode
   onDriveModSortChange: (next: DriveModuleSortMode) => void
 }) {
+  const { t } = useTranslation()
   const {
     scene,
     cellPackStore = null,
@@ -59,7 +61,7 @@ export function InspectorMetricsTab({
   )
 
   const activeMetricSlice: ActiveMetricSliceInfo = useMemo(() => {
-    if (!metrics) return { label: '연결된 CSV 없음', slice: null, matchedPath: '' }
+    if (!metrics) return { label: t('연결된 CSV 없음'), slice: null, matchedPath: '' }
     if (selectedModule) {
       const cleanPath = (raw: string | null | undefined) => String(raw || '').replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
       const cleanSel = cleanPath(selectedModule)
@@ -79,15 +81,15 @@ export function InspectorMetricsTab({
       while (cur.includes('/')) {
         cur = cur.slice(0, cur.lastIndexOf('/'))
         const anc = byPath.get(cur)
-        if (anc) return { label: `Instance: ${anc.path} (상위)`, slice: anc, matchedPath: anc.path }
+        if (anc) return { label: t('Instance: {{path}} (상위)', { path: anc.path }), slice: anc, matchedPath: anc.path }
       }
       if (cleanSel && !cleanSel.includes('/')) {
         const byName = metrics.instances.find(i => i.name === cleanSel)
         if (byName) return { label: `Instance: ${byName.path}`, slice: byName, matchedPath: byName.path }
       }
     }
-    return { label: '블록 전체 (Root)', slice: metrics.root, matchedPath: '' }
-  }, [metrics, selectedModule])
+    return { label: t('블록 전체 (Root)'), slice: metrics.root, matchedPath: '' }
+  }, [metrics, selectedModule, t])
 
   const canShowKindRatioHeatmap = useMemo(() => hasKindRatioHeatmapData(scene, cellPackStore), [scene, cellPackStore])
   const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
@@ -272,7 +274,7 @@ export function InspectorMetricsTab({
         vtTargetLvtPct: vtTargetThresholds.targetPct,
       },
     )
-  }, [scene, metrics, canShowDriveHeatmap, ppaContext, vtTargetThresholds.targetPct])
+  }, [scene, metrics, canShowDriveHeatmap, ppaContext, vtTargetThresholds.targetPct, t])
 
   const hasDriveModulePower = useMemo(
     () => driveModuleRankingsRaw.some(m => m.powerMw !== null),
@@ -318,7 +320,7 @@ export function InspectorMetricsTab({
         </div>
         {metrics && metrics.instances.length > 0 && (
           <select className="fp-inst-select" value={activeMetricSlice.matchedPath} onChange={e => onSelectModule(e.target.value)}>
-            <option value="">블록 전체 (Root 요약)</option>
+            <option value="">{t('블록 전체 (Root 요약)')}</option>
             {metrics.instances.map(inst => (
               <option key={inst.path} value={inst.path}>{'  '.repeat(Math.max(0, inst.depth - 1))}{inst.path}</option>
             ))}
@@ -328,11 +330,11 @@ export function InspectorMetricsTab({
 
       {metrics?.stage_mismatch && (
         <section className="fp-card" style={{ borderColor: 'var(--warn, #d97706)', background: 'rgba(245, 158, 11, 0.08)' }}>
-          <strong style={{ fontSize: '12px', color: 'var(--warn, #b45309)' }}>단계 불일치 주의</strong>
+          <strong style={{ fontSize: '12px', color: 'var(--warn, #b45309)' }}>{t('단계 불일치 주의')}</strong>
           <p className="text-muted-foreground" style={{ fontSize: '11px', marginTop: '4px' }}>
             {metrics.fallback_block_latest
-              ? '현재 버전과 일치하는 Area/Power CSV가 없어 같은 블록의 최신 CSV를 대체 표시 중입니다.'
-              : `연결된 CSV 단계(${String(metrics.area_design_stage || '?').toUpperCase()})와 도면 단계(${String(metrics.fp_design_stage || '?').toUpperCase()})가 다릅니다. 계층 구조가 일부 어긋날 수 있습니다.`}
+              ? t('현재 버전과 일치하는 Area/Power CSV가 없어 같은 블록의 최신 CSV를 대체 표시 중입니다.')
+              : t('연결된 CSV 단계({{areaDesignStage}})와 도면 단계({{fpDesignStage}})가 다릅니다. 계층 구조가 일부 어긋날 수 있습니다.', { areaDesignStage: String(metrics.area_design_stage || '?').toUpperCase(), fpDesignStage: String(metrics.fp_design_stage || '?').toUpperCase() })}
           </p>
         </section>
       )}
@@ -341,7 +343,7 @@ export function InspectorMetricsTab({
         const mod = activeCompModule
         const tot = cellComposition.totals
         const den = cellComposition.denominators
-        const scopeLabel = mod ? `Instance: ${mod.path}` : '블록 전체 (DEF/DAFPCELL)'
+        const scopeLabel = mod ? `Instance: ${mod.path}` : t('블록 전체 (DEF/DAFPCELL)')
         const combA = mod ? mod.comb_area_um2 : (tot.comb.area_um2 ?? 0)
         const ffA = mod ? mod.ff_area_um2 : (tot.ff.area_um2 ?? 0)
         const latA = mod ? mod.lat_area_um2 : (tot.lat.area_um2 ?? 0)
@@ -362,10 +364,10 @@ export function InspectorMetricsTab({
         const ffPctOfTotal = !mod ? tot.ff.pct_of_total_cell : (den.total_cell_area_um2 > 0 ? round1((ffA / den.total_cell_area_um2) * 100) : null)
         const ffPctOfDie = !mod ? tot.ff.pct_of_die : (den.die_area_um2 > 0 ? round1((ffA / den.die_area_um2) * 100) : null)
         return (
-          <section className="fp-card" aria-label="Combi · F/F · Latch · Clock 셀 면적 구성">
+          <section className="fp-card" aria-label={t('Combi · F/F · Latch · Clock 셀 면적 구성')}>
             <div className="fp-card-head">
               <div>
-                <h4>Combi · F/F 면적 구성</h4>
+                <h4>{t('Combi · F/F 면적 구성')}</h4>
                 <small className="fp-card-sub" title={scopeLabel}>{scopeLabel}</small>
               </div>
               {onToggleDensityMap && canShowKindRatioHeatmap && (
@@ -373,15 +375,15 @@ export function InspectorMetricsTab({
                   type="button"
                   className={`fp-vt-llp-toggle${activeDensityMap === 'cell_kind_ratio' ? ' is-active' : ''}`}
                   aria-pressed={activeDensityMap === 'cell_kind_ratio'}
-                  title="도면 위에서 구역별 Combi vs F/F 면적 비율을 히트맵으로 확인합니다"
+                  title={t('도면 위에서 구역별 Combi vs F/F 면적 비율을 히트맵으로 확인합니다')}
                   onClick={() => onToggleDensityMap(activeDensityMap === 'cell_kind_ratio' ? 'off' : 'cell_kind_ratio')}
                 >
-                  {activeDensityMap === 'cell_kind_ratio' ? 'Combi/FF 끄기' : 'Combi/FF 맵'}
+                  {activeDensityMap === 'cell_kind_ratio' ? t('Combi/FF 끄기') : t('Combi/FF 맵')}
                 </button>
               )}
             </div>
 
-            <div className="fp-vth-bar" aria-label="Combi · F/F · Latch · Clock 면적 비중 바" style={{ marginBottom: 6 }}>
+            <div className="fp-vth-bar" aria-label={t('Combi · F/F · Latch · Clock 면적 비중 바')} style={{ marginBottom: 6 }}>
               {combPct > 0 && <span style={{ width: `${Math.min(100, combPct)}%`, background: '#3b82f6' }} title={`Combi ${combPct.toFixed(1)}%`} />}
               {ffPct > 0 && <span style={{ width: `${Math.min(100, ffPct)}%`, background: '#ec4899' }} title={`F/F ${ffPct.toFixed(1)}%`} />}
               {latPct > 0 && <span style={{ width: `${Math.min(100, latPct)}%`, background: '#a855f7' }} title={`Latch ${latPct.toFixed(1)}%`} />}
@@ -397,15 +399,15 @@ export function InspectorMetricsTab({
 
             <div className="fp-metric-grid" style={{ marginBottom: 6 }}>
               <div>
-                <span>F/F 면적 (Logic 대비)</span>
+                <span>{t('F/F 면적 (Logic 대비)')}</span>
                 <strong>{fmtMetric(ffA, ' µm²')} ({ffPct.toFixed(1)}%)</strong>
               </div>
               <div>
-                <span>Combi 면적 (Logic 대비)</span>
+                <span>{t('Combi 면적 (Logic 대비)')}</span>
                 <strong>{fmtMetric(combA, ' µm²')} ({combPct.toFixed(1)}%)</strong>
               </div>
               <div>
-                <span>F/F 비중 (전체셀 / Die)</span>
+                <span>{t('F/F 비중 (전체셀 / Die)')}</span>
                 <strong>
                   {ffPctOfTotal != null ? `${ffPctOfTotal.toFixed(1)}%` : '—'}
                   {' / '}
@@ -413,7 +415,7 @@ export function InspectorMetricsTab({
                 </strong>
               </div>
               <div>
-                <span>셀 수 (Combi / F/F)</span>
+                <span>{t('셀 수 (Combi / F/F)')}</span>
                 <strong>{combCnt.toLocaleString()} / {ffCnt.toLocaleString()}</strong>
               </div>
               {(clkCnt > 0 || latCnt > 0) && (
@@ -460,9 +462,9 @@ export function InspectorMetricsTab({
               <div><span>Total Area</span><strong>{fmtMetric(activeMetricSlice.slice.area.total_area, ' µm²')}</strong></div>
               <div><span>Logic Area</span><strong>{fmtMetric(activeMetricSlice.slice.area.logic_area, ' µm²')}</strong></div>
               <div><span>SRAM Area</span><strong>{fmtMetric(activeMetricSlice.slice.area.sram_area, ' µm²')}</strong></div>
-              <div><span>CTS 비중</span><strong>{fmtMetric(activeMetricSlice.slice.area.cts_area_pct, '%')}</strong></div>
+              <div><span>{t('CTS 비중')}</span><strong>{fmtMetric(activeMetricSlice.slice.area.cts_area_pct, '%')}</strong></div>
               {activeMetricSlice.slice.area.gate_count != null && (
-                <div className="col-span-2"><span>환산 Gate Count</span><strong>{fmtMetric(activeMetricSlice.slice.area.gate_count, ' G')}</strong></div>
+                <div className="col-span-2"><span>{t('환산 Gate Count')}</span><strong>{fmtMetric(activeMetricSlice.slice.area.gate_count, ' G')}</strong></div>
               )}
             </div>
           </section>
@@ -477,7 +479,7 @@ export function InspectorMetricsTab({
                     className={`fp-vt-llp-toggle${activeDensityMap === 'power_density' ? ' is-active' : ''}`}
                     onClick={() => onToggleDensityMap(activeDensityMap === 'power_density' ? 'off' : 'power_density')}
                   >
-                    {activeDensityMap === 'power_density' ? 'Power 히트맵 끄기' : 'Power 히트맵'}
+                    {activeDensityMap === 'power_density' ? t('Power 히트맵 끄기') : t('Power 히트맵')}
                   </button>
                 )}
               </div>
@@ -498,8 +500,8 @@ export function InspectorMetricsTab({
           <section className="fp-card">
             <div className="fp-card-head">
               <div>
-                <h4>Vth (LVT Ratio) 분포</h4>
-                <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
+                <h4>{t('Vth (LVT Ratio) 분포')}</h4>
+                <small className="fp-card-sub">{t('Std-cell 전용 면적 기준')}</small>
               </div>
               <div className="fp-vth-head-right">
                 <strong>LVT {hasLvtValue ? `${formatVtPct(lvt)}%` : '-'}</strong>
@@ -509,9 +511,9 @@ export function InspectorMetricsTab({
                     return (
                       <span
                         className="fp-vth-status-badge is-over"
-                        title={`블록 목표 LVT(${formatVtPct(vtTargetThresholds.targetPct)}%) 대비 +${formatVtPct(delta)}%p 초과`}
+                        title={t('블록 목표 LVT({{targetPct}}%) 대비 +{{delta}}%p 초과', { targetPct: formatVtPct(vtTargetThresholds.targetPct), delta: formatVtPct(delta) })}
                       >
-                        초과 +{formatVtPct(delta)}%p
+                        {t('초과 +{{delta}}%p', { delta: formatVtPct(delta) })}
                       </span>
                     )
                   }
@@ -519,25 +521,25 @@ export function InspectorMetricsTab({
                     return (
                       <span
                         className="fp-vth-status-badge is-near"
-                        title={`블록 목표 LVT(${formatVtPct(vtTargetThresholds.targetPct)}%) 근접 구간 (≥${formatVtPct(vtTargetThresholds.nearPct)}%)`}
+                        title={t('블록 목표 LVT({{targetPct}}%) 근접 구간 (≥{{nearPct}}%)', { targetPct: formatVtPct(vtTargetThresholds.targetPct), nearPct: formatVtPct(vtTargetThresholds.nearPct) })}
                       >
-                        목표 근접
+                        {t('목표 근접')}
                       </span>
                     )
                   }
                   return (
                     <span
                       className="fp-vth-status-badge is-safe"
-                      title={`블록 목표 LVT(${formatVtPct(vtTargetThresholds.targetPct)}%) 이내`}
+                      title={t('블록 목표 LVT({{targetPct}}%) 이내', { targetPct: formatVtPct(vtTargetThresholds.targetPct) })}
                     >
-                      목표 이내
+                      {t('목표 이내')}
                     </span>
                   )
                 })()}
               </div>
             </div>
             <div className="fp-vth-bar-wrap">
-              <div className="fp-vth-bar" aria-label={vtSplitLlp ? 'Vth 세부 비율 바 (LLP 구분)' : 'Vth 비율 바'}>
+              <div className="fp-vth-bar" aria-label={vtSplitLlp ? t('Vth 세부 비율 바 (LLP 구분)') : t('Vth 비율 바')}>
                 {vtSplitLlp ? (
                   <>
                     {lvtReg > 0 && <span style={{ width: `${lvtReg * vthBarScale}%`, background: VT_DETAIL_CLASS_MAP.lvt.color }} title={`LVT ${formatVtPct(lvtReg)}%`} />}
@@ -558,7 +560,7 @@ export function InspectorMetricsTab({
               <span
                 className="fp-vth-target-mark"
                 style={{ left: `${Math.min(100, vtTargetThresholds.targetPct * vthBarScale)}%` }}
-                title={`블록 목표 LVT ${formatVtPct(vtTargetThresholds.targetPct)}%${vtTargetThresholds.isCustomTarget ? '' : ' (기본값)'}`}
+                title={t('블록 목표 LVT {{targetPct}}%{{isCustomTarget}}', { targetPct: formatVtPct(vtTargetThresholds.targetPct), isCustomTarget: vtTargetThresholds.isCustomTarget ? '' : ` ${t('(기본값)')}` })}
                 aria-hidden="true"
               />
             </div>
@@ -570,37 +572,37 @@ export function InspectorMetricsTab({
                   <span><i style={{ background: '#16a34a' }} />HVT {hasHvtValue ? `${formatVtPct(hvt)}%` : '-'}</span>
                 </div>
               ) : (
-                <span className="fp-vth-heatmap-lbl">세부 분포 (일반 · LLP)</span>
+                <span className="fp-vth-heatmap-lbl">{t('세부 분포 (일반 · LLP)')}</span>
               )}
               <button
                 type="button"
                 className={`fp-vt-llp-toggle${vtSplitLlp ? ' is-active' : ''}`}
                 aria-pressed={vtSplitLlp}
-                title="LVT_LLP · RVT_LLP · HVT_LLP를 일반 Vth와 구분해 상세히 봅니다 (히트맵 연동)"
+                title={t('LVT_LLP · RVT_LLP · HVT_LLP를 일반 Vth와 구분해 상세히 봅니다 (히트맵 연동)')}
                 onClick={() => onVtSplitLlpChange(!vtSplitLlp)}
               >
-                LLP 구분
+                {t('LLP 구분')}
               </button>
             </div>
             {vtSplitLlp && (
-              <div className="fp-vth-llp-table" aria-label="Vth 세부 분포 (LLP 구분)">
+              <div className="fp-vth-llp-table" aria-label={t('Vth 세부 분포 (LLP 구분)')}>
                 <div className="fp-vth-llp-row">
                   <span><i style={{ background: VT_DETAIL_CLASS_MAP.lvt.color }} />LVT <b>{fmtMetric(vth.vt_lvt_pct, '%')}</b></span>
                   <span><i style={{ background: VT_DETAIL_CLASS_MAP.lvt_llp.color }} />LVT_LLP <b>{vth.vt_lvt_llp_pct != null ? fmtMetric(vth.vt_lvt_llp_pct, '%') : '0%'}</b></span>
-                  <em className="fp-vth-llp-sum">합 {hasLvtValue ? `${formatVtPct(lvt)}%` : '-'}</em>
+                  <em className="fp-vth-llp-sum">{t('합 {{lvt}}', { lvt: hasLvtValue ? `${formatVtPct(lvt)}%` : '-' })}</em>
                 </div>
                 <div className="fp-vth-llp-row">
                   <span><i style={{ background: VT_DETAIL_CLASS_MAP.rvt.color }} />RVT <b>{fmtMetric(vth.vt_rvt_pct, '%')}</b></span>
                   <span><i style={{ background: VT_DETAIL_CLASS_MAP.rvt_llp.color }} />RVT_LLP <b>{vth.vt_rvt_llp_pct != null ? fmtMetric(vth.vt_rvt_llp_pct, '%') : '0%'}</b></span>
-                  <em className="fp-vth-llp-sum">합 {hasRvtValue ? `${formatVtPct(rvt)}%` : '-'}</em>
+                  <em className="fp-vth-llp-sum">{t('합 {{lvt}}', { lvt: hasRvtValue ? `${formatVtPct(rvt)}%` : '-' })}</em>
                 </div>
                 <div className="fp-vth-llp-row">
                   <span><i style={{ background: VT_DETAIL_CLASS_MAP.hvt.color }} />HVT <b>{fmtMetric(vth.vt_hvt_pct, '%')}</b></span>
                   <span><i style={{ background: VT_DETAIL_CLASS_MAP.hvt_llp.color }} />HVT_LLP <b>{vth.vt_hvt_llp_pct != null ? fmtMetric(vth.vt_hvt_llp_pct, '%') : '0%'}</b></span>
-                  <em className="fp-vth-llp-sum">합 {hasHvtValue ? `${formatVtPct(hvt)}%` : '-'}</em>
+                  <em className="fp-vth-llp-sum">{t('합 {{lvt}}', { lvt: hasHvtValue ? `${formatVtPct(hvt)}%` : '-' })}</em>
                 </div>
                 {!hasSliceLlp && (
-                  <small className="fp-vth-target-hint">이 CSV에는 LLP 항목이 0%이거나 별도 기록되지 않았습니다.</small>
+                  <small className="fp-vth-target-hint">{t('이 CSV에는 LLP 항목이 0%이거나 별도 기록되지 않았습니다.')}</small>
                 )}
               </div>
             )}
@@ -652,17 +654,17 @@ export function InspectorMetricsTab({
             <section className="fp-card">
               <div className="fp-card-head">
                 <div>
-                  <h4>Vth 목표 · Std-cell 히트맵</h4>
-                  <small className="fp-card-sub">Std-cell 전용 면적 기준</small>
+                  <h4>{t('Vth 목표 · Std-cell 히트맵')}</h4>
+                  <small className="fp-card-sub">{t('Std-cell 전용 면적 기준')}</small>
                 </div>
                 <button
                   type="button"
                   className={`fp-vt-llp-toggle${vtSplitLlp ? ' is-active' : ''}`}
                   aria-pressed={vtSplitLlp}
-                  title="LVT_LLP · RVT_LLP · HVT_LLP 구분 보기 켜기/끄기"
+                  title={t('LVT_LLP · RVT_LLP · HVT_LLP 구분 보기 켜기/끄기')}
                   onClick={() => onVtSplitLlpChange(!vtSplitLlp)}
                 >
-                  LLP 구분
+                  {t('LLP 구분')}
                 </button>
               </div>
               <VtTargetAndHeatmapBlock
@@ -707,17 +709,17 @@ export function InspectorMetricsTab({
               onFocusCtsPoint={onFocusCtsPoint}
             />
           )}
-          <p className="text-muted-foreground">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
+          <p className="text-muted-foreground">{t('이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.')}</p>
         </>
       )}
 
       {ppaContext && (ppaContext.has_comparison || ppaContext.tracking) && (
-        <section className="fp-card" aria-label="PPA 비교 및 AI 이상치 연동">
+        <section className="fp-card" aria-label={t('PPA 비교 및 AI 이상치 연동')}>
           <div className="fp-card-head">
-            <h4>PPA 비교 · AI 이상치</h4>
+            <h4>{t('PPA 비교 · AI 이상치')}</h4>
             {ppaContext.tracking && (
               <small className="fp-card-sub">
-                {ppaContext.tracking.net_ver || '추적'} · 완료 {ppaContext.tracking.completed_slots}/{ppaContext.tracking.slot_count}
+                {t('{{netVer}} · 완료 {{completedSlots}}/{{slotCount}}', { netVer: ppaContext.tracking.net_ver || t('추적'), completedSlots: ppaContext.tracking.completed_slots, slotCount: ppaContext.tracking.slot_count })}
               </small>
             )}
           </div>
@@ -751,7 +753,7 @@ export function InspectorMetricsTab({
                 className={`fp-vt-llp-toggle${activeDensityMap === 'ppa_power_delta' ? ' is-active' : ''}`}
                 onClick={() => onToggleDensityMap(activeDensityMap === 'ppa_power_delta' ? 'off' : 'ppa_power_delta')}
               >
-                Power Δ 히트맵
+                {t('Power Δ 히트맵')}
               </button>
             )}
             {onToggleDensityMap && ppaContext.per_hier_deltas.some(d => d.area_delta_pct != null) && (
@@ -760,7 +762,7 @@ export function InspectorMetricsTab({
                 className={`fp-vt-llp-toggle${activeDensityMap === 'ppa_area_delta' ? ' is-active' : ''}`}
                 onClick={() => onToggleDensityMap(activeDensityMap === 'ppa_area_delta' ? 'off' : 'ppa_area_delta')}
               >
-                Area Δ 히트맵
+                {t('Area Δ 히트맵')}
               </button>
             )}
             {onHighlightPpaFindings && (ppaContext.triage?.findings?.length ?? 0) > 0 && (
@@ -768,9 +770,9 @@ export function InspectorMetricsTab({
                 type="button"
                 className="fp-vt-llp-toggle"
                 onClick={() => onHighlightPpaFindings(['unexpected', 'needs_review'])}
-                title="이상·확인 필요 모듈을 도면에 색상으로 일괄 하이라이트"
+                title={t('이상·확인 필요 모듈을 도면에 색상으로 일괄 하이라이트')}
               >
-                이상치 하이라이트 ({(ppaContext.triage?.counts?.unexpected ?? 0) + (ppaContext.triage?.counts?.needs_review ?? 0)})
+                {t('이상치 하이라이트 ({{unexpected}})', { unexpected: (ppaContext.triage?.counts?.unexpected ?? 0) + (ppaContext.triage?.counts?.needs_review ?? 0) })}
               </button>
             )}
             {onOpenPpaSplitCompare && ppaContext.baseline_fp_version_id && (
@@ -778,9 +780,9 @@ export function InspectorMetricsTab({
                 type="button"
                 className="fp-vt-llp-toggle"
                 onClick={onOpenPpaSplitCompare}
-                title="기준 프로젝트/버전 도면과 현재 도면을 Split View로 나란히 비교"
+                title={t('기준 프로젝트/버전 도면과 현재 도면을 Split View로 나란히 비교')}
               >
-                기준 도면 Split 비교
+                {t('기준 도면 Split 비교')}
               </button>
             )}
           </div>
@@ -814,7 +816,7 @@ export function InspectorMetricsTab({
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
                         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          [{f.verdict === 'unexpected' ? '이상' : '확인'}] {path}
+                          [{f.verdict === 'unexpected' ? t('이상') : t('확인')}] {path}
                         </strong>
                         <span style={{ flexShrink: 0, fontFamily: 'monospace' }}>
                           {f.power_delta_mw != null ? `${f.power_delta_mw >= 0 ? '+' : ''}${f.power_delta_mw}mW` : (f.area_delta_pct != null ? `${f.area_delta_pct >= 0 ? '+' : ''}${f.area_delta_pct}%` : '')}

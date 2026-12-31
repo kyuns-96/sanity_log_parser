@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent, RefObject } from 'react'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export const NEW_LOG_GROUP = '__new_log_group__'
 export type LogMove = { ids: string[]; sourceGroup: string; revision: number; preview: string }
@@ -12,6 +14,7 @@ export function useLogDrag({ scope, enabled, revision, onDrop }: {
   scope: RefObject<HTMLElement | null>; enabled: boolean; revision: number;
   onDrop: (move: LogMove, target: string) => void
 }) {
+  const { t } = useTranslation()
   const helpId = useId()
   const [drag, setDrag] = useState<DragState | null>(null)
   const [announcement, setAnnouncement] = useState('')
@@ -22,7 +25,7 @@ export function useLogDrag({ scope, enabled, revision, onDrop }: {
   latest.current = { enabled, revision, onDrop }
 
   function update(value: DragState | null) { current.current = value; setDrag(value) }
-  function cancel(message = '로그 이동을 취소했습니다.') {
+  function cancel(message = t('로그 이동을 취소했습니다.')) {
     const handle = pickup.current
     pending.current = null
     pickup.current = null
@@ -44,10 +47,10 @@ export function useLogDrag({ scope, enabled, revision, onDrop }: {
     pickup.current = null
     update(null)
     if (!value || !target || !latest.current.enabled || value.revision !== latest.current.revision) {
-      setAnnouncement('로그 이동을 취소했습니다.'); return
+      setAnnouncement(t('로그 이동을 취소했습니다.')); return
     }
     if (target === value.sourceGroup) {
-      setAnnouncement('현재 그룹입니다. 로그 구성을 유지했습니다.'); return
+      setAnnouncement(t('현재 그룹입니다. 로그 구성을 유지했습니다.')); return
     }
     latest.current.onDrop(value, target)
   }
@@ -86,7 +89,7 @@ export function useLogDrag({ scope, enabled, revision, onDrop }: {
       event.preventDefault()
       if (!value.active) {
         value.active = true
-        setAnnouncement(`${value.ids.length.toLocaleString('ko-KR')}건을 이동합니다. 왼쪽 그룹에 놓으세요. Escape로 취소합니다.`)
+        setAnnouncement(i18n.t('{{count}}건을 이동합니다. 왼쪽 그룹에 놓으세요. Escape로 취소합니다.', { count: value.ids.length.toLocaleString(i18n.language) }))
       }
       update({ ...value, keyboard: false, target: targetAt(value.x, value.y) })
       if (!frame) frame = requestAnimationFrame(scroll)
@@ -114,11 +117,11 @@ export function useLogDrag({ scope, enabled, revision, onDrop }: {
         const element = options[next]
         element.focus({ preventScroll: true }); element.scrollIntoView({ block: 'nearest' })
         update({ ...value, target: element.dataset.logDrop || null })
-        setAnnouncement(`${element.dataset.dropLabel} 그룹. Enter로 이동합니다.`)
+        setAnnouncement(i18n.t('{{dropLabel}} 그룹. Enter로 이동합니다.', { dropLabel: element.dataset.dropLabel }))
       } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault(); event.stopPropagation(); finish(value.target)
       } else if (event.key === 'Tab') {
-        cancel('키보드 이동을 종료했습니다. 선택 로그의 이동 버튼도 사용할 수 있습니다.')
+        cancel(i18n.t('키보드 이동을 종료했습니다. 선택 로그의 이동 버튼도 사용할 수 있습니다.'))
       }
     }
     function blur() { if (current.current || pending.current) cancel() }
@@ -151,7 +154,7 @@ export function useLogDrag({ scope, enabled, revision, onDrop }: {
     const target = targets().find(element => element.dataset.logDrop !== value.sourceGroup)
     update({ ...value, target: target?.dataset.logDrop || null, keyboard: true, x: 0, y: 0 })
     target?.focus({ preventScroll: true }); target?.scrollIntoView({ block: 'nearest' })
-    setAnnouncement(`${value.ids.length.toLocaleString('ko-KR')}건 선택. ${target?.dataset.dropLabel || '새 그룹'}. 방향키로 그룹을 고르고 Enter로 이동, Escape로 취소합니다.`)
+    setAnnouncement(t('{{count}}건 선택. {{dropLabel}}. 방향키로 그룹을 고르고 Enter로 이동, Escape로 취소합니다.', { count: value.ids.length.toLocaleString(i18n.language), dropLabel: target?.dataset.dropLabel || t('새 그룹') }))
   }
   return { drag, helpId, announcement, pointerDown, keyDown, cancel }
 }

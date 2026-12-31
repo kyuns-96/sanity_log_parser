@@ -4,6 +4,7 @@ import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
+import i18n from '@/lib/i18n'
 export { findProjectTopBlock, isExplicitTopBlock, isProjectTopBlock, sortProjectBlocks } from './topBlock'
 
 export type AtlasScope = { projectId: string; blockId: string; versionId: string }
@@ -129,7 +130,7 @@ export function formatProjectOptionLabel(
   project: { id: string; name: string },
   prefs?: Pick<AtlasProjectPreferences, 'favorite_project_ids' | 'default_project_id'> | null,
 ): string {
-  if (prefs?.default_project_id === project.id) return `★ ${project.name} (기본)`
+  if (prefs?.default_project_id === project.id) return i18n.t('★ {{name}} (기본)', { name: project.name })
   if (prefs?.favorite_project_ids?.includes(project.id)) return `★ ${project.name}`
   return project.name
 }
@@ -228,7 +229,7 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
         setError('')
       }
     } catch (cause) {
-      if (!controller.signal.aborted) { setRawCatalog(null); setError(cause instanceof Error ? cause.message : '공통 카탈로그를 불러오지 못했습니다.'); throw cause }
+      if (!controller.signal.aborted) { setRawCatalog(null); setError(cause instanceof Error ? cause.message : i18n.t('공통 카탈로그를 불러오지 못했습니다.')); throw cause }
     } finally { if (!controller.signal.aborted) setLoading(false) }
   }, [auth.request, sessionKey, includeHidden])
 

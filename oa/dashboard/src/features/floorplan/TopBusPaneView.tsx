@@ -19,6 +19,8 @@ import {
   type TopSubblockEntry,
 } from './topFloorplan'
 import { useTopSelectionSet, useTopSubblockBundles } from './useTopSubblockBundles'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface TopBusPaneViewProps {
   areaProjectId: string
@@ -150,6 +152,7 @@ export function TopBusPaneView({
   onSwitchToLayout,
   onResolvedBusColors,
 }: TopBusPaneViewProps) {
+  const { t } = useTranslation()
   const [plan, setPlan] = useState<TopFloorplanPlan | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -244,7 +247,7 @@ export function TopBusPaneView({
       } catch (err) {
         if (!alive || ctrl.signal.aborted) return
         setPlan(null)
-        setError(err instanceof Error ? err.message : 'TOP Bus 데이터를 불러오지 못했습니다.')
+        setError(err instanceof Error ? err.message : i18n.t('TOP Bus 데이터를 불러오지 못했습니다.'))
       } finally {
         if (alive && !ctrl.signal.aborted) setLoading(false)
       }
@@ -291,11 +294,11 @@ export function TopBusPaneView({
     return (
       <div className="fp-pane-empty" role="alert">
         <Cable size={20} aria-hidden="true" />
-        <strong>TOP Bus 뷰 불러오기 오류</strong>
+        <strong>{t('TOP Bus 뷰 불러오기 오류')}</strong>
         <p>{error}</p>
         {onSwitchToLayout && (
           <button type="button" className="fp-cts-mini-btn" onClick={onSwitchToLayout}>
-            도면으로 전환
+            {t('도면으로 전환')}
           </button>
         )}
       </div>
@@ -306,8 +309,8 @@ export function TopBusPaneView({
     return (
       <div className="fp-pane-empty" role="status" aria-live="polite">
         <LoaderCircle size={22} className="spin" aria-hidden="true" />
-        <strong>TOP Bus 뷰를 불러오는 중…</strong>
-        <p>{projectName || 'TOP'} 계획 및 연결 버스 정보를 준비하고 있습니다.</p>
+        <strong>{t('TOP Bus 뷰를 불러오는 중…')}</strong>
+        <p>{t('{{projectName}} 계획 및 연결 버스 정보를 준비하고 있습니다.', { projectName: projectName || 'TOP' })}</p>
       </div>
     )
   }
@@ -316,11 +319,11 @@ export function TopBusPaneView({
     return (
       <div className="fp-pane-empty">
         <Cable size={20} aria-hidden="true" />
-        <strong>표시할 TOP Floorplan 데이터가 없습니다</strong>
-        <p>{projectName || '현재 프로젝트'}에 TOP DEF 또는 저장된 TOP 계획이 등록되어 있지 않습니다.</p>
+        <strong>{t('표시할 TOP Floorplan 데이터가 없습니다')}</strong>
+        <p>{t('{{projectName}}에 TOP DEF 또는 저장된 TOP 계획이 등록되어 있지 않습니다.', { projectName: projectName || t('현재 프로젝트') })}</p>
         {onSwitchToLayout && (
           <button type="button" className="fp-cts-mini-btn" onClick={onSwitchToLayout}>
-            도면으로 전환
+            {t('도면으로 전환')}
           </button>
         )}
       </div>

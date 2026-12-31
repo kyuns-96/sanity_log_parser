@@ -24,6 +24,7 @@ import { computeBistVisualGroups, computeCellLegendItems, groupAnchorsOf } from 
 import { layoutFlowchart } from '../flowchartLayout'
 import { computeCellLabelLayout, computeGroupFlowOverlay, linkedGroupKeys } from './flowLabelLayout'
 import { BIST_PILL_PREFIX, type CanvasTool, type CanvasViewState, type CellLabelMode, type LayerKey } from './types'
+import { useTranslation } from 'react-i18next'
 
 export interface UseFloorplanDataChainAndLayersParams {
   scene: FloorplanScene
@@ -114,6 +115,7 @@ export function useFloorplanDataChainAndLayers({
   emitViewStateFnRef,
   clearHoveredCellFnRef,
 }: UseFloorplanDataChainAndLayersParams) {
+  const { t } = useTranslation()
   const [hoveredFlowSegId, setHoveredFlowSegId] = useState('')
   const [draggingFlowId, setDraggingFlowId] = useState('')
   const flowDragRef = useRef<{ kind: 'pill' | 'arc'; id: string } | null>(null)
@@ -166,7 +168,7 @@ export function useFloorplanDataChainAndLayers({
       regionByPath,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- cellPackRev triggers anchor re-evaluation as chunks decode
-    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, effectiveMacros, scene.pins, regionByPath],
+    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, effectiveMacros, scene.pins, regionByPath, t],
   )
 
   const hasMermaidFlow = Boolean(layers.datapaths && !isCtsEnabled && flowEdges && flowEdges.length > 0)
@@ -197,9 +199,9 @@ export function useFloorplanDataChainAndLayers({
       anchorByGroupId: groupAnchorsOf(cellLegendItems),
       detourEdgeIds: dataFlowDetourEdgeIds,
     })
-  }, [flowEdges, flowView, flowStepUnit, cellLegendItems, dataFlowDetourEdgeIds])
+  }, [flowEdges, flowView, flowStepUnit, cellLegendItems, dataFlowDetourEdgeIds, t])
 
-  const diagram = useMemo(() => parseMermaidDataPath(mermaidSource), [mermaidSource])
+  const diagram = useMemo(() => parseMermaidDataPath(mermaidSource), [mermaidSource, t])
   // Views saved without their diagram text still know which groups are joined.
   const joinedGroups = useMemo(() => {
     const names = new Map(moduleLayers.map(l => [l.groupId, l.groupName]))

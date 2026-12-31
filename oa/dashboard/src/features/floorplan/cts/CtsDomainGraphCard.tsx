@@ -12,6 +12,7 @@ import {
   type DomainTreeGraphData,
   type GraphCamera,
 } from './useCtsAnalyzerModel'
+import { useTranslation } from 'react-i18next'
 
 export interface CtsDomainGraphCardProps {
   view: CtsViewState
@@ -52,6 +53,7 @@ export function CtsDomainGraphCard({
   onSelectClockId,
   onSetGraphMode,
 }: CtsDomainGraphCardProps) {
+  const { t } = useTranslation()
   return (
     <div
       ref={graphBoxRef}
@@ -138,7 +140,7 @@ export function CtsDomainGraphCard({
                 }}
               >
                 <title>
-                  {`${ck.name}${ck.gen_rule ? ` (${ck.gen_rule})` : ''}${ck.period_ns ? ` · T=${ck.period_ns}ns` : ''} · Sinks ${sinksNum.toLocaleString()}${skewVal !== null ? ` · Skew ${skewVal}ps` : ''}${oobVal > 0 ? ` · Bound 이탈 ${oobVal}` : ''} — 클릭: 필터 / 더블클릭: Latency Graph`}
+                  {t('{{name}}{{genRule}}{{periodNs}} · Sinks {{sinksNum}}{{skewVal}}{{oobVal}} — 클릭: 필터 / 더블클릭: Latency Graph', { name: ck.name, genRule: ck.gen_rule ? ` (${ck.gen_rule})` : '', periodNs: ck.period_ns ? ` · T=${ck.period_ns}ns` : '', sinksNum: sinksNum.toLocaleString(), skewVal: skewVal !== null ? ` · Skew ${skewVal}ps` : '', oobVal: oobVal > 0 ? ` ${t('· Bound 이탈 {{oobVal}}', { oobVal })}` : '' })}
                 </title>
                 <rect
                   x={0}
@@ -182,7 +184,7 @@ export function CtsDomainGraphCard({
                   <g transform={`translate(${card.w - 39}, 18.5)`}>
                     <rect x={0} y={0} width={34} height={12} rx={3} className="fp-cts-dom-oob-bg" />
                     <text x={17} y={9} textAnchor="middle" className="fp-cts-dom-oob">
-                      이탈 {oobVal}
+                      {t('이탈 {{outlierCount}}', { outlierCount: oobVal })}
                     </text>
                   </g>
                 )}

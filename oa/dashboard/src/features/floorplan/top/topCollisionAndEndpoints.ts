@@ -10,6 +10,7 @@ import {
   type PinMarker,
 } from '../floorplanApi'
 import type { TopDrawing } from '../topDrawing'
+import i18n from '@/lib/i18n'
 
 export const TOP_IO_INST = '__TOP_IO__'
 
@@ -761,11 +762,11 @@ export function evaluateBusFacing(
   srcSide: 'L' | 'R' | 'B' | 'T' | null,
   dstSide: 'L' | 'R' | 'B' | 'T' | null,
 ): { facing: BusFacingStatus; label: string } {
-  if (!srcSide || !dstSide) return { facing: 'unknown', label: '포트 위치 미지정' }
+  if (!srcSide || !dstSide) return { facing: 'unknown', label: i18n.t('포트 위치 미지정') }
   const vx = dstWorld[0] - srcWorld[0]
   const vy = dstWorld[1] - srcWorld[1]
   const len = Math.hypot(vx, vy)
-  if (len < 1e-3) return { facing: 'aligned', label: '인접 대향' }
+  if (len < 1e-3) return { facing: 'aligned', label: i18n.t('인접 대향') }
   const ux = vx / len
   const uy = vy / len
   const [snx, sny] = sideNormal(srcSide)
@@ -773,12 +774,12 @@ export function evaluateBusFacing(
   const srcDot = snx * ux + sny * uy
   const dstDot = dnx * (-ux) + dny * (-uy)
   if (srcDot >= 0.35 && dstDot >= 0.35) {
-    return { facing: 'aligned', label: '정면 대향' }
+    return { facing: 'aligned', label: i18n.t('정면 대향') }
   }
   if (srcDot < -0.25 || dstDot < -0.25) {
-    return { facing: 'detour', label: '반대편 포트 (우회)' }
+    return { facing: 'detour', label: i18n.t('반대편 포트 (우회)') }
   }
-  return { facing: 'orthogonal', label: '직교 방향' }
+  return { facing: 'orthogonal', label: i18n.t('직교 방향') }
 }
 
 export function resolveAllTopBuses(

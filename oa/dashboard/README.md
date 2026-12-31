@@ -212,10 +212,23 @@ npm run test:e2e
 
 ## 화면 언어 (KR / EN)
 
-사이드바 아래와 로그인 화면의 `KR/EN` 버튼으로 바꾼다. 기본은 한국어이고 선택은 브라우저(`localStorage`의 `design-atlas-language`)에 저장되며, 바꾸면 화면을 새로고침한다.
+사이드바 아래와 로그인 화면의 `KR/EN` 버튼으로 바꾼다. 기본은 한국어이고 선택은 브라우저(`localStorage`의 `design-atlas-language`)에 저장된다. 새로고침 없이 바뀌므로 입력 중인 내용이 유지된다. 바꾸기 전에 이미 떠 있던 오류·알림 한 줄은 다음에 갱신될 때 바뀐다.
 
-- **소스에는 지금처럼 한국어로 쓴다.** 빌드할 때 `i18n/babelPluginMessages.mjs`가 한국어 문구를 사전 조회로 바꾼다. 한국어 원문이 사전의 키이고 값이 들어가는 자리는 `{0}`, `{1}`이다.
-- **문구를 추가하거나 고치면** `src/locales/en/`의 기능별 JSON에 영어를 함께 넣는다. 빠진 문구는 한국어로 보이고 `npx vite build`가 목록을 경고로 알려 준다.
-- 서버가 보내는 문구와 AI 명령 예시는 `server.json`에 넣는다. 이 문구는 화면에 보일 때만 바뀌고 저장·전송되는 값은 한국어 그대로다.
-- 비교·검색·명령 해석에 쓰는 한국어처럼 바뀌면 안 되는 문자열 앞에는 `/* i18n-ignore */`를 붙인다. 이름이 `prompt`인 속성은 자동으로 제외된다.
+`i18next` + `react-i18next`를 쓴다. **한국어 원문이 키**라서 한국어 사전은 없고, 영어가 없는 문구는 한국어로 보인다. 설정은 `src/lib/i18n.ts`, 영어는 `src/locales/en/`의 기능별 JSON이며 영어를 처음 켤 때만 내려받는다.
+
+| 쓰는 곳 | 방법 |
+|---|---|
+| 컴포넌트·훅의 렌더링 | `const { t } = useTranslation()` → `t('{{count}}건 선택', { count })` |
+| 일반 함수, `useEffect`·`useCallback`·이벤트 처리 | `import i18n from '@/lib/i18n'` → `i18n.t('…')` |
+| 모듈 최상위 라벨 표 | getter: `{ get label() { return i18n.t('…') } }` |
+| 문장 안에 요소가 있을 때 | `<Trans t={t} i18nKey="<b>{{count}}</b>개 선택" values={{ count }} components={{ b: <b /> }} />` |
+| 서버·AI가 보낸 문구, 기본 체크리스트 제목 | `dataText(value)` (`src/lib/dataText.ts`, 영어는 `data.json`) |
+| 날짜·숫자 형식 | `i18n.language` |
+
+- **문구를 추가하거나 고치면 영어를 같은 변경에 넣는다.** `npx vite build`가 영어가 없는 `t()` 키와 `t()` 없이 JSX에 쓴 한국어를 경고로 알려 준다(`missingEnglish.ts`). JSX 밖의 한국어 문자열은 검사하지 못하므로 직접 확인한다.
+- 키는 문자열 그대로 쓴다. `t(변수)`나 템플릿 문자열은 검사에서 빠진다. 문장은 조각내지 말고 값 자리(`{{name}}`)를 둔 한 문장으로 쓴다.
+- 문구를 만드는 `useMemo`는 의존성에 `t`를 넣는다. 데이터를 불러오는 `useEffect`에는 넣지 않는다. 언어를 바꿀 때 다시 불러와 편집 내용을 잃을 수 있다.
+- getter가 있는 객체를 최상위에서 `{ ...표 }`로 복사하면 시작할 때의 언어로 굳는다.
+- 번역된 문구를 비교·검색·상태값으로 쓰지 않는다. 식별자를 따로 두고 표시할 때만 `t()`를 쓴다. AI 명령 예시(`prompt`, `value`)는 명령 해석에 쓰이므로 한국어 원문을 유지한다.
+- Web Worker에는 언어 설정이 없다. 문장 대신 식별자와 값을 넘기고 화면에서 번역한다(`features/floorplan/drc/drcMessage.ts`).
 - 사용자가 쓴 글, 로그 원문, DB에 저장된 근거, 메일과 Confluence 본문은 번역하지 않는다.

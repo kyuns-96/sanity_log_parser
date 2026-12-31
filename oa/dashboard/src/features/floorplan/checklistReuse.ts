@@ -24,6 +24,7 @@ import type {
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
 import type { ModuleLayer } from './moduleContours'
+import i18n from '@/lib/i18n'
 
 export const CHECKLIST_JSON_BUNDLE_SCHEMA = 'design_atlas.fp_checklist_preset.v1' as const
 
@@ -282,7 +283,7 @@ export function extractGroupRulesFromLayers(
     if (!b) {
       b = {
         groupId: l.groupId,
-        groupName: l.groupName || '그룹',
+        groupName: l.groupName || i18n.t('그룹'),
         color: l.color,
         patterns: [],
         hasInst: false,
@@ -975,14 +976,14 @@ export function parseJsonPresetBundle(rawText: string): ChecklistJsonBundle {
   try {
     parsed = JSON.parse(rawText)
   } catch {
-    throw new Error('올바른 JSON 형식이 아닙니다.')
+    throw new Error(i18n.t('올바른 JSON 형식이 아닙니다.'))
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('최상위 JSON 객체가 필요합니다.')
+    throw new Error(i18n.t('최상위 JSON 객체가 필요합니다.'))
   }
   const obj = parsed as Record<string, unknown>
   if (obj.schema && obj.schema !== CHECKLIST_JSON_BUNDLE_SCHEMA) {
-    throw new Error(`지원하지 않는 스키마입니다: ${String(obj.schema)}`)
+    throw new Error(i18n.t('지원하지 않는 스키마입니다: {{schema}}', { schema: String(obj.schema) }))
   }
 
   const sanitizeItems = (raw: unknown): ChecklistTemplateItem[] => {
@@ -1039,7 +1040,7 @@ export function parseJsonPresetBundle(rawText: string): ChecklistJsonBundle {
     : []
 
   if (!tpl && !Object.keys(views).length && !customViews.length && !ahbList.length) {
-    throw new Error('가져올 체크리스트 항목이나 뷰 설정이 JSON에 포함되어 있지 않습니다.')
+    throw new Error(i18n.t('가져올 체크리스트 항목이나 뷰 설정이 JSON에 포함되어 있지 않습니다.'))
   }
 
   const rawScope = obj.scope_kind
@@ -1049,7 +1050,7 @@ export function parseJsonPresetBundle(rawText: string): ChecklistJsonBundle {
   return {
     schema: CHECKLIST_JSON_BUNDLE_SCHEMA,
     exported_at: typeof obj.exported_at === 'string' ? obj.exported_at : new Date().toISOString(),
-    source_label: typeof obj.source_label === 'string' && obj.source_label.trim() ? obj.source_label.trim() : 'JSON 파일',
+    source_label: typeof obj.source_label === 'string' && obj.source_label.trim() ? obj.source_label.trim() : i18n.t('JSON 파일'),
     scope_kind: scopeKind,
     checklist_template: tpl,
     checklist_views: views,
@@ -1062,37 +1063,37 @@ export function formatRebindSummary(report: RebindReport): string {
   const parts: string[] = []
   if (report.templateApplied) {
     const tParts: string[] = []
-    if (report.templateAdded) tParts.push(`+${report.templateAdded} 추가`)
-    if (report.templateUpdated) tParts.push(`${report.templateUpdated} 갱신`)
-    if (!tParts.length) tParts.push('변경 없음')
-    parts.push(`체크리스트 항목 (${tParts.join(', ')})`)
+    if (report.templateAdded) tParts.push(i18n.t('+{{templateAdded}} 추가', { templateAdded: report.templateAdded }))
+    if (report.templateUpdated) tParts.push(i18n.t('{{templateUpdated}} 갱신', { templateUpdated: report.templateUpdated }))
+    if (!tParts.length) tParts.push(i18n.t('변경 없음'))
+    parts.push(i18n.t('체크리스트 항목 ({{tParts}})', { tParts: tParts.join(', ') }))
   }
   if (report.viewsApplied > 0 || report.customViewsApplied > 0) {
-    const vText = report.viewsApplied > 0 ? `항목 뷰 ${report.viewsApplied}개` : ''
-    const cText = report.customViewsApplied > 0 ? `추가 뷰 ${report.customViewsApplied}개` : ''
+    const vText = report.viewsApplied > 0 ? i18n.t('항목 뷰 {{count}}개', { count: report.viewsApplied }) : ''
+    const cText = report.customViewsApplied > 0 ? i18n.t('추가 뷰 {{count}}개', { count: report.customViewsApplied }) : ''
     parts.push([vText, cText].filter(Boolean).join(' · '))
   }
   if (report.groupsTotal > 0 || report.matchedByRule + report.matchedByExact + report.matchedBySuffix > 0) {
     const totalMatched = report.matchedByRule + report.matchedByExact + report.matchedBySuffix
     const how: string[] = []
-    if (report.matchedByRule) how.push(`패턴 ${report.matchedByRule}`)
-    if (report.matchedByExact) how.push(`정확 ${report.matchedByExact}`)
-    if (report.matchedBySuffix) how.push(`이름유사 ${report.matchedBySuffix}`)
-    const groupInfo = report.groupsTotal > 0 ? `그룹 ${report.groupsMatched}/${report.groupsTotal} · ` : ''
-    const miss = report.unmatchedLayers > 0 ? ` · 미매칭 ${report.unmatchedLayers}` : ''
-    parts.push(`Data Chain (${groupInfo}매칭 ${totalMatched}${how.length ? ` [${how.join('/')}]` : ''}${miss})`)
+    if (report.matchedByRule) how.push(i18n.t('패턴 {{matchedByRule}}', { matchedByRule: report.matchedByRule }))
+    if (report.matchedByExact) how.push(i18n.t('정확 {{matchedByExact}}', { matchedByExact: report.matchedByExact }))
+    if (report.matchedBySuffix) how.push(i18n.t('이름유사 {{matchedBySuffix}}', { matchedBySuffix: report.matchedBySuffix }))
+    const groupInfo = report.groupsTotal > 0 ? `${i18n.t('그룹 {{groupsMatched}}/{{groupsTotal}} ·', { groupsMatched: report.groupsMatched, groupsTotal: report.groupsTotal })} ` : ''
+    const miss = report.unmatchedLayers > 0 ? ` ${i18n.t('· 미매칭 {{unmatchedLayers}}', { unmatchedLayers: report.unmatchedLayers })}` : ''
+    parts.push(i18n.t('Data Chain ({{groupInfo}}매칭 {{totalMatched}}{{how}}{{miss}})', { groupInfo, totalMatched, how: how.length ? ` [${how.join('/')}]` : '', miss }))
   }
   if (report.ctsClocksMatched + report.ctsClocksMissed + report.ctsBoundsMatched + report.ctsBoundsMissed > 0) {
     const cParts: string[] = []
-    if (report.ctsClocksMatched) cParts.push(`Clock ${report.ctsClocksMatched} 매칭`)
-    if (report.ctsClocksMissed) cParts.push(`Clock ${report.ctsClocksMissed} 미매칭`)
-    if (report.ctsBoundsMatched) cParts.push(`Bound ${report.ctsBoundsMatched} 매칭`)
-    if (report.ctsBoundsMissed) cParts.push(`Bound ${report.ctsBoundsMissed} 미매칭`)
+    if (report.ctsClocksMatched) cParts.push(i18n.t('Clock {{ctsClocksMatched}} 매칭', { ctsClocksMatched: report.ctsClocksMatched }))
+    if (report.ctsClocksMissed) cParts.push(i18n.t('Clock {{ctsClocksMissed}} 미매칭', { ctsClocksMissed: report.ctsClocksMissed }))
+    if (report.ctsBoundsMatched) cParts.push(i18n.t('Bound {{ctsBoundsMatched}} 매칭', { ctsBoundsMatched: report.ctsBoundsMatched }))
+    if (report.ctsBoundsMissed) cParts.push(i18n.t('Bound {{ctsBoundsMissed}} 미매칭', { ctsBoundsMissed: report.ctsBoundsMissed }))
     parts.push(`CTS (${cParts.join(', ')})`)
   }
   if (report.ahbApplied) {
-    const miss = report.ahbUnmatched > 0 ? ` · 미매칭 ${report.ahbUnmatched}` : ''
-    parts.push(`AHB SRAM (${report.ahbMatched} 매칭${miss})`)
+    const miss = report.ahbUnmatched > 0 ? ` ${i18n.t('· 미매칭 {{unmatchedLayers}}', { unmatchedLayers: report.ahbUnmatched })}` : ''
+    parts.push(i18n.t('AHB SRAM ({{ahbMatched}} 매칭{{miss}})', { ahbMatched: report.ahbMatched, miss }))
   }
-  return parts.join(' | ') || '설정을 적용했습니다.'
+  return parts.join(' | ') || i18n.t('설정을 적용했습니다.')
 }

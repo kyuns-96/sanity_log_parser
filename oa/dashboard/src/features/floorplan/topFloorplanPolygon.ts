@@ -15,6 +15,7 @@ import {
   type TopSubblockBundle,
   type TopSubblockEntry,
 } from './topFloorplan'
+import i18n from '@/lib/i18n'
 
 export type CornerKey = 'nw' | 'ne' | 'se' | 'sw'
 export type ResizeHandleKey = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
@@ -621,12 +622,12 @@ export function removePolygonVertex(
   bundle: TopSubblockBundle | undefined,
 ): { subblock: TopSubblockEntry | null; reason?: string } {
   if (sb.kind !== 'subblock' || sb.locked) {
-    return { subblock: null, reason: '잠긴 블록 또는 고정 크기 블록은 편집할 수 없습니다.' }
+    return { subblock: null, reason: i18n.t('잠긴 블록 또는 고정 크기 블록은 편집할 수 없습니다.') }
   }
   const poly = getSubblockLocalPolygon(sb)
   const n = poly.length
   if (vertexIndex < 0 || vertexIndex >= n) {
-    return { subblock: null, reason: '유효하지 않은 꼭짓점입니다.' }
+    return { subblock: null, reason: i18n.t('유효하지 않은 꼭짓점입니다.') }
   }
 
   // Case 1: Collinear split vertex — simply delete it, preserving any other user split vertices
@@ -645,7 +646,7 @@ export function removePolygonVertex(
 
   // Case 2: 90-degree corner vertex — collapse step via orthogonal box completion C = P1 + N1 - V
   if (countCornerVertices(poly) <= 4) {
-    return { subblock: null, reason: '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.' }
+    return { subblock: null, reason: i18n.t('사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.') }
   }
 
   // Collapse against the simplified corner polygon (preserving non-adjacent collinear splits isn't needed on collapse)
@@ -653,7 +654,7 @@ export function removePolygonVertex(
   const vPt = poly[vertexIndex]
   const ci = cleanPoly.findIndex(([x, y]) => Math.hypot(x - vPt[0], y - vPt[1]) <= EPS * 2)
   if (ci < 0 || cleanPoly.length <= 4) {
-    return { subblock: null, reason: '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.' }
+    return { subblock: null, reason: i18n.t('사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.') }
   }
 
   const m = cleanPoly.length
@@ -678,13 +679,13 @@ export function removePolygonVertex(
 
   const valOpts = buildBaselineValidationOptions(poly, 20)
   if (!validateRectilinearPolygon(nextPts, 20, valOpts)) {
-    return { subblock: null, reason: '직교 폴리곤이 겹쳐 이 꼭짓점을 제거할 수 없습니다.' }
+    return { subblock: null, reason: i18n.t('직교 폴리곤이 겹쳐 이 꼭짓점을 제거할 수 없습니다.') }
   }
 
   const baselineOverflow = getBaselineOverflow(sb, bundle)
   const candidate = applyNormalizedPolygonToSubblock(sb, nextPts, { keepCollinear: false })
   if (!isMacroFitAllowed(candidate, bundle, baselineOverflow)) {
-    return { subblock: null, reason: '이 꼭짓점을 제거하면 내부 매크로가 모두 배치되지 않습니다.' }
+    return { subblock: null, reason: i18n.t('이 꼭짓점을 제거하면 내부 매크로가 모두 배치되지 않습니다.') }
   }
   return { subblock: candidate }
 }
@@ -881,7 +882,7 @@ export function movePolygonEdgeWithMacroClamp(
   return {
     subblock: bestSb,
     clamped: true,
-    clampReason: sawMacroBlock ? '매크로 배치 한계 도달' : '폴리곤 최소 폭 한계 도달',
+    clampReason: sawMacroBlock ? i18n.t('매크로 배치 한계 도달') : i18n.t('폴리곤 최소 폭 한계 도달'),
   }
 }
 
@@ -1014,7 +1015,7 @@ export function movePolygonVertexWithMacroClamp(
   return {
     subblock: best.sb,
     clamped: true,
-    clampReason: sawMacroBlock ? '매크로 배치 한계 도달' : '폴리곤 최소 폭 한계 도달',
+    clampReason: sawMacroBlock ? i18n.t('매크로 배치 한계 도달') : i18n.t('폴리곤 최소 폭 한계 도달'),
   }
 }
 
@@ -1073,7 +1074,7 @@ export function carveCornerNotchWithMacroClamp(
   preferredFrac = 0.36,
 ): { subblock: TopSubblockEntry | null; reason?: string } {
   if (sb.kind !== 'subblock' || sb.locked) {
-    return { subblock: null, reason: '잠긴 블록 또는 고정 크기 블록은 L자 깎기를 할 수 없습니다.' }
+    return { subblock: null, reason: i18n.t('잠긴 블록 또는 고정 크기 블록은 L자 깎기를 할 수 없습니다.') }
   }
   const baselineOverflow = getBaselineOverflow(sb, bundle)
   const valOpts = buildBaselineValidationOptions(getSubblockLocalPolygon(sb), 20)
@@ -1093,9 +1094,9 @@ export function carveCornerNotchWithMacroClamp(
   }
 
   if (!sawValidGeom) {
-    return { subblock: null, reason: '해당 코너가 이미 깎여 있거나 크기가 너무 작습니다.' }
+    return { subblock: null, reason: i18n.t('해당 코너가 이미 깎여 있거나 크기가 너무 작습니다.') }
   }
-  return { subblock: null, reason: '이 코너 영역에 내부 매크로가 밀집해 L자 깎기 공간이 부족합니다.' }
+  return { subblock: null, reason: i18n.t('이 코너 영역에 내부 매크로가 밀집해 L자 깎기 공간이 부족합니다.') }
 }
 
 function buildSideLPolygon(
@@ -1370,8 +1371,8 @@ export function resizeSubblockWithMacroGuard(
           clamped: hitCarveLimit,
           autoCarvedL: true,
           clampReason: hitCarveLimit
-            ? '매크로 배치 한계 · 빈 영역 L자 최대 축소'
-            : '매크로 구간 고정 · 빈 영역 L자 자동 조정',
+            ? i18n.t('매크로 배치 한계 · 빈 영역 L자 최대 축소')
+            : i18n.t('매크로 구간 고정 · 빈 영역 L자 자동 조정'),
         }
       }
     }
@@ -1382,7 +1383,7 @@ export function resizeSubblockWithMacroGuard(
     subblock: clampedSb,
     clamped: true,
     autoCarvedL: false,
-    clampReason: `매크로 배치 한계 (${Math.round(cw)}×${Math.round(ch)} µm 이하 축소 불가)`,
+    clampReason: i18n.t('매크로 배치 한계 ({{value}}×{{value2}} µm 이하 축소 불가)', { value: Math.round(cw), value2: Math.round(ch) }),
   }
 }
 
@@ -1421,7 +1422,7 @@ export function clampNumericSubblockResize(
   return {
     subblock: bestSb,
     clamped: true,
-    clampReason: `내부 매크로가 모두 배치 가능한 최소 크기(${Math.round(bestSb.width)}×${Math.round(bestSb.height)} µm)로 제한되었습니다.`,
+    clampReason: i18n.t('내부 매크로가 모두 배치 가능한 최소 크기({{width}}×{{height}} µm)로 제한되었습니다.', { width: Math.round(bestSb.width), height: Math.round(bestSb.height) }),
   }
 }
 

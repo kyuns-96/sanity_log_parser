@@ -31,6 +31,8 @@ import {
   resolveMermaidToFloorplan,
 } from '../mermaidDataPath'
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
+import i18n from '@/lib/i18n'
+import { drcMessage } from '../drc/drcMessage'
 
 /* -------------------------------------------------------------------------- */
 /* Local Read-Only Query Runner                                               */
@@ -55,8 +57,8 @@ export function formatCellCompositionQueryResult(
   if (!comp) {
     return {
       queryType: 'query.cell_composition',
-      title: 'Combi · F/F 셀 면적 구성',
-      summary: '현재 버전에 셀 구성(Combi/F/F) 데이터가 로드되지 않았습니다.',
+      title: i18n.t('Combi · F/F 셀 면적 구성'),
+      summary: i18n.t('현재 버전에 셀 구성(Combi/F/F) 데이터가 로드되지 않았습니다.'),
       rows: [],
     }
   }
@@ -70,8 +72,8 @@ export function formatCellCompositionQueryResult(
     const combCntPct = (totals.comb.count / stdCnt) * 100
     return {
       queryType: 'query.cell_composition',
-      title: 'Combi · F/F 셀 개수 구성 (면적 미분리 레거시 버전)',
-      summary: `이 버전은 DAFPCELL 팩이 없어 정확한 면적(µm²) 분리가 불가합니다. 셀 개수 기준: F/F ${totals.ff.count.toLocaleString()}개(${ffCntPct.toFixed(1)}%) · Combi ${totals.comb.count.toLocaleString()}개(${combCntPct.toFixed(1)}%) / 전체 STD ${totals.all.count.toLocaleString()}개`,
+      title: i18n.t('Combi · F/F 셀 개수 구성 (면적 미분리 레거시 버전)'),
+      summary: i18n.t('이 버전은 DAFPCELL 팩이 없어 정확한 면적(µm²) 분리가 불가합니다. 셀 개수 기준: F/F {{count}}개({{ffCntPct}}%) · Combi {{count2}}개({{combCntPct}}%) / 전체 STD {{count3}}개', { count: totals.ff.count.toLocaleString(), ffCntPct: ffCntPct.toFixed(1), count2: totals.comb.count.toLocaleString(), combCntPct: combCntPct.toFixed(1), count3: totals.all.count.toLocaleString() }),
       rows: [
         { bucket: 'comb', count: totals.comb.count, area_um2: null },
         { bucket: 'ff', count: totals.ff.count, area_um2: null },
@@ -89,8 +91,8 @@ export function formatCellCompositionQueryResult(
   const lat = totals.lat
 
   const summaryParts = [
-    `F/F ${fmtArea(ff.area_um2)} (${ff.count.toLocaleString()}개) — Logic(STD) 대비 ${fmtPct(ff.pct_of_std)}, 전체 셀(Logic+Macro) 대비 ${fmtPct(ff.pct_of_total_cell)}, Die 대비 ${fmtPct(ff.pct_of_die)}`,
-    `Combi ${fmtArea(comb.area_um2)} (${comb.count.toLocaleString()}개) — Logic 대비 ${fmtPct(comb.pct_of_std)}, 전체 셀 대비 ${fmtPct(comb.pct_of_total_cell)}, Die 대비 ${fmtPct(comb.pct_of_die)}`,
+    i18n.t('F/F {{areaUm2}} ({{count}}개) — Logic(STD) 대비 {{pctOfStd}}, 전체 셀(Logic+Macro) 대비 {{pctOfTotalCell}}, Die 대비 {{pctOfDie}}', { areaUm2: fmtArea(ff.area_um2), count: ff.count.toLocaleString(), pctOfStd: fmtPct(ff.pct_of_std), pctOfTotalCell: fmtPct(ff.pct_of_total_cell), pctOfDie: fmtPct(ff.pct_of_die) }),
+    i18n.t('Combi {{areaUm2}} ({{count}}개) — Logic 대비 {{pctOfStd}}, 전체 셀 대비 {{pctOfTotalCell}}, Die 대비 {{pctOfDie}}', { areaUm2: fmtArea(comb.area_um2), count: comb.count.toLocaleString(), pctOfStd: fmtPct(comb.pct_of_std), pctOfTotalCell: fmtPct(comb.pct_of_total_cell), pctOfDie: fmtPct(comb.pct_of_die) }),
   ]
   if (lat.count > 0) summaryParts.push(`Latch ${fmtArea(lat.area_um2)} (STD ${fmtPct(lat.pct_of_std)}) · Seq(FF+Lat) STD ${fmtPct(seq.pct_of_std)}`)
   if (comp.has_clock_split && clk.count > 0) summaryParts.push(`Clock ${fmtArea(clk.area_um2)} (STD ${fmtPct(clk.pct_of_std)})`)
@@ -104,7 +106,7 @@ export function formatCellCompositionQueryResult(
     }
     if (attrBits.length) summaryParts.push(attrBits.join(' · '))
   }
-  summaryParts.push(`분모: STD ${fmtArea(den.std_cell_area_um2)} · Macro ${fmtArea(den.macro_area_um2)} · 전체 셀 ${fmtArea(den.total_cell_area_um2)} · Die ${fmtArea(den.die_area_um2)}`)
+  summaryParts.push(i18n.t('분모: STD {{stdCellAreaUm2}} · Macro {{macroAreaUm2}} · 전체 셀 {{totalCellAreaUm2}} · Die {{dieAreaUm2}}', { stdCellAreaUm2: fmtArea(den.std_cell_area_um2), macroAreaUm2: fmtArea(den.macro_area_um2), totalCellAreaUm2: fmtArea(den.total_cell_area_um2), dieAreaUm2: fmtArea(den.die_area_um2) }))
 
   let modules = [...(comp.modules || [])]
   if (!modules.length && cellPackStore) {
@@ -231,7 +233,7 @@ export function formatCellCompositionQueryResult(
 
   return {
     queryType: 'query.cell_composition',
-    title: `Combi · F/F 면적 구성 (F/F STD ${fmtPct(ff.pct_of_std)} · 전체셀 ${fmtPct(ff.pct_of_total_cell)} · Die ${fmtPct(ff.pct_of_die)})`,
+    title: i18n.t('Combi · F/F 면적 구성 (F/F STD {{pctOfStd}} · 전체셀 {{pctOfTotalCell}} · Die {{pctOfDie}})', { pctOfStd: fmtPct(ff.pct_of_std), pctOfTotalCell: fmtPct(ff.pct_of_total_cell), pctOfDie: fmtPct(ff.pct_of_die) }),
     summary: summaryParts.join(' | '),
     rows,
     ...(focusTargets.length ? { focusTargets } : {}),
@@ -255,8 +257,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const bytes = new TextEncoder().encode(JSON.stringify(digest)).length
       return {
         queryType: query.type,
-        title: '현재 Floorplan 컨텍스트 다이제스트',
-        summary: `직렬화 크기 ${(bytes / 1024).toFixed(1)} KB (${bytes.toLocaleString()} B) — Phase 2 OA AI 플래너 입력 페이로드`,
+        title: i18n.t('현재 Floorplan 컨텍스트 다이제스트'),
+        summary: i18n.t('직렬화 크기 {{bytes}} KB ({{bytes2}} B) — Phase 2 OA AI 플래너 입력 페이로드', { bytes: (bytes / 1024).toFixed(1), bytes2: bytes.toLocaleString() }),
         rows: [
           {
             project: host.projectName,
@@ -273,7 +275,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.macros': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       if (!pane?.scene) {
-        return { queryType: query.type, title: 'Hard Macro 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Hard Macro 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
       }
       const limit = query.limit ?? 15
       let macros = getEffectiveMacrosForPane(host, pane)
@@ -316,8 +318,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const sliced = macros.slice(0, limit)
       return {
         queryType: query.type,
-        title: `Hard Macro 조회 (${macros.length}건 중 상위 ${sliced.length}건)`,
-        summary: `총 ${macros.length}개 매크로 일치`,
+        title: i18n.t('Hard Macro 조회 ({{macroCount}}건 중 상위 {{slicedCount}}건)', { macroCount: macros.length, slicedCount: sliced.length }),
+        summary: i18n.t('총 {{count}}개 매크로 일치', { count: macros.length }),
         rows: sliced.map(m => {
           const bbox = macroBoundsOf(m)
           const ow = Number((bbox[2] - bbox[0]).toFixed(1))
@@ -349,7 +351,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.modules': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       if (!pane?.scene) {
-        return { queryType: query.type, title: '모듈 계층 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('모듈 계층 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
       }
       const limit = query.limit ?? 15
       const pat = query.pattern ? compileWildcardMatcher(query.pattern) : null
@@ -389,8 +391,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const sliced = items.slice(0, limit)
         return {
           queryType: query.type,
-          title: `모듈 계층 조회 (${res.totalMatches.toLocaleString()}건 중 상위 ${sliced.length}건 · 최대 depth ${ht.maxDepth})`,
-          summary: `총 ${res.totalMatches.toLocaleString()}개 모듈 일치`,
+          title: i18n.t('모듈 계층 조회 ({{totalMatches}}건 중 상위 {{slicedCount}}건 · 최대 depth {{maxDepth}})', { totalMatches: res.totalMatches.toLocaleString(), slicedCount: sliced.length, maxDepth: ht.maxDepth }),
+          summary: i18n.t('총 {{count}}개 모듈 일치', { count: res.totalMatches.toLocaleString() }),
           rows: sliced.map(r => ({
             path: r.path,
             depth: r.depth,
@@ -442,8 +444,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }))
       return {
         queryType: query.type,
-        title: `모듈 계층 조회 (${items.length}건 중 상위 ${sliced.length}건)`,
-        summary: `총 ${items.length}개 모듈 일치`,
+        title: i18n.t('모듈 계층 조회 ({{itemCount}}건 중 상위 {{slicedCount}}건)', { itemCount: items.length, slicedCount: sliced.length }),
+        summary: i18n.t('총 {{count}}개 모듈 일치', { count: items.length }),
         rows: sliced.map(r => ({
           path: r.path,
           depth: r.depth,
@@ -464,8 +466,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (!summary && !store) {
         return {
           queryType: query.type,
-          title: 'PMK 셀 조회',
-          summary: '현재 버전에 PMK 셀 팩(DAFPPMK1)이 없습니다.',
+          title: i18n.t('PMK 셀 조회'),
+          summary: i18n.t('현재 버전에 PMK 셀 팩(DAFPPMK1)이 없습니다.'),
           rows: [],
         }
       }
@@ -474,15 +476,15 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         ? typeSummaries.filter(ts => query.types!.includes(ts.kind))
         : typeSummaries
       const summaryLine = filteredTypes.length > 0
-        ? filteredTypes.map(ts => `${ts.kind.toUpperCase()} ${ts.count.toLocaleString()}개 (${ts.area_um2.toFixed(1)} µm²)`).join(' · ')
-        : `전체 ${(summary?.cell_count ?? store?.index.totals.cell_count ?? 0).toLocaleString()}개`
+        ? filteredTypes.map(ts => i18n.t('{{kind}} {{count}}개 ({{areaUm2}} µm²)', { kind: ts.kind.toUpperCase(), count: ts.count.toLocaleString(), areaUm2: ts.area_um2.toFixed(1) })).join(' · ')
+        : i18n.t('전체 {{count}}개', { count: (summary?.cell_count ?? store?.index.totals.cell_count ?? 0).toLocaleString() })
 
       if (!store) {
         pane?.requestPmkPack?.()
         return {
           queryType: query.type,
-          title: `PMK 셀 요약 (${(summary?.cell_count ?? 0).toLocaleString()}개)`,
-          summary: `${summaryLine} (세부 인스턴스 팩 백그라운드 로드 요청됨)`,
+          title: i18n.t('PMK 셀 요약 ({{count}}개)', { count: (summary?.cell_count ?? 0).toLocaleString() }),
+          summary: i18n.t('{{summaryLine}} (세부 인스턴스 팩 백그라운드 로드 요청됨)', { summaryLine }),
           rows: filteredTypes.map(ts => ({
             kind: ts.kind,
             count: ts.count,
@@ -500,7 +502,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       })
       return {
         queryType: query.type,
-        title: `PMK 셀 조회 (${res.totalMatched.toLocaleString()}개 일치)`,
+        title: i18n.t('PMK 셀 조회 ({{count}}개 일치)', { count: res.totalMatched.toLocaleString() }),
         summary: summaryLine,
         rows: res.items.map(it => ({
           name: it.name,
@@ -523,7 +525,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.ctsPackStore
       if (!store) {
-        return { queryType: query.type, title: 'CTS Clock 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('CTS Clock 조회'), summary: i18n.t('CTS 팩이 로드되지 않았습니다.'), rows: [] }
       }
       const limit = query.limit ?? 20
       const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
@@ -531,8 +533,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const sliced = clocks.slice(0, limit)
       return {
         queryType: query.type,
-        title: `CTS Clock 도메인 (${clocks.length}건)`,
-        summary: `전체 ${store.index.clocks.length}개 클럭 · 고유 Sink ${store.uniqueSinkCount.toLocaleString()}개`,
+        title: i18n.t('CTS Clock 도메인 ({{count}}건)', { count: clocks.length }),
+        summary: i18n.t('전체 {{clockCount}}개 클럭 · 고유 Sink {{uniqueSinkCount}}개', { clockCount: store.index.clocks.length, uniqueSinkCount: store.uniqueSinkCount.toLocaleString() }),
         rows: sliced.map(c => ({
           id: c.id,
           name: c.name,
@@ -549,7 +551,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.ctsPackStore
       if (!store) {
-        return { queryType: query.type, title: 'CTS Sink 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('CTS Sink 조회'), summary: i18n.t('CTS 팩이 로드되지 않았습니다.'), rows: [] }
       }
       const limit = query.limit ?? 10
       const sortBy = query.sortBy ?? 'skew_abs'
@@ -593,10 +595,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
 
       return {
         queryType: query.type,
-        title: `CTS Sink 상위 ${records.length}건 (${sortBy}, 필터: ${status})`,
+        title: i18n.t('CTS Sink 상위 {{count}}건 ({{sortBy}}, 필터: {{status}})', { count: records.length, sortBy, status }),
         summary: records.length
-          ? `1위: ${records[0].label} (${records[0].clockName}, skew=${records[0].skewPs ?? '-'}ps, lat=${records[0].arrivalPs ?? '-'}ps)`
-          : '조건에 맞는 Sink가 없습니다.',
+          ? i18n.t('1위: {{label}} ({{clockName}}, skew={{skewPs}}ps, lat={{arrivalPs}}ps)', { label: records[0].label, clockName: records[0].clockName, skewPs: records[0].skewPs ?? '-', arrivalPs: records[0].arrivalPs ?? '-' })
+          : i18n.t('조건에 맞는 Sink가 없습니다.'),
         rows: records.map(r => ({
           sinkIdx: r.sinkIdx,
           label: r.label,
@@ -620,20 +622,20 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.hotspots': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       if (!pane?.scene) {
-        return { queryType: query.type, title: '핫스팟 조회', summary: '로드된 도면이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('핫스팟 조회'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
       }
       const topN = query.topN ?? 5
 
       if (query.mode === 'routing_density') {
         const rStore = pane.routingPackStore
         if (!rStore) {
-          return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: 'Routing 팩이 로드되지 않았습니다.', rows: [] }
+          return { queryType: query.type, title: i18n.t('Routing 핫스팟 조회'), summary: i18n.t('Routing 팩이 로드되지 않았습니다.'), rows: [] }
         }
         const layerId = resolveRoutingLayerId(rStore, query.routingLayer)
         const layer = layerId !== null ? rStore.layerById.get(layerId) : null
         const grid = layer ? rStore.getGrid(layer.id) : null
         if (!layer || !grid) {
-          return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: `요청한 메탈 레이어(${String(query.routingLayer)})를 찾지 못했습니다.`, rows: [] }
+          return { queryType: query.type, title: i18n.t('Routing 핫스팟 조회'), summary: i18n.t('요청한 메탈 레이어({{routingLayer}})를 찾지 못했습니다.', { routingLayer: String(query.routingLayer) }), rows: [] }
         }
         const regions = findGridHotspots(grid, rStore.overviewCols, rStore.overviewRows, rStore.index.die_bbox_um, {
           thresholdPct: query.thresholdPct ?? 85,
@@ -642,10 +644,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         })
         return {
           queryType: query.type,
-          title: `Routing ${layer.name} 혼잡 핫스팟 상위 ${regions.length}개`,
+          title: i18n.t('Routing {{name}} 혼잡 핫스팟 상위 {{count}}개', { name: layer.name, count: regions.length }),
           summary: regions.length
-            ? `최대 ${regions[0].peakPct}% @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
-            : `${layer.name} 레이어에서 혼잡 핫스팟을 찾지 못했습니다.`,
+            ? i18n.t('최대 {{peakPct}}% @ [{{bbox}}]', { peakPct: regions[0].peakPct, bbox: regions[0].bbox.map(v => Math.round(v)).join(', ') })
+            : i18n.t('{{name}} 레이어에서 혼잡 핫스팟을 찾지 못했습니다.', { name: layer.name }),
           rows: regions.map(r => ({
             rank: r.rank,
             layer: r.layerName,
@@ -666,13 +668,13 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (query.mode === 'density_delta') {
         const cmpScene = host.detail?.compare_scene || null
         if (!cmpScene) {
-          return { queryType: query.type, title: '밀도 Δ 핫스팟 조회', summary: '비교 대상 버전이 선택되지 않았습니다.', rows: [] }
+          return { queryType: query.type, title: i18n.t('밀도 Δ 핫스팟 조회'), summary: i18n.t('비교 대상 버전이 선택되지 않았습니다.'), rows: [] }
         }
         const curIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
         const cmpIds = host.compareCellPackStore ? Array.from(host.compareCellPackStore.coverageMetaByNode.keys()) : []
         const deltaMap = computeDensityDeltaMap(pane.scene, pane.cellPackStore, curIds, cmpScene, host.compareCellPackStore, cmpIds)
         if (!deltaMap) {
-          return { queryType: query.type, title: '밀도 Δ 핫스팟 조회', summary: '밀도 Δ 그리드를 계산할 수 없습니다.', rows: [] }
+          return { queryType: query.type, title: i18n.t('밀도 Δ 핫스팟 조회'), summary: i18n.t('밀도 Δ 그리드를 계산할 수 없습니다.'), rows: [] }
         }
         // Convert fractional delta to positive %p increase
         const pctGrid = new Float32Array(deltaMap.deltaGrid.length)
@@ -685,10 +687,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         })
         return {
           queryType: query.type,
-          title: `밀도 증가(Δ) 핫스팟 상위 ${regions.length}개`,
+          title: i18n.t('밀도 증가(Δ) 핫스팟 상위 {{count}}개', { count: regions.length }),
           summary: regions.length
-            ? `최대 +${regions[0].peakPct}%p @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
-            : '유의미한 밀도 증가 핫스팟이 없습니다.',
+            ? i18n.t('최대 +{{peakPct}}%p @ [{{bbox}}]', { peakPct: regions[0].peakPct, bbox: regions[0].bbox.map(v => Math.round(v)).join(', ') })
+            : i18n.t('유의미한 밀도 증가 핫스팟이 없습니다.'),
           rows: regions.map(r => ({
             rank: r.rank,
             delta_peak_pp: r.peakPct,
@@ -726,7 +728,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         host.detail?.compare_scene ?? null,
       )
       if (!mapRes) {
-        return { queryType: query.type, title: '밀도/Vth/Drive 핫스팟 조회', summary: '히트맵 데이터가 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('밀도/Vth/Drive 핫스팟 조회'), summary: i18n.t('히트맵 데이터가 없습니다.'), rows: [] }
       }
       if (query.mode === 'drive_strength' && mapRes.driveBreakdown) {
         const drv = mapRes.driveBreakdown
@@ -736,8 +738,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const topMod = sortedModules[0]
         return {
           queryType: query.type,
-          title: `고구동 전력 분석 (핫스팟 ${hs.length} · 범인 모듈 ${sortedModules.length})`,
-          summary: `${drv.summaryLine}${topMod ? ` · 최상위 모듈 ${topMod.shortName}(기여 ${topMod.d4SharePct}% · D4+ ${topMod.d4PlusPct}%${topMod.powerMw !== null ? ` · ${topMod.powerMw}mW` : ''} · ${topMod.verdictLabel})` : ''}`,
+          title: i18n.t('고구동 전력 분석 (핫스팟 {{count}} · 범인 모듈 {{sortedModuleCount}})', { count: hs.length, sortedModuleCount: sortedModules.length }),
+          summary: `${drv.summaryLine}${topMod ? ` ${i18n.t('· 최상위 모듈 {{shortName}}(기여 {{d4SharePct}}% · D4+ {{d4PlusPct}}%{{powerMw}} · {{verdictLabel}})', { shortName: topMod.shortName, d4SharePct: topMod.d4SharePct, d4PlusPct: topMod.d4PlusPct, powerMw: topMod.powerMw !== null ? ` · ${topMod.powerMw}mW` : '', verdictLabel: topMod.verdictLabel })}` : ''}`,
           rows: hs.map(h => ({
             rank: h.rank,
             module: h.modulePath || '',
@@ -765,7 +767,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
                 .filter(m => m.bboxUm !== null)
                 .slice(0, topN)
                 .map((m, idx) => ({
-                  label: `#${idx + 1} ${m.shortName} (기여 ${m.d4SharePct}%)`,
+                  label: i18n.t('#{{idx}} {{shortName}} (기여 {{d4SharePct}}%)', { idx: idx + 1, shortName: m.shortName, d4SharePct: m.d4SharePct }),
                   bbox: m.bboxUm!,
                   paneId: pane.paneId,
                 })),
@@ -809,16 +811,16 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         topN,
       })
       const label = query.mode === 'vt_ratio'
-        ? 'LVT 밀집'
+        ? i18n.t('LVT 밀집')
         : query.mode === 'drive_strength'
-          ? '고드라이브(D4+)'
+          ? i18n.t('고드라이브(D4+)')
           : 'Cell Density'
       return {
         queryType: query.type,
-        title: `${label} 핫스팟 상위 ${regions.length}개`,
+        title: i18n.t('{{label}} 핫스팟 상위 {{count}}개', { label, count: regions.length }),
         summary: regions.length
-          ? `최대 ${regions[0].peakPct}% @ [${regions[0].bbox.map(v => Math.round(v)).join(', ')}]`
-          : `${label} 핫스팟을 찾지 못했습니다.`,
+          ? i18n.t('최대 {{peakPct}}% @ [{{bbox}}]', { peakPct: regions[0].peakPct, bbox: regions[0].bbox.map(v => Math.round(v)).join(', ') })
+          : i18n.t('{{label}} 핫스팟을 찾지 못했습니다.', { label }),
         rows: regions.map(r => ({
           rank: r.rank,
           peak_pct: r.peakPct,
@@ -854,10 +856,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       })
       return {
         queryType: query.type,
-        title: `CMU Bound 이탈 현황 (${host.userBounds.length}개)`,
+        title: i18n.t('CMU Bound 이탈 현황 ({{count}}개)', { count: host.userBounds.length }),
         summary: host.userBounds.length
-          ? `이탈(fail/warn) ${rows.filter(r => r.status === 'fail' || r.status === 'warn').length}개`
-          : '등록된 사용자 Bound가 없습니다.',
+          ? i18n.t('이탈(fail/warn) {{count}}개', { count: rows.filter(r => r.status === 'fail' || r.status === 'warn').length })
+          : i18n.t('등록된 사용자 Bound가 없습니다.'),
         rows,
         focusTargets: host.userBounds.slice(0, 8).map(ub => ({
           label: ub.name,
@@ -870,7 +872,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.region_utilization': {
       const primary = host.panes.find(p => p.isPrimary)
       if (!primary?.scene) {
-        return { queryType: query.type, title: '영역 STD Utilization 조회', summary: '로드된 Floorplan 도면이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('영역 STD Utilization 조회'), summary: i18n.t('로드된 Floorplan 도면이 없습니다.'), rows: [] }
       }
       const ctx = host.stdUtilContext ?? buildStdUtilContext({
         scene: primary.scene,
@@ -885,12 +887,12 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           ? query.points
           : rectToPolygon(query.bbox![0], query.bbox![1], query.bbox![2], query.bbox![3])
         const res = computeRegionStdUtilization(ctx, [pts], { cellPackStore: primary.cellPackStore, topN, computePeak: true })
-        const effStr = res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : '배치불가'
+        const effStr = res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : i18n.t('배치불가')
         const grsStr = res.grossUtilPct !== null ? `${res.grossUtilPct.toFixed(1)}%` : '—'
         return {
           queryType: query.type,
-          title: '지정 영역 STD Utilization',
-          summary: `Effective STD Util ${effStr} · Gross ${grsStr}${res.peakLocalUtilPct !== null ? ` · Local Peak ${res.peakLocalUtilPct.toFixed(1)}%` : ''} (배치가능 ${Math.round(res.placeableAreaUm2).toLocaleString()} µm² / STD ${Math.round(res.stdCellAreaUm2).toLocaleString()} µm²)`,
+          title: i18n.t('지정 영역 STD Utilization'),
+          summary: i18n.t('Effective STD Util {{effStr}} · Gross {{grsStr}}{{peakLocalUtilPct}} (배치가능 {{placeableAreaUm2}} µm² / STD {{stdCellAreaUm2}} µm²)', { effStr, grsStr, peakLocalUtilPct: res.peakLocalUtilPct !== null ? ` · Local Peak ${res.peakLocalUtilPct.toFixed(1)}%` : '', placeableAreaUm2: Math.round(res.placeableAreaUm2).toLocaleString(), stdCellAreaUm2: Math.round(res.stdCellAreaUm2).toLocaleString() }),
           rows: [
             {
               shape: query.points?.length ? `polygon(${pts.length})` : 'rect',
@@ -906,7 +908,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
               top_instances: res.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%(${t.sharePct.toFixed(0)}%)`).join(', '),
             },
           ],
-          focusTargets: [{ label: '지정 영역', bbox: pointsBbox(pts), paneId: PRIMARY_PANE_ID }],
+          focusTargets: [{ label: i18n.t('지정 영역'), bbox: pointsBbox(pts), paneId: PRIMARY_PANE_ID }],
           rawData: res,
         }
       }
@@ -915,13 +917,13 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const q = query.boundName.toLowerCase()
         const ub = host.userBounds.find(b => b.name.toLowerCase() === q || b.name.toLowerCase().includes(q) || b.id === query.boundName)
         if (!ub) {
-          return { queryType: query.type, title: 'Bound STD Utilization 조회', summary: `'${query.boundName}' Bound를 찾지 못했습니다.`, rows: [] }
+          return { queryType: query.type, title: i18n.t('Bound STD Utilization 조회'), summary: i18n.t('\'{{boundName}}\' Bound를 찾지 못했습니다.', { boundName: query.boundName }), rows: [] }
         }
         const res = computeRegionStdUtilization(ctx, allBoundPolygons(ub), { cellPackStore: primary.cellPackStore, topN, computePeak: true })
         return {
           queryType: query.type,
           title: `Bound '${ub.name}' STD Utilization`,
-          summary: `Effective STD Util ${res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : '배치불가'} · Gross ${res.grossUtilPct !== null ? `${res.grossUtilPct.toFixed(1)}%` : '—'}`,
+          summary: `Effective STD Util ${res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : i18n.t('배치불가')} · Gross ${res.grossUtilPct !== null ? `${res.grossUtilPct.toFixed(1)}%` : '—'}`,
           rows: [
             {
               bound: ub.name,
@@ -962,7 +964,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         })
         return {
           queryType: query.type,
-          title: `등록된 ROI STD Utilization (${rows.length}개)`,
+          title: i18n.t('등록된 ROI STD Utilization ({{count}}개)', { count: rows.length }),
           summary: rows.map(r => `${r.label} ${r.effective_util_pct ?? '—'}%`).join(' · '),
           rows,
           focusTargets: selectedProbes.slice(0, 8).map(p => ({ label: p.label, bbox: pointsBbox(p.points), paneId: PRIMARY_PANE_ID })),
@@ -975,7 +977,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const dieRes = computeRegionStdUtilization(ctx, [diePoly], { cellPackStore: primary.cellPackStore, topN, computePeak: true })
       return {
         queryType: query.type,
-        title: '전체 Die STD Utilization',
+        title: i18n.t('전체 Die STD Utilization'),
         summary: `Effective STD Util ${dieRes.effectiveUtilPct !== null ? `${dieRes.effectiveUtilPct.toFixed(1)}%` : '—'} · Gross ${dieRes.grossUtilPct !== null ? `${dieRes.grossUtilPct.toFixed(1)}%` : '—'}`,
         rows: [
           {
@@ -996,7 +998,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.instance_utilization': {
       const primary = host.panes.find(p => p.isPrimary)
       if (!primary?.scene) {
-        return { queryType: query.type, title: 'Instance 영역 STD Utilization 조회', summary: '로드된 Floorplan 도면이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Instance 영역 STD Utilization 조회'), summary: i18n.t('로드된 Floorplan 도면이 없습니다.'), rows: [] }
       }
       const ctx = host.stdUtilContext ?? buildStdUtilContext({
         scene: primary.scene,
@@ -1026,8 +1028,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         if (!res) {
           return {
             queryType: query.type,
-            title: 'Instance 영역 STD Utilization',
-            summary: `'${targetQuery}'에 해당하는 Instance를 찾지 못했습니다.`,
+            title: i18n.t('Instance 영역 STD Utilization'),
+            summary: i18n.t('\'{{targetQuery}}\'에 해당하는 Instance를 찾지 못했습니다.', { targetQuery }),
             rows: [],
           }
         }
@@ -1045,8 +1047,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         }))
         return {
           queryType: query.type,
-          title: `Instance '${res.name}' 영역 STD Utilization (${opts.territoryMode === 'bbox' ? '사각 박스' : '실제 윤곽'})`,
-          summary: `Effective STD ${s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—'} (자체 ${s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—'} + 타 인스턴스 ${s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—'}${s.kindBreakdown ? ` · Combi ${s.kindBreakdown.combUtilPct?.toFixed(1) ?? '—'}% / F/F ${s.kindBreakdown.ffUtilPct?.toFixed(1) ?? '—'}% (F/F 비중 ${s.kindBreakdown.ffAreaSharePct?.toFixed(1) ?? '—'}%)` : ''} · Gross ${s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—'}) · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳(${res.outlierSharePct.toFixed(1)}%)`,
+          title: i18n.t('Instance \'{{name}}\' 영역 STD Utilization ({{territoryMode}})', { name: res.name, territoryMode: opts.territoryMode === 'bbox' ? i18n.t('사각 박스') : i18n.t('실제 윤곽') }),
+          summary: i18n.t('Effective STD {{effectiveTotalUtilPct}} (자체 {{effectiveSelfUtilPct}} + 타 인스턴스 {{effectiveOtherUtilPct}}{{combUtilPct}} · Gross {{grossTotalUtilPct}}) · 구역 {{clusterCount}}개 · 떨어진 셀 {{outlierCount}}곳({{outlierSharePct}}%)', { effectiveTotalUtilPct: s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—', effectiveSelfUtilPct: s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—', effectiveOtherUtilPct: s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—', combUtilPct: s.kindBreakdown ? ` ${i18n.t('· Combi {{combUtilPct}}% / F/F {{ffUtilPct}}% (F/F 비중 {{ffAreaSharePct}}%)', { combUtilPct: s.kindBreakdown.combUtilPct?.toFixed(1) ?? '—', ffUtilPct: s.kindBreakdown.ffUtilPct?.toFixed(1) ?? '—', ffAreaSharePct: s.kindBreakdown.ffAreaSharePct?.toFixed(1) ?? '—' })}` : '', grossTotalUtilPct: s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—', clusterCount: res.clusters.length, outlierCount: res.outliers.length, outlierSharePct: res.outlierSharePct.toFixed(1) }),
           rows,
           focusTargets: res.clusters.slice(0, 8).map(cl => ({
             label: `${res.name} #${cl.rank} (${cl.sharePct.toFixed(0)}%)`,
@@ -1091,8 +1093,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
       return {
         queryType: query.type,
-        title: `상위 Instance 영역 STD Utilization (${rows.length}개)`,
-        summary: rows.length ? `상위 ${rows.length}개 Instance의 군집 영역 STD Utilization 요약` : '분석 가능한 Instance가 없습니다.',
+        title: i18n.t('상위 Instance 영역 STD Utilization ({{count}}개)', { count: rows.length }),
+        summary: rows.length ? i18n.t('상위 {{count}}개 Instance의 군집 영역 STD Utilization 요약', { count: rows.length }) : i18n.t('분석 가능한 Instance가 없습니다.'),
         rows,
         focusTargets: focusTargets.slice(0, 8),
       }
@@ -1101,7 +1103,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.cell_composition': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       if (!pane?.scene) {
-        return { queryType: query.type, title: 'Combi · F/F 셀 면적 구성', summary: '로드된 도면이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Combi · F/F 셀 면적 구성'), summary: i18n.t('로드된 도면이 없습니다.'), rows: [] }
       }
       const comp = pane.cellComposition ?? extractSceneCellComposition(pane.scene, pane.fpId || host.selectedFpId)
       return formatCellCompositionQueryResult(comp, query, pane.paneId, pane.cellPackStore)
@@ -1111,7 +1113,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const metrics = pane?.metrics
       if (!metrics) {
-        return { queryType: query.type, title: 'Area·LVT 지표 조회', summary: '연결된 Area/Power 업로드 지표가 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Area·LVT 지표 조회'), summary: i18n.t('연결된 Area/Power 업로드 지표가 없습니다.'), rows: [] }
       }
       const limit = query.limit ?? 15
       const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
@@ -1131,7 +1133,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const rootPower = metrics.root.power?.total_mw != null ? Number(metrics.root.power.total_mw) : null
       return {
         queryType: query.type,
-        title: `Area · Power · LVT 지표 (${matched.length}건)`,
+        title: i18n.t('Area · Power · LVT 지표 ({{count}}건)', { count: matched.length }),
         summary: `Root Area ${Math.round(rootArea).toLocaleString()} µm² · LVT ${rootLvt.toFixed(1)}%${rootPower != null && Number.isFinite(rootPower) ? ` · Power ${rootPower.toFixed(2)} mW` : ''}`,
         rows: matched.map(m => ({
           path: m.path,
@@ -1149,7 +1151,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.ppa_deltas': {
       const ppa = host.ppaContext
       if (!ppa?.has_comparison || !ppa.per_hier_deltas.length) {
-        return { queryType: query.type, title: 'PPA 증감 델타 조회', summary: '연결된 프로젝트 비교(Comparison) 결과가 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('PPA 증감 델타 조회'), summary: i18n.t('연결된 프로젝트 비교(Comparison) 결과가 없습니다.'), rows: [] }
       }
       const limit = query.limit ?? 20
       const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
@@ -1163,10 +1165,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         .slice(0, limit)
       return {
         queryType: query.type,
-        title: `PPA 증감 상위 모듈 (${rows.length}건)`,
+        title: i18n.t('PPA 증감 상위 모듈 ({{count}}건)', { count: rows.length }),
         summary: ppa.root_delta
           ? `Root Logic Area ${ppa.root_delta.logic_area_delta_pct ?? '-'}% · Power ${ppa.root_delta.power_delta_mw ?? '-'} mW (${ppa.root_delta.power_delta_pct ?? '-'}%)`
-          : `${rows.length}건 조회됨`,
+          : i18n.t('{{count}}건 조회됨', { count: rows.length }),
         rows: rows.map(r => ({
           path: r.path,
           depth: r.depth,
@@ -1182,7 +1184,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.ppa_triage': {
       const triage = host.ppaContext?.triage
       if (!triage) {
-        return { queryType: query.type, title: 'PPA AI 이상치 조회', summary: '연결된 PPA AI 이상치 분석 결과가 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('PPA AI 이상치 조회'), summary: i18n.t('연결된 PPA AI 이상치 분석 결과가 없습니다.'), rows: [] }
       }
       const limit = query.limit ?? 25
       const filterVerdict = query.verdict || 'all'
@@ -1191,8 +1193,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         .slice(0, limit)
       return {
         queryType: query.type,
-        title: `PPA AI 이상치 (${matched.length}건)`,
-        summary: `이상 ${triage.counts.unexpected ?? 0}건 · 확인 필요 ${triage.counts.needs_review ?? 0}건 · 설명됨 ${triage.counts.expected ?? 0}건`,
+        title: i18n.t('PPA AI 이상치 ({{count}}건)', { count: matched.length }),
+        summary: i18n.t('이상 {{unexpected}}건 · 확인 필요 {{needsReview}}건 · 설명됨 {{expected}}건', { unexpected: triage.counts.unexpected ?? 0, needsReview: triage.counts.needs_review ?? 0, expected: triage.counts.expected ?? 0 }),
         rows: matched.map(f => ({
           path: f.current_path || f.baseline_path || '',
           verdict: f.verdict,
@@ -1208,12 +1210,12 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.ppa_tracking': {
       const tr = host.ppaContext?.tracking
       if (!tr) {
-        return { queryType: query.type, title: 'PPA NET_VER 추적 현황', summary: '이 블록에 활성화된 NET_VER 자동 추적 현황이 없습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('PPA NET_VER 추적 현황'), summary: i18n.t('이 블록에 활성화된 NET_VER 자동 추적 현황이 없습니다.'), rows: [] }
       }
       return {
         queryType: query.type,
-        title: `NET_VER 추적 (${tr.net_ver || '-'})`,
-        summary: `완료 ${tr.completed_slots}/${tr.slot_count} · 이상 ${tr.counts.unexpected ?? 0} · 확인 필요 ${tr.counts.needs_review ?? 0} · 설명됨 ${tr.counts.expected ?? 0}`,
+        title: i18n.t('NET_VER 추적 ({{netVer}})', { netVer: tr.net_ver || '-' }),
+        summary: i18n.t('완료 {{completedSlots}}/{{slotCount}} · 이상 {{unexpected}} · 확인 필요 {{needsReview}} · 설명됨 {{expected}}', { completedSlots: tr.completed_slots, slotCount: tr.slot_count, unexpected: tr.counts.unexpected ?? 0, needsReview: tr.counts.needs_review ?? 0, expected: tr.counts.expected ?? 0 }),
         rows: [{
           net_ver: tr.net_ver ?? null,
           deadline_date: tr.deadline_date ?? null,
@@ -1229,10 +1231,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const steps = host.detail?.sibling_steps || []
       return {
         queryType: query.type,
-        title: `PnR / ECO 스텝 목록 (${steps.length}개)`,
+        title: i18n.t('PnR / ECO 스텝 목록 ({{count}}개)', { count: steps.length }),
         summary: steps.length
           ? steps.map(s => (s.step || s.fp_ver).toUpperCase()).join(' → ')
-          : '형제 스텝 정보가 없습니다.',
+          : i18n.t('형제 스텝 정보가 없습니다.'),
         rows: steps.map(s => ({
           step: (s.step || s.fp_ver).toUpperCase(),
           fp_id: s.id,
@@ -1257,10 +1259,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const sliced = matched.slice(0, limit)
       return {
         queryType: query.type,
-        title: `Floorplan DB 버전 목록 (${matched.length}건 중 ${sliced.length}건)`,
+        title: i18n.t('Floorplan DB 버전 목록 ({{matchedCount}}건 중 {{slicedCount}}건)', { matchedCount: matched.length, slicedCount: sliced.length }),
         summary: sliced.length
           ? sliced.map(v => `${formatVersionLabel(v)}(${v.fp_ver})`).slice(0, 8).join(', ')
-          : '일치하는 Floorplan DB 버전이 없습니다.',
+          : i18n.t('일치하는 Floorplan DB 버전이 없습니다.'),
         rows: sliced.map(v => ({
           fp_id: v.id,
           fp_ver: v.fp_ver,
@@ -1299,14 +1301,14 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           })
         }
       }
-      if (!matcher || matcher('custom') || matcher('추가') || matcher('요약')) {
+      if (!matcher || matcher('custom') || matcher(i18n.t('추가')) || matcher(i18n.t('요약'))) {
         for (let ci = 0; ci < host.customViews.length; ci++) {
           const cv = host.customViews[ci]
           rows.push({
             kind: 'custom',
             step: 'summary',
             item_id: 'custom',
-            item_title: 'Confluence 추가 뷰',
+            item_title: i18n.t('Confluence 추가 뷰'),
             verdict: '-',
             view_index: ci + 1,
             view_id: cv.id,
@@ -1321,12 +1323,12 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const totalChkViews = items.reduce((acc, it) => acc + it.views.length, 0)
       return {
         queryType: query.type,
-        title: `체크리스트 뷰 현황 (항목 ${items.length}개 · 뷰 ${totalChkViews}개 · 추가 뷰 ${host.customViews.length}개)`,
+        title: i18n.t('체크리스트 뷰 현황 (항목 {{itemCount}}개 · 뷰 {{totalChkViews}}개 · 추가 뷰 {{customViewCount}}개)', { itemCount: items.length, totalChkViews, customViewCount: host.customViews.length }),
         summary: host.activeChecklistView
-          ? `현재 활성: 체크리스트 #${host.activeChecklistView.itemNumber} (${host.activeChecklistView.itemTitle})`
+          ? i18n.t('현재 활성: 체크리스트 #{{itemNumber}} ({{itemTitle}})', { itemNumber: host.activeChecklistView.itemNumber, itemTitle: host.activeChecklistView.itemTitle })
           : host.activeCustomViewId
-            ? `현재 활성: 추가 뷰 '${host.customViews.find(v => v.id === host.activeCustomViewId)?.caption || host.activeCustomViewId}'`
-            : `체크리스트 항목 ${items.length}개 · 요약 추가 뷰 ${host.customViews.length}개`,
+            ? i18n.t('현재 활성: 추가 뷰 \'{{caption}}\'', { caption: host.customViews.find(v => v.id === host.activeCustomViewId)?.caption || host.activeCustomViewId })
+            : i18n.t('체크리스트 항목 {{itemCount}}개 · 요약 추가 뷰 {{customViewCount}}개', { itemCount: items.length, customViewCount: host.customViews.length }),
         rows,
       }
     }
@@ -1334,7 +1336,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.blockages': {
       const primary = host.panes.find(p => p.isPrimary)
       if (!primary?.scene) {
-        return { queryType: query.type, title: 'Placement Blockage 조회', summary: '도면이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Placement Blockage 조회'), summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
       }
       const resolved = resolveEffectiveBlockages(primary.scene.regions, host.userBlockages)
       let list = query.includeDeleted ? [...resolved.active, ...resolved.deletedDef] : resolved.active
@@ -1342,8 +1344,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const limited = list.slice(0, query.limit ?? 50)
       return {
         queryType: query.type,
-        title: `Placement Blockage ${limited.length}개 (활성 ${resolved.active.length} · 삭제DEF ${resolved.deletedDef.length})`,
-        summary: `총 ${list.length}개 · 수정/추가 ${resolved.modifiedCount}개`,
+        title: i18n.t('Placement Blockage {{count}}개 (활성 {{activeCount}} · 삭제DEF {{deletedDefCount}})', { count: limited.length, activeCount: resolved.active.length, deletedDefCount: resolved.deletedDef.length }),
+        summary: i18n.t('총 {{listCount}}개 · 수정/추가 {{modifiedCount}}개', { listCount: list.length, modifiedCount: resolved.modifiedCount }),
         rows: limited.map(b => {
           const bb = blockageBbox(b.points)
           return {
@@ -1369,14 +1371,14 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.scanPackStore
       if (!pane || !store) {
-        return { queryType: query.type, title: 'Scan/OCC 요약', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Scan/OCC 요약'), summary: i18n.t('Scan 팩(DAFPSCAN)이 로드되지 않았습니다.'), rows: [] }
       }
       const occRes = store.getOccAnalysis(pane.scanView?.occClusterThresholdUm)
       const t = store.index.totals
       return {
         queryType: query.type,
-        title: `Scan / OCC 요약 (${store.index.source_tool.toUpperCase()})`,
-        summary: `OCC ${occRes.summary.occ_count}개 (군집 ${occRes.summary.cluster_count}개, ${occRes.summary.clustered_occ_count}개 뭉침, 임계 ${occRes.summary.default_threshold_um}μm), Scan Chain ${t.chain_count}개 (평균 Detour ${t.mean_detour_ratio}x, Macro 횡단 ${t.total_cross_macro_hops}, 장거리 ${t.total_long_hops})`,
+        title: i18n.t('Scan / OCC 요약 ({{sourceTool}})', { sourceTool: store.index.source_tool.toUpperCase() }),
+        summary: i18n.t('OCC {{occCount}}개 (군집 {{clusterCount}}개, {{clusteredOccCount}}개 뭉침, 임계 {{defaultThresholdUm}}μm), Scan Chain {{chainCount}}개 (평균 Detour {{meanDetourRatio}}x, Macro 횡단 {{totalCrossMacroHops}}, 장거리 {{totalLongHops}})', { occCount: occRes.summary.occ_count, clusterCount: occRes.summary.cluster_count, clusteredOccCount: occRes.summary.clustered_occ_count, defaultThresholdUm: occRes.summary.default_threshold_um, chainCount: t.chain_count, meanDetourRatio: t.mean_detour_ratio, totalCrossMacroHops: t.total_cross_macro_hops, totalLongHops: t.total_long_hops }),
         rows: [
           {
             source_tool: store.index.source_tool,
@@ -1415,7 +1417,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.scanPackStore
       if (!pane || !store) {
-        return { queryType: query.type, title: 'OCC 군집 분석', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('OCC 군집 분석'), summary: i18n.t('Scan 팩(DAFPSCAN)이 로드되지 않았습니다.'), rows: [] }
       }
       const th = query.thresholdUm ?? pane.scanView?.occClusterThresholdUm ?? null
       const occRes = store.getOccAnalysis(th)
@@ -1453,11 +1455,11 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         }))
       return {
         queryType: query.type,
-        title: `OCC 군집 ${occRes.summary.cluster_count}개 (임계 ${occRes.summary.default_threshold_um}μm)`,
-        summary: `총 OCC ${occRes.summary.occ_count}개 중 ${occRes.summary.clustered_occ_count}개가 ${occRes.summary.cluster_count}개 군집에 뭉침 (최소 간격 ${occRes.summary.min_pair_um ?? '-'}μm, 면적비 ${(occRes.summary.spread_area_ratio * 100).toFixed(1)}%)`,
+        title: i18n.t('OCC 군집 {{count}}개 (임계 {{defaultThresholdUm}}μm)', { count: occRes.summary.cluster_count, defaultThresholdUm: occRes.summary.default_threshold_um }),
+        summary: i18n.t('총 OCC {{occCount}}개 중 {{clusteredOccCount}}개가 {{clusterCount}}개 군집에 뭉침 (최소 간격 {{minPairUm}}μm, 면적비 {{spreadAreaRatio}}%)', { occCount: occRes.summary.occ_count, clusteredOccCount: occRes.summary.clustered_occ_count, clusterCount: occRes.summary.cluster_count, minPairUm: occRes.summary.min_pair_um ?? '-', spreadAreaRatio: (occRes.summary.spread_area_ratio * 100).toFixed(1) }),
         rows: [...clusterRows, ...occRows].slice(0, lim),
         focusTargets: occRes.summary.clusters.slice(0, 12).map(cl => ({
-          label: `OCC Cluster #${cl.cluster_id + 1} (${cl.size}개, ${cl.span_um}μm)`,
+          label: i18n.t('OCC Cluster #{{clusterId}} ({{count}}개, {{spanUm}}μm)', { clusterId: cl.cluster_id + 1, count: cl.size, spanUm: cl.span_um }),
           bbox: cl.bbox_um,
           paneId: pane.paneId,
         })),
@@ -1468,7 +1470,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.scanPackStore
       if (!pane || !store) {
-        return { queryType: query.type, title: 'Scan 체인 조회', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Scan 체인 조회'), summary: i18n.t('Scan 팩(DAFPSCAN)이 로드되지 않았습니다.'), rows: [] }
       }
       const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
       let rows = store.index.chains.filter(c => {
@@ -1507,7 +1509,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       return {
         queryType: query.type,
         title: `Scan Chains (${limited.length}/${rows.length})`,
-        summary: `총 ${rows.length}개 체인 매칭 · 평균 Detour ${store.index.totals.mean_detour_ratio}x · Macro 횡단 ${store.index.totals.total_cross_macro_hops}건`,
+        summary: i18n.t('총 {{rowCount}}개 체인 매칭 · 평균 Detour {{meanDetourRatio}}x · Macro 횡단 {{totalCrossMacroHops}}건', { rowCount: rows.length, meanDetourRatio: store.index.totals.mean_detour_ratio, totalCrossMacroHops: store.index.totals.total_cross_macro_hops }),
         rows: [
           ...limited.map(c => ({
             row_kind: 'chain',
@@ -1526,7 +1528,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         focusTargets: limited
           .filter(c => c.bbox_um !== null)
           .slice(0, 10)
-          .map(c => ({ label: `${c.name} (${c.detour_ratio}x, 횡단 ${c.cross_macro_hop_count})`, bbox: c.bbox_um!, paneId: pane.paneId })),
+          .map(c => ({ label: i18n.t('{{name}} ({{detourRatio}}x, 횡단 {{crossMacroHopCount}})', { name: c.name, detourRatio: c.detour_ratio, crossMacroHopCount: c.cross_macro_hop_count }), bbox: c.bbox_um!, paneId: pane.paneId })),
       }
     }
 
@@ -1534,7 +1536,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.scanPackStore
       if (!pane || !store) {
-        return { queryType: query.type, title: 'DFT 요소 조회', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('DFT 요소 조회'), summary: i18n.t('Scan 팩(DAFPSCAN)이 로드되지 않았습니다.'), rows: [] }
       }
       const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
       const ek = query.kind || 'all'
@@ -1560,8 +1562,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const limited = rows.slice(0, lim)
       return {
         queryType: query.type,
-        title: `DFT 요소 ${limited.length}/${rows.length}`,
-        summary: `종류=${ek}, 매칭 ${rows.length}개`,
+        title: i18n.t('DFT 요소 {{limitedCount}}/{{rowCount}}', { limitedCount: limited.length, rowCount: rows.length }),
+        summary: i18n.t('종류={{value}}, 매칭 {{count}}개', { value: ek, count: rows.length }),
         rows: limited.map(el => ({
           id: el.id,
           kind: el.kind,
@@ -1589,7 +1591,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.ctsPackStore
       if (!pane || !store) {
-        return { queryType: query.type, title: 'CTS 상세 조회', summary: 'CTS 팩이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('CTS 상세 조회'), summary: i18n.t('CTS 팩이 로드되지 않았습니다.'), rows: [] }
       }
       const section = query.section || 'summary'
       const limit = query.limit ?? 30
@@ -1609,8 +1611,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         }
         return {
           queryType: query.type,
-          title: `CTS Bounds ${bounds.length}개`,
-          summary: `총 ${store.index.bounds?.length || 0}개 CTS Bound`,
+          title: i18n.t('CTS Bounds {{count}}개', { count: bounds.length }),
+          summary: i18n.t('총 {{count}}개 CTS Bound', { count: store.index.bounds?.length || 0 }),
           rows: bounds.map(b => ({
             id: b.id,
             name: b.name,
@@ -1632,10 +1634,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const paths = computeClockLongestPaths(store, targetClockIds, false).slice(0, limit)
         return {
           queryType: query.type,
-          title: `CTS 최장 경로 ${paths.length}개`,
+          title: i18n.t('CTS 최장 경로 {{count}}개', { count: paths.length }),
           summary: paths.length
-            ? `최장 ${paths[0].clockName}: wire ${paths[0].totalManhattanUm.toFixed(1)} µm · depth ${paths[0].depth}`
-            : '계산된 최장 경로가 없습니다.',
+            ? i18n.t('최장 {{clockName}}: wire {{totalManhattanUm}} µm · depth {{depth}}', { clockName: paths[0].clockName, totalManhattanUm: paths[0].totalManhattanUm.toFixed(1), depth: paths[0].depth })
+            : i18n.t('계산된 최장 경로가 없습니다.'),
           rows: paths.map(lp => ({
             clock_id: lp.clockId,
             clock_name: lp.clockName,
@@ -1659,8 +1661,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const groups = (store.index.skew_groups || []).slice(0, limit)
         return {
           queryType: query.type,
-          title: `CTS Skew Group ${groups.length}개`,
-          summary: `총 ${store.index.skew_groups?.length || 0}개 Skew Group`,
+          title: i18n.t('CTS Skew Group {{count}}개', { count: groups.length }),
+          summary: i18n.t('총 {{count}}개 Skew Group', { count: store.index.skew_groups?.length || 0 }),
           rows: groups.map((g, idx) => ({
             index: idx + 1,
             name: g,
@@ -1670,8 +1672,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const clocks = store.index.clocks.slice(0, limit)
       return {
         queryType: query.type,
-        title: `CTS 요약 (클럭 ${store.index.clocks.length}개 · Sink ${store.sinks.count.toLocaleString()}개)`,
-        summary: `Bounds ${store.index.bounds?.length || 0}개 · Skew Groups ${store.index.skew_groups?.length || 0}개`,
+        title: i18n.t('CTS 요약 (클럭 {{clockCount}}개 · Sink {{count}}개)', { clockCount: store.index.clocks.length, count: store.sinks.count.toLocaleString() }),
+        summary: i18n.t('Bounds {{boundCount}}개 · Skew Groups {{skewGroupCount}}개', { boundCount: store.index.bounds?.length || 0, skewGroupCount: store.index.skew_groups?.length || 0 }),
         rows: clocks.map(c => ({
           id: c.id,
           name: c.name,
@@ -1687,7 +1689,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       return {
         queryType: query.type,
         title: 'Net Routes ECO Diff',
-        summary: '비동기 ECO Diff 쿼리(runFloorplanQueryAsync)로 실행하세요.',
+        summary: i18n.t('비동기 ECO Diff 쿼리(runFloorplanQueryAsync)로 실행하세요.'),
         rows: [],
       }
     }
@@ -1695,8 +1697,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.net_route_info': {
       return {
         queryType: query.type,
-        title: '배선 넷 상세',
-        summary: '비동기 배선 넷 조회(runFloorplanQueryAsync)로 실행하세요.',
+        title: i18n.t('배선 넷 상세'),
+        summary: i18n.t('비동기 배선 넷 조회(runFloorplanQueryAsync)로 실행하세요.'),
         rows: [],
       }
     }
@@ -1704,8 +1706,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.flylines': {
       return {
         queryType: query.type,
-        title: 'Data Flyline 연결 조회',
-        summary: '비동기 Flyline 조회(runFloorplanQueryAsync)로 실행하세요.',
+        title: i18n.t('Data Flyline 연결 조회'),
+        summary: i18n.t('비동기 Flyline 조회(runFloorplanQueryAsync)로 실행하세요.'),
         rows: [],
       }
     }
@@ -1713,8 +1715,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.schematic_cone': {
       return {
         queryType: query.type,
-        title: 'Schematic 연결 콘 조회',
-        summary: '비동기 Schematic 콘 조회(runFloorplanQueryAsync)로 실행하세요.',
+        title: i18n.t('Schematic 연결 콘 조회'),
+        summary: i18n.t('비동기 Schematic 콘 조회(runFloorplanQueryAsync)로 실행하세요.'),
         rows: [],
       }
     }
@@ -1729,10 +1731,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const limited = filtered.slice(0, query.limit ?? 40)
       return {
         queryType: query.type,
-        title: `활성 배선 매칭 핀 ${limited.length}개 (전체 ${filtered.length}개)`,
+        title: i18n.t('활성 배선 매칭 핀 {{limitedCount}}개 (전체 {{filteredCount}}개)', { limitedCount: limited.length, filteredCount: filtered.length }),
         summary: limited.length
-          ? `${limited[0].instLabel}/${limited[0].pinName} 외 ${Math.max(0, filtered.length - 1)}개`
-          : '현재 표시 중인 Data Routes와 매칭된 물리 핀이 없습니다.',
+          ? i18n.t('{{instLabel}}/{{pinName}} 외 {{count}}개', { instLabel: limited[0].instLabel, pinName: limited[0].pinName, count: Math.max(0, filtered.length - 1) })
+          : i18n.t('현재 표시 중인 Data Routes와 매칭된 물리 핀이 없습니다.'),
         rows: limited.map((p, idx) => ({
           index: idx,
           id: p.id,
@@ -1758,16 +1760,16 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const aux = pane?.canvasHandle?.getCanvasAuxState()
       const limited = paths.slice(0, query.limit ?? 30)
       const staInfo = aux?.hasDbSta
-        ? ` · DB STA(${aux.staScenarioCount}시나리오, S WNS ${aux.staSetupWnsPs ?? '—'}ps / H WNS ${aux.staHoldWnsPs ?? '—'}ps, 히트맵:${aux.staHeatmapMetric})`
+        ? ` ${i18n.t('· DB STA({{staScenarioCount}}시나리오, S WNS {{staSetupWnsPs}}ps / H WNS {{staHoldWnsPs}}ps, 히트맵:{{staHeatmapMetric}})', { staScenarioCount: aux.staScenarioCount, staSetupWnsPs: aux.staSetupWnsPs ?? '—', staHoldWnsPs: aux.staHoldWnsPs ?? '—', staHeatmapMetric: aux.staHeatmapMetric })}`
         : ''
       return {
         queryType: query.type,
-        title: `STA / PT 타이밍 경로 ${limited.length}개 (전체 ${paths.length}개)`,
+        title: i18n.t('STA / PT 타이밍 경로 {{limitedCount}}개 (전체 {{pathCount}}개)', { limitedCount: limited.length, pathCount: paths.length }),
         summary: limited.length
-          ? `해석 완료 ${paths.filter(p => p.resolved).length}/${paths.length} · 위반 ${paths.filter(p => p.path.status === 'VIOLATED').length}개${staInfo}`
+          ? i18n.t('해석 완료 {{pathCount}}/{{pathCount2}} · 위반 {{count}}개{{staInfo}}', { pathCount: paths.filter(p => p.resolved).length, pathCount2: paths.length, count: paths.filter(p => p.path.status === 'VIOLATED').length, staInfo })
           : (aux?.hasDbSta
-            ? `DB STA(${aux.staScenarioCount}시나리오)가 연결되어 있습니다. pt.control{action:"load_db"}로 로드할 수 있습니다.${staInfo}`
-            : '임포트된 PrimeTime 타이밍 경로가 없습니다.'),
+            ? i18n.t('DB STA({{staScenarioCount}}시나리오)가 연결되어 있습니다. pt.control{action:"load_db"}로 로드할 수 있습니다.{{staInfo}}', { staScenarioCount: aux.staScenarioCount, staInfo })
+            : i18n.t('임포트된 PrimeTime 타이밍 경로가 없습니다.')),
         rows: limited.map(rp => ({
           index: rp.path.index + 1,
           id: rp.path.id,
@@ -1807,8 +1809,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (sec === 'pins') {
         return {
           queryType: query.type,
-          title: `리뷰 핀 ${host.reviewPins.length}개`,
-          summary: `미해결 ${host.reviewPins.filter(p => !p.resolved).length}개 · 해결 ${host.reviewPins.filter(p => p.resolved).length}개`,
+          title: i18n.t('리뷰 핀 {{count}}개', { count: host.reviewPins.length }),
+          summary: i18n.t('미해결 {{reviewPinCount}}개 · 해결 {{reviewPinCount2}}개', { reviewPinCount: host.reviewPins.filter(p => !p.resolved).length, reviewPinCount2: host.reviewPins.filter(p => p.resolved).length }),
           rows: host.reviewPins.map(p => ({
             number: p.number,
             id: p.id,
@@ -1820,7 +1822,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             comment: p.comment,
           })),
           focusTargets: host.reviewPins.slice(0, 12).map(p => ({
-            label: `핀 #${p.number} ${p.title}`,
+            label: i18n.t('핀 #{{number}} {{title}}', { number: p.number, title: p.title }),
             point: [p.x, p.y],
             paneId: primary?.paneId,
           })),
@@ -1830,8 +1832,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const list = host.ahbSramList || []
         return {
           queryType: query.type,
-          title: `AHB SRAM 목록 ${list.length}개`,
-          summary: `등록된 AHB Access SRAM ${list.length}개 (강조 ${host.highlightAhbOnCanvas ? 'ON' : 'OFF'})`,
+          title: i18n.t('AHB SRAM 목록 {{count}}개', { count: list.length }),
+          summary: i18n.t('등록된 AHB Access SRAM {{count}}개 (강조 {{highlightAhbOnCanvas}})', { count: list.length, highlightAhbOnCanvas: host.highlightAhbOnCanvas ? 'ON' : 'OFF' }),
           rows: list.map(a => ({ inst_name: a.inst_name, master: a.master || '', note: a.note || '' })),
         }
       }
@@ -1839,8 +1841,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const list = host.datapaths || []
         return {
           queryType: query.type,
-          title: `Data-path 화살표 ${list.length}개`,
-          summary: `등록된 Data-path ${list.length}개`,
+          title: i18n.t('Data-path 화살표 {{count}}개', { count: list.length }),
+          summary: i18n.t('등록된 Data-path {{count}}개', { count: list.length }),
           rows: list.map(d => ({
             id: d.id,
             name: d.name,
@@ -1853,7 +1855,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (sec === 'verdicts') {
         return {
           queryType: query.type,
-          title: `체크리스트 판정 ${host.checklistVerdicts.length}개 (종합 ${host.overallVerdict})`,
+          title: i18n.t('체크리스트 판정 {{count}}개 (종합 {{overallVerdict}})', { count: host.checklistVerdicts.length, overallVerdict: host.overallVerdict }),
           summary: `PASS ${host.checklistVerdicts.filter(v => v.verdict === 'PASS').length} · WARN ${host.checklistVerdicts.filter(v => v.verdict === 'WARN').length} · ACTION ${host.checklistVerdicts.filter(v => v.verdict === 'ACTION').length}`,
           rows: host.checklistVerdicts.map((v, i) => ({
             step: i + 1,
@@ -1870,8 +1872,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
       return {
         queryType: query.type,
-        title: `리뷰 항목 요약 (종합 ${host.overallVerdict})`,
-        summary: `핀 ${host.reviewPins.length} · AHB ${host.ahbSramList?.length || 0} · Datapath ${host.datapaths?.length || 0} · Mermaid 경로 ${host.flowEdges?.length || 0} · Blockage ${blkCount} · Bound ${host.userBounds.length}`,
+        title: i18n.t('리뷰 항목 요약 (종합 {{overallVerdict}})', { overallVerdict: host.overallVerdict }),
+        summary: i18n.t('핀 {{reviewPinCount}} · AHB {{ahbSramListCount}} · Datapath {{datapathCount}} · Mermaid 경로 {{flowEdgeCount}} · Blockage {{blkCount}} · Bound {{userBoundCount}}', { reviewPinCount: host.reviewPins.length, ahbSramListCount: host.ahbSramList?.length || 0, datapathCount: host.datapaths?.length || 0, flowEdgeCount: host.flowEdges?.length || 0, blkCount, userBoundCount: host.userBounds.length }),
         rows: [
           {
             overall_verdict: host.overallVerdict,
@@ -1897,8 +1899,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (!flowEdges.length && !mermaidSource) {
         return {
           queryType: query.type,
-          title: 'Mermaid Data-path 분석',
-          summary: '현재 적용된 Mermaid Data-path가 없습니다.',
+          title: i18n.t('Mermaid Data-path 분석'),
+          summary: i18n.t('현재 적용된 Mermaid Data-path가 없습니다.'),
           rows: [],
         }
       }
@@ -2043,14 +2045,14 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         .slice(0, 5)
         .map(p => {
           const via = anchorMap.get(p.viaGroupId)
-          return via ? { label: `${p.viaName} (역행 +${p.paths[0].extraUm.toLocaleString()}µm)`, x: via.x, y: via.y, paneId: PRIMARY_PANE_ID } : null
+          return via ? { label: i18n.t('{{viaName}} (역행 +{{extraUm}}µm)', { viaName: p.viaName, extraUm: p.paths[0].extraUm.toLocaleString() }), x: via.x, y: via.y, paneId: PRIMARY_PANE_ID } : null
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x))
 
       return {
         queryType: query.type,
-        title: `Mermaid Data-path 분석 (${analysis.resolvedEdges}/${analysis.totalEdges} 경로)`,
-        summary: `총 ${analysis.totalManhattanUm.toLocaleString()} µm · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm · 역행 ${places.length}곳${guessed.length ? ` · 추정 ${guessed.length}노드` : ''}${unmapped.length ? ` · 미매핑 ${unmapped.length}노드` : ''}`,
+        title: i18n.t('Mermaid Data-path 분석 ({{resolvedEdges}}/{{totalEdges}} 경로)', { resolvedEdges: analysis.resolvedEdges, totalEdges: analysis.totalEdges }),
+        summary: i18n.t('총 {{totalManhattanUm}} µm · 핵심 {{criticalManhattanUm}} µm · 역행 {{count}}곳{{guessedCount}}{{unmappedCount}}', { totalManhattanUm: analysis.totalManhattanUm.toLocaleString(), criticalManhattanUm: analysis.criticalManhattanUm.toLocaleString(), count: places.length, guessedCount: guessed.length ? ` ${i18n.t('· 추정 {{guessedCount}}노드', { guessedCount: guessed.length })}` : '', unmappedCount: unmapped.length ? ` ${i18n.t('· 미매핑 {{unmappedCount}}노드', { unmappedCount: unmapped.length })}` : '' }),
         rows,
         focusTargets,
       }
@@ -2061,8 +2063,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (sec === 'projects') {
         return {
           queryType: query.type,
-          title: `프로젝트 카탈로그 ${host.projects.length}개`,
-          summary: `현재: ${host.projectName} / ${host.blockName}`,
+          title: i18n.t('프로젝트 카탈로그 {{count}}개', { count: host.projects.length }),
+          summary: i18n.t('현재: {{projectName}} / {{blockName}}', { projectName: host.projectName, blockName: host.blockName }),
           rows: host.projects.map(p => {
             const expTop = (p.top_block_id || '').trim()
             const topBlk = expTop
@@ -2081,8 +2083,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (sec === 'presets') {
         return {
           queryType: query.type,
-          title: `뷰어 프리셋 ${host.viewerPresets.length}개`,
-          summary: `개인 ${host.viewerPresets.filter(p => p.scope === 'personal').length} · 팀 표준 ${host.viewerPresets.filter(p => p.scope === 'shared').length}`,
+          title: i18n.t('뷰어 프리셋 {{count}}개', { count: host.viewerPresets.length }),
+          summary: i18n.t('개인 {{viewerPresetCount}} · 팀 표준 {{viewerPresetCount2}}', { viewerPresetCount: host.viewerPresets.filter(p => p.scope === 'personal').length, viewerPresetCount2: host.viewerPresets.filter(p => p.scope === 'shared').length }),
           rows: host.viewerPresets.map(p => ({
             id: p.id,
             name: p.name,
@@ -2096,8 +2098,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         const ups = host.availableUploads || []
         return {
           queryType: query.type,
-          title: `Area Metrics 업로드 ${ups.length}개`,
-          summary: host.selectedUploadId ? `현재 선택: ${host.selectedUploadId}` : `사용 가능 ${ups.length}개`,
+          title: i18n.t('Area Metrics 업로드 {{count}}개', { count: ups.length }),
+          summary: host.selectedUploadId ? i18n.t('현재 선택: {{selectedUploadId}}', { selectedUploadId: host.selectedUploadId }) : i18n.t('사용 가능 {{count}}개', { count: ups.length }),
           rows: ups.map(u => ({
             id: u.id,
             filename: u.original_filename,
@@ -2109,8 +2111,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
       return {
         queryType: query.type,
-        title: '워크스페이스 카탈로그 요약',
-        summary: `프로젝트 ${host.projects.length}개 · 버전 그룹 ${host.versionGroups?.length || 0}개 · 프리셋 ${host.viewerPresets.length}개 · 업로드 ${host.availableUploads?.length || 0}개`,
+        title: i18n.t('워크스페이스 카탈로그 요약'),
+        summary: i18n.t('프로젝트 {{projectCount}}개 · 버전 그룹 {{versionGroupCount}}개 · 프리셋 {{viewerPresetCount}}개 · 업로드 {{availableUploadCount}}개', { projectCount: host.projects.length, versionGroupCount: host.versionGroups?.length || 0, viewerPresetCount: host.viewerPresets.length, availableUploadCount: host.availableUploads?.length || 0 }),
         rows: [
           {
             current_project: host.projectName,
@@ -2127,13 +2129,13 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.sandbox_drc': {
       const primary = host.panes.find(p => p.isPrimary)
       if (!primary?.scene) {
-        return { queryType: query.type, title: 'Sandbox DRC 점검', summary: '도면이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('Sandbox DRC 점검'), summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
       }
       const res = evaluateSandboxState(primary.scene, host.overrides)
       return {
         queryType: query.type,
-        title: 'Sandbox 배치 DRC 점검',
-        summary: `수정 ${res.changedCount}개 · 미배치(Unplaced) ${res.unplacedCount}개 · 겹침 ${res.overlapping.size}개 · Die 이탈 ${res.outOfBounds.size}개`,
+        title: i18n.t('Sandbox 배치 DRC 점검'),
+        summary: i18n.t('수정 {{changedCount}}개 · 미배치(Unplaced) {{unplacedCount}}개 · 겹침 {{overlappingCount}}개 · Die 이탈 {{outOfBoundCount}}개', { changedCount: res.changedCount, unplacedCount: res.unplacedCount, overlappingCount: res.overlapping.size, outOfBoundCount: res.outOfBounds.size }),
         rows: [
           {
             modified_macros: res.changedCount,
@@ -2152,18 +2154,18 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.placement_brief': {
       const primary = host.panes.find(p => p.isPrimary)
       if (!primary?.scene) {
-        return { queryType: query.type, title: '배치 설계 브리프', summary: '도면이 로드되지 않았습니다.', rows: [] }
+        return { queryType: query.type, title: i18n.t('배치 설계 브리프'), summary: i18n.t('도면이 로드되지 않았습니다.'), rows: [] }
       }
       const brief = buildPlacementBrief(primary.scene, host.overrides, {
         pinPackStore: primary.pinPackStore,
         routingPackStore: primary.routingPackStore,
         userBlockages: host.userBlockages,
       })
-      const pinSummary = brief.current_qor.pinFacingPct !== null ? ` · 핀일치 ${brief.current_qor.pinFacingPct}%` : ''
+      const pinSummary = brief.current_qor.pinFacingPct !== null ? ` ${i18n.t('· 핀일치 {{pinFacingPct}}%', { pinFacingPct: brief.current_qor.pinFacingPct })}` : ''
       return {
         queryType: query.type,
-        title: `매크로 배치 설계 브리프 (클러스터 ${brief.clusters.length}개 · QoR ${brief.current_qor.overallScore}/100)`,
-        summary: `Die ${brief.die.width_um}×${brief.die.height_um}µm${brief.die.has_notch ? '(노치)' : ''} · 매크로 ${brief.macro_summary.total}개(미배치 ${brief.macro_summary.unplaced} / 잠금 ${brief.macro_summary.locked}) · 코어 ${brief.current_qor.coreOpenPct}%${pinSummary}`,
+        title: i18n.t('매크로 배치 설계 브리프 (클러스터 {{count}}개 · QoR {{overallScore}}/100)', { count: brief.clusters.length, overallScore: brief.current_qor.overallScore }),
+        summary: i18n.t('Die {{widthUm}}×{{heightUm}}µm{{hasNotch}} · 매크로 {{count}}개(미배치 {{unplaced}} / 잠금 {{locked}}) · 코어 {{coreOpenPct}}%{{pinSummary}}', { widthUm: brief.die.width_um, heightUm: brief.die.height_um, hasNotch: brief.die.has_notch ? i18n.t('(노치)') : '', count: brief.macro_summary.total, unplaced: brief.macro_summary.unplaced, locked: brief.macro_summary.locked, coreOpenPct: brief.current_qor.coreOpenPct, pinSummary }),
         rows: [brief as unknown as Record<string, unknown>],
       }
     }
@@ -2173,16 +2175,16 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (!job) {
         return {
           queryType: query.type,
-          title: '자동 배치 작업 현황',
-          summary: '현재 버전에서 실행된 자동 배치 작업이 없습니다.',
+          title: i18n.t('자동 배치 작업 현황'),
+          summary: i18n.t('현재 버전에서 실행된 자동 배치 작업이 없습니다.'),
           rows: [],
         }
       }
       const cands = job.result?.candidates ?? []
       return {
         queryType: query.type,
-        title: `자동 배치 현황 (${job.mode} · ${job.status})`,
-        summary: `후보 ${cands.length}개 · 추천=${job.result?.llm_review_summary?.recommended_candidate_id || cands[0]?.candidate_id || '없음'} · 선택=${host.selectedAutoPlacementCandidateId || '없음'}`,
+        title: i18n.t('자동 배치 현황 ({{mode}} · {{status}})', { mode: job.mode, status: job.status }),
+        summary: i18n.t('후보 {{count}}개 · 추천={{recommendedCandidateId}} · 선택={{selectedAutoPlacementCandidateId}}', { count: cands.length, recommendedCandidateId: job.result?.llm_review_summary?.recommended_candidate_id || cands[0]?.candidate_id || i18n.t('없음'), selectedAutoPlacementCandidateId: host.selectedAutoPlacementCandidateId || i18n.t('없음') }),
         rows: cands.map(c => ({
           candidate_id: c.candidate_id,
           label: c.label,
@@ -2204,16 +2206,16 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (!gp) {
         return {
           queryType: query.type,
-          title: 'Golden FP 풀 현황',
-          summary: 'Golden FP 풀 정보가 아직 로드되지 않았습니다 (자동 배치 패널의 Golden·LOO 탭을 열거나 다시 조회하세요).',
+          title: i18n.t('Golden FP 풀 현황'),
+          summary: i18n.t('Golden FP 풀 정보가 아직 로드되지 않았습니다 (자동 배치 패널의 Golden·LOO 탭을 열거나 다시 조회하세요).'),
           rows: [],
         }
       }
       const items = gp.golden_fps || []
       return {
         queryType: query.type,
-        title: `Golden FP 풀 (${items.length}개)`,
-        summary: `Golden ${items.length}개 · Playbook=${gp.playbook ? `규칙 ${gp.playbook.rules.length}개` : '미생성'} · LOO=${gp.loo_report ? `${gp.loo_report.total_cases}건 (Legality ${gp.loo_report.legal_pass_rate_pct.toFixed(0)}%)` : '미실행'}`,
+        title: i18n.t('Golden FP 풀 ({{count}}개)', { count: items.length }),
+        summary: i18n.t('Golden {{count}}개 · Playbook={{ruleCount}} · LOO={{totalCases}}', { count: items.length, ruleCount: gp.playbook ? i18n.t('규칙 {{count}}개', { count: gp.playbook.rules.length }) : i18n.t('미생성'), totalCases: gp.loo_report ? i18n.t('{{count}}건 (Legality {{legalPassRatePct}}%)', { count: gp.loo_report.total_cases, legalPassRatePct: gp.loo_report.legal_pass_rate_pct.toFixed(0) }) : i18n.t('미실행') }),
         rows: items.slice(0, 30).map(item => ({
           golden_id: item.golden_id,
           fp_version_id: item.fp_version_id,
@@ -2231,15 +2233,15 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (!rep) {
         return {
           queryType: query.type,
-          title: '브라우저 간이 DRC 점검',
-          summary: '간이 DRC 보고서가 아직 계산되지 않았습니다 (Sandbox 또는 DRC 패널을 여세요).',
+          title: i18n.t('브라우저 간이 DRC 점검'),
+          summary: i18n.t('간이 DRC 보고서가 아직 계산되지 않았습니다 (Sandbox 또는 DRC 패널을 여세요).'),
           rows: [],
         }
       }
       return {
         queryType: query.type,
-        title: `브라우저 간이 DRC (${rep.legalityPass ? 'PASS' : 'FAIL'} · 오류 ${rep.errorCount} / 경고 ${rep.warningCount})`,
-        summary: `Notch=${rep.scores.notchScore} · Whitespace=${rep.scores.whitespaceScore} · Pocket=${rep.scores.pocketScore} · Alignment=${rep.scores.alignmentScore} · 코어 여백=${rep.scores.coreOpenPct}%`,
+        title: i18n.t('브라우저 간이 DRC ({{legalityPass}} · 오류 {{errorCount}} / 경고 {{warningCount}})', { legalityPass: rep.legalityPass ? 'PASS' : 'FAIL', errorCount: rep.errorCount, warningCount: rep.warningCount }),
+        summary: i18n.t('Notch={{notchScore}} · Whitespace={{whitespaceScore}} · Pocket={{pocketScore}} · Alignment={{alignmentScore}} · 코어 여백={{coreOpenPct}}%', { notchScore: rep.scores.notchScore, whitespaceScore: rep.scores.whitespaceScore, pocketScore: rep.scores.pocketScore, alignmentScore: rep.scores.alignmentScore, coreOpenPct: rep.scores.coreOpenPct }),
         rows: [
           {
             legality_pass: rep.legalityPass,
@@ -2250,7 +2252,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             top_violations: rep.violations.slice(0, 15).map(v => ({
               rule: v.rule,
               severity: v.severity,
-              message: v.message,
+              message: drcMessage(v.message),
               targets: v.targets,
             })),
           },

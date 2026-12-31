@@ -33,6 +33,7 @@ import {
   renderClippedDashedPolyline,
   svgRectCorners,
 } from './helpers'
+import { useTranslation } from 'react-i18next'
 
 export interface BlockageTransformDraft {
   blockageId: string
@@ -135,6 +136,7 @@ export function BlockageAndHaloOverlay({
   stopArrowPan,
   setCanvasDrag,
 }: BlockageAndHaloOverlayProps) {
+  const { t } = useTranslation()
   const showHaloLayer = !ctsActive && (layers.halo || Boolean(blockageDrawKind) || Boolean(blockageDrawDraft))
   const selectedBlk = (!isOffscreenCapture && showHaloLayer && selectedBlockageId)
     ? blockages.find(b => b.id === selectedBlockageId) ?? null
@@ -153,7 +155,7 @@ export function BlockageAndHaloOverlay({
       viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
       preserveAspectRatio="xMidYMid meet"
       className="fp-blockage-overlay"
-      aria-label="선택된 Blockage 및 Halo 편집 오버레이"
+      aria-label={t('선택된 Blockage 및 Halo 편집 오버레이')}
     >
       {/* 1. Active Selected Blockage: highlight outline + move hit area + 8 resize handles (no permanent text label) */}
       {selectedBlk && (() => {
@@ -441,7 +443,7 @@ export function BlockageAndHaloOverlay({
                       })
                     }}
                   >
-                    <title>{`Halo ${label} (${val.toFixed(1)} µm) — 드래그하여 조절 · Shift+드래그 시 4면 동시 조절`}</title>
+                    <title>{t('Halo {{label}} ({{val}} µm) — 드래그하여 조절 · Shift+드래그 시 4면 동시 조절', { label, val: val.toFixed(1) })}</title>
                   </rect>
                 </g>
               )
@@ -449,7 +451,7 @@ export function BlockageAndHaloOverlay({
 
             {haloResizeDraft && haloResizeDraft.instName === m.inst_name && (() => {
               const txt = haloResizeDraft.uniform
-                ? `Halo 전체: ${haloResizeDraft.halo_um[0].toFixed(1)} µm`
+                ? t('Halo 전체: {{haloUm}} µm', { haloUm: haloResizeDraft.halo_um[0].toFixed(1) })
                 : `Halo L:${hl.toFixed(1)} B:${hb.toFixed(1)} R:${hr.toFixed(1)} T:${ht.toFixed(1)} µm`
               const pw = Math.max(118, txt.length * 6.4 + 14)
               return (
@@ -489,6 +491,7 @@ export function BlockageSelectionBar({
   onClose,
   topOffset = 0,
 }: BlockageSelectionBarProps) {
+  const { t } = useTranslation()
   const [bx0, by0, bx1, by1] = blockageBbox(blockage.points)
   const isRect = isAxisAlignedBlockageRect(blockage.points)
   const [nameDraft, setNameDraft] = useState(blockage.name)
@@ -515,7 +518,7 @@ export function BlockageSelectionBar({
       className="fp-blk-edit-bar"
       style={topOffset > 0 ? { top: 10 + topOffset } : undefined}
       role="region"
-      aria-label="선택된 Blockage 편집 도구"
+      aria-label={t('선택된 Blockage 편집 도구')}
       onMouseDown={e => e.stopPropagation()}
     >
       <div className="fp-blk-edit-row">
@@ -527,7 +530,7 @@ export function BlockageSelectionBar({
         <input
           type="text"
           className="fp-blk-name-input"
-          aria-label="Blockage 이름"
+          aria-label={t('Blockage 이름')}
           disabled={!canWrite}
           value={nameDraft}
           onChange={e => setNameDraft(e.target.value)}
@@ -544,7 +547,7 @@ export function BlockageSelectionBar({
           }}
         />
 
-        <div className="fp-seg is-small" role="group" aria-label="Blockage 종류">
+        <div className="fp-seg is-small" role="group" aria-label={t('Blockage 종류')}>
           {(['soft_blockage', 'blockage', 'partial_blockage'] as const).map(k => (
             <button
               key={k}
@@ -564,8 +567,8 @@ export function BlockageSelectionBar({
         </div>
 
         {blockage.kind === 'partial_blockage' && (
-          <label className="fp-blk-num-field" title="최대 셀 밀도 (%)">
-            <span>밀도</span>
+          <label className="fp-blk-num-field" title={t('최대 셀 밀도 (%)')}>
+            <span>{t('밀도')}</span>
             <input
               type="number"
               min={1}
@@ -583,7 +586,7 @@ export function BlockageSelectionBar({
         )}
 
         {isRect && canWrite && (
-          <div className="fp-blk-coords" aria-label="Blockage 좌표">
+          <div className="fp-blk-coords" aria-label={t('Blockage 좌표')}>
             <label className="fp-blk-num-field">
               <span>X0</span>
               <input type="number" step={1} value={Number(bx0.toFixed(1))} onChange={e => updateCoord(0, e.target.value)} />
@@ -608,41 +611,41 @@ export function BlockageSelectionBar({
             <button
               type="button"
               className="fp-cell-bar-btn"
-              title="Blockage 복제"
+              title={t('Blockage 복제')}
               onClick={() => onDuplicate(blockage)}
             >
               <Copy size={11} aria-hidden="true" />
-              <span>복제</span>
+              <span>{t('복제')}</span>
             </button>
           )}
           {canWrite && blockage.source_key && blockage.modified && onResetDef && (
             <button
               type="button"
               className="fp-cell-bar-btn"
-              title="DEF 원본 Blockage로 되돌리기"
+              title={t('DEF 원본 Blockage로 되돌리기')}
               onClick={() => onResetDef(blockage.source_key!)}
             >
               <RotateCcw size={11} aria-hidden="true" />
-              <span>원복</span>
+              <span>{t('원복')}</span>
             </button>
           )}
           {canWrite && (
             <button
               type="button"
               className="fp-cell-bar-btn is-danger"
-              title="Blockage 삭제 (Delete)"
-              aria-label="Blockage 삭제"
+              title={t('Blockage 삭제 (Delete)')}
+              aria-label={t('Blockage 삭제')}
               onClick={() => onDelete(blockage)}
             >
               <Trash2 size={11} aria-hidden="true" />
-              <span>삭제</span>
+              <span>{t('삭제')}</span>
             </button>
           )}
           <button
             type="button"
             className="fp-cell-bar-icon-btn"
-            title="선택 해제 (Esc)"
-            aria-label="Blockage 선택 해제"
+            title={t('선택 해제 (Esc)')}
+            aria-label={t('Blockage 선택 해제')}
             onClick={onClose}
           >
             <X size={13} aria-hidden="true" />

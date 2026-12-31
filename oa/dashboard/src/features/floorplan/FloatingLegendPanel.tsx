@@ -9,6 +9,8 @@ import {
   type RefObject,
 } from 'react'
 import { Eye, EyeOff, GripVertical, RotateCcw } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface FloatingLegendLayout {
   left: number | null
@@ -147,15 +149,16 @@ export function FloatingLegendPanel({
   collapsed = false,
   onToggleCollapse,
   onHide,
-  hideLabel = '범례 숨기기 (한 줄로 접기)',
-  hideTitle = '숨기기 (한 줄로 접기)',
-  expandLabel = '범례 다시 보기',
-  expandTitle = '다시 보기 (클릭하여 펼치기 · 드래그로 이동)',
-  resetLabel = '위치·크기 초기화',
+  hideLabel = i18n.t('범례 숨기기 (한 줄로 접기)'),
+  hideTitle = i18n.t('숨기기 (한 줄로 접기)'),
+  expandLabel = i18n.t('범례 다시 보기'),
+  expandTitle = i18n.t('다시 보기 (클릭하여 펼치기 · 드래그로 이동)'),
+  resetLabel = i18n.t('위치·크기 초기화'),
   onInteractingChange,
   onAnchoredRightSpanChange,
   children,
 }: FloatingLegendPanelProps) {
+  const { t } = useTranslation()
   const [layout, setLayout] = useState<FloatingLegendLayout>(() => loadLayout(storageKey))
   const layoutRef = useRef(layout)
   layoutRef.current = layout
@@ -582,7 +585,7 @@ export function FloatingLegendPanel({
         <div
           key="head"
           className="fp-fl-head"
-          title={collapsed ? expandTitle : '드래그하여 이동 · 더블클릭으로 기본 위치·크기 복원'}
+          title={collapsed ? expandTitle : t('드래그하여 이동 · 더블클릭으로 기본 위치·크기 복원')}
           onMouseDown={startMove}
           onDoubleClick={e => {
             if (collapsed) return
@@ -602,7 +605,7 @@ export function FloatingLegendPanel({
                 type="button"
                 className="fp-fl-icon-btn"
                 aria-label={resetLabel}
-                title="기본 위치·크기로 복원"
+                title={t('기본 위치·크기로 복원')}
                 onClick={resetLayout}
               >
                 <RotateCcw size={12} aria-hidden="true" />

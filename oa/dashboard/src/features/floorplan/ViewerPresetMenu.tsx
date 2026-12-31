@@ -20,6 +20,7 @@ import {
   type ViewerPresetApplyMode,
   type ViewerPresetKind,
 } from './viewerPresets'
+import { Trans, useTranslation } from 'react-i18next'
 
 export interface QuickSaveViewerPresetInput {
   name: string
@@ -59,6 +60,7 @@ export function ViewerPresetMenu({
   variant = 'popover',
   onClose,
 }: ViewerPresetMenuProps) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [saveOpen, setSaveOpen] = useState(false)
   const [saveKind, setSaveKind] = useState<ViewerPresetKind>('single')
@@ -99,7 +101,7 @@ export function ViewerPresetMenu({
       setSaveName('')
       setSaveOpen(false)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : '뷰 프리셋을 저장하지 못했습니다.')
+      setLocalError(err instanceof Error ? err.message : t('뷰 프리셋을 저장하지 못했습니다.'))
     } finally {
       setSaving(false)
     }
@@ -112,7 +114,7 @@ export function ViewerPresetMenu({
     try {
       await onDeletePreset(preset)
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : '뷰 프리셋을 삭제하지 못했습니다.')
+      setLocalError(err instanceof Error ? err.message : t('뷰 프리셋을 삭제하지 못했습니다.'))
     } finally {
       setDeletingId(null)
     }
@@ -134,13 +136,13 @@ export function ViewerPresetMenu({
     const primaryMode: ViewerPresetApplyMode = isTabset ? 'replace-windows' : 'current'
     const secondaryMode: ViewerPresetApplyMode = isTabset ? 'append-tabs' : 'new-tab'
     const primaryTip = isTabset
-      ? `${preset.name} — Window 탭 ${preset.views.length}개 세트로 교체 적용 (${tabListTitle})`
+      ? t('{{name}} — Window 탭 {{count}}개 세트로 교체 적용 ({{tabListTitle}})', { name: preset.name, count: preset.views.length, tabListTitle })
       : isWindowTabActive
-        ? `${preset.name} — 현재 Window 탭에 적용${preset.description ? ` · ${preset.description}` : ''}`
-        : `${preset.name} — 새 Window 탭으로 열기 (현재 체크리스트 탭 유지)`
+        ? t('{{name}} — 현재 Window 탭에 적용{{description}}', { name: preset.name, description: preset.description ? ` · ${preset.description}` : '' })
+        : t('{{name}} — 새 Window 탭으로 열기 (현재 체크리스트 탭 유지)', { name: preset.name })
     const secondaryTip = isTabset
-      ? '현재 열린 탭을 유지하고 이 프리셋 탭들을 뒤에 추가'
-      : '새 Window 탭으로 열기'
+      ? t('현재 열린 탭을 유지하고 이 프리셋 탭들을 뒤에 추가')
+      : t('새 Window 탭으로 열기')
 
     return (
       <div key={`${preset.scope}:${preset.id}`} className="fp-vpreset-row">
@@ -155,7 +157,7 @@ export function ViewerPresetMenu({
             {isTabset && (
               <span className="fp-vpreset-kind-pill">
                 <LayoutGrid size={10} aria-hidden="true" />
-                {preset.views.length}탭
+                {t('{{viewCount}}탭', { viewCount: preset.views.length })}
               </span>
             )}
           </span>
@@ -179,8 +181,8 @@ export function ViewerPresetMenu({
             <button
               type="button"
               className="fp-vpreset-act-btn is-danger"
-              title="프리셋 삭제"
-              aria-label={`${preset.name} 삭제`}
+              title={t('프리셋 삭제')}
+              aria-label={t('{{label}} 삭제', { label: preset.name })}
               disabled={deletingId === preset.id}
               onClick={() => void handleDelete(preset)}
             >
@@ -195,7 +197,7 @@ export function ViewerPresetMenu({
   const body = (
     <>
       <div className="fp-vpreset-head">
-        <span className="fp-vpreset-title">뷰어 프리셋</span>
+        <span className="fp-vpreset-title">{t('뷰어 프리셋')}</span>
         <div className="fp-vpreset-head-btns">
           <button
             type="button"
@@ -206,12 +208,12 @@ export function ViewerPresetMenu({
             }}
           >
             <Plus size={12} aria-hidden="true" />
-            <span>현재 뷰 저장</span>
+            <span>{t('현재 뷰 저장')}</span>
           </button>
           <button
             type="button"
             className="fp-vpreset-head-btn"
-            title="프리셋 라이브러리 · JSON 내보내기/가져오기"
+            title={t('프리셋 라이브러리 · JSON 내보내기/가져오기')}
             onClick={() => {
               setOpen(false)
               onClose?.()
@@ -219,20 +221,20 @@ export function ViewerPresetMenu({
             }}
           >
             <Settings2 size={12} aria-hidden="true" />
-            <span>관리</span>
+            <span>{t('관리')}</span>
           </button>
         </div>
       </div>
 
       {saveOpen && (
         <div className="fp-vpreset-save-box">
-          <div className="fp-vpreset-kind-seg" role="group" aria-label="저장 단위">
+          <div className="fp-vpreset-kind-seg" role="group" aria-label={t('저장 단위')}>
             <button
               type="button"
               aria-pressed={saveKind === 'single'}
               onClick={() => setSaveKind('single')}
             >
-              현재 뷰 (1개)
+              {t('현재 뷰 (1개)')}
             </button>
             <button
               type="button"
@@ -240,7 +242,7 @@ export function ViewerPresetMenu({
               disabled={openWindowTabCount < 1}
               onClick={() => setSaveKind('tabset')}
             >
-              Window 탭 세트 ({openWindowTabCount}개)
+              {t('Window 탭 세트 ({{count}}개)', { count: openWindowTabCount })}
             </button>
           </div>
           <input
@@ -248,8 +250,8 @@ export function ViewerPresetMenu({
             type="text"
             className="fp-vpreset-input"
             maxLength={120}
-            placeholder={saveKind === 'tabset' ? '세트 이름 (예: 기본·BIST·밀도 3탭)' : '프리셋 이름 (예: BIST + Halo 점검)'}
-            aria-label="뷰 프리셋 이름"
+            placeholder={saveKind === 'tabset' ? t('세트 이름 (예: 기본·BIST·밀도 3탭)') : t('프리셋 이름 (예: BIST + Halo 점검)')}
+            aria-label={t('뷰 프리셋 이름')}
             value={saveName}
             onChange={e => setSaveName(e.target.value)}
             onKeyDown={e => {
@@ -263,26 +265,26 @@ export function ViewerPresetMenu({
           {canManageShared && (
             <select
               className="fp-vpreset-select"
-              aria-label="뷰 프리셋 저장 범위"
+              aria-label={t('뷰 프리셋 저장 범위')}
               value={saveScope}
               onChange={e => setSaveScope(e.target.value as ChecklistPresetScope)}
             >
-              <option value="personal">내 프리셋 (본인 전용)</option>
-              <option value="shared">팀 표준 프리셋 (전체 공유)</option>
+              <option value="personal">{t('내 프리셋 (본인 전용)')}</option>
+              <option value="shared">{t('팀 표준 프리셋 (전체 공유)')}</option>
             </select>
           )}
           {canManageShared && saveScope === 'shared' && (
             <div className="fp-vpreset-sec-hint">
               <ShieldCheck size={11} aria-hidden="true" />
-              <span>프로젝트 고유 경로·카메라는 자동 제거됩니다.</span>
+              <span>{t('프로젝트 고유 경로·카메라는 자동 제거됩니다.')}</span>
             </div>
           )}
           <div className="fp-vpreset-save-actions">
             <Button size="sm" disabled={saving || !saveName.trim()} onClick={() => void handleQuickSave()}>
-              <StableLabel reserve="저장 중…">{saving ? '저장 중…' : '저장'}</StableLabel>
+              <StableLabel reserve={t('저장 중…')}>{saving ? t('저장 중…') : t('저장')}</StableLabel>
             </Button>
             <Button size="sm" variant="outline" onClick={() => setSaveOpen(false)}>
-              취소
+              {t('취소')}
             </Button>
           </div>
         </div>
@@ -292,12 +294,10 @@ export function ViewerPresetMenu({
 
       <div className="fp-vpreset-list">
         {loading && totalCount === 0 ? (
-          <div className="fp-vpreset-empty">프리셋을 불러오는 중…</div>
+          <div className="fp-vpreset-empty">{t('프리셋을 불러오는 중…')}</div>
         ) : totalCount === 0 ? (
           <div className="fp-vpreset-empty">
-            저장된 뷰 프리셋이 없습니다.
-            <br />
-            <strong>+ 현재 뷰 저장</strong>으로 레이어·색상·Density·CTS 조합을 저장해 보세요.
+            <Trans t={t} i18nKey="저장된 뷰 프리셋이 없습니다.<brSlot /><strong>+ 현재 뷰 저장</strong>으로 레이어·색상·Density·CTS 조합을 저장해 보세요." components={{ brSlot: <br />, strong: <strong /> }} />
           </div>
         ) : (
           <>
@@ -305,7 +305,7 @@ export function ViewerPresetMenu({
               <div className="fp-vpreset-section">
                 <div className="fp-vpreset-sec-label">
                   <Globe2 size={11} aria-hidden="true" />
-                  <span>팀 표준 ({sharedPresets.length})</span>
+                  <span>{t('팀 표준 ({{sharedPresetCount}})', { sharedPresetCount: sharedPresets.length })}</span>
                 </div>
                 {sharedPresets.map(renderPresetRow)}
               </div>
@@ -314,7 +314,7 @@ export function ViewerPresetMenu({
               <div className="fp-vpreset-section">
                 <div className="fp-vpreset-sec-label">
                   <User size={11} aria-hidden="true" />
-                  <span>내 프리셋 ({personalPresets.length})</span>
+                  <span>{t('내 프리셋 ({{personalPresetCount}})', { personalPresetCount: personalPresets.length })}</span>
                 </div>
                 {personalPresets.map(renderPresetRow)}
               </div>
@@ -330,9 +330,9 @@ export function ViewerPresetMenu({
             checked={preserveCamera}
             onChange={e => setPreserveCamera(e.target.checked)}
           />
-          <span>카메라 유지</span>
+          <span>{t('카메라 유지')}</span>
         </label>
-        <span className="fp-vpreset-foot-hint">클릭: 적용 · +: 새 탭</span>
+        <span className="fp-vpreset-foot-hint">{t('클릭: 적용 · +: 새 탭')}</span>
       </div>
     </>
   )
@@ -347,10 +347,10 @@ export function ViewerPresetMenu({
         <button
           type="button"
           className="fp-menu-trigger fp-vpreset-trigger"
-          title="일반 뷰어 프리셋 저장 · 적용 (단일 뷰 / Window 탭 세트)"
+          title={t('일반 뷰어 프리셋 저장 · 적용 (단일 뷰 / Window 탭 세트)')}
         >
           <Bookmark size={14} aria-hidden="true" />
-          <span>뷰 프리셋</span>
+          <span>{t('뷰 프리셋')}</span>
           {totalCount > 0 && <span className="fp-menu-count">{totalCount}</span>}
           <ChevronDown size={13} aria-hidden="true" />
         </button>

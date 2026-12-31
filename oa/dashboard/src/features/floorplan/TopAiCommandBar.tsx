@@ -29,6 +29,7 @@ import {
   type TopCommandHost,
   type TopQueryResultEntry,
 } from './topCommandEngine'
+import { useTranslation } from 'react-i18next'
 
 export { formatTelemetryBadge, isTransientOaAiError }
 
@@ -115,6 +116,7 @@ export function TopAiCommandBar({
   subblockCount,
   sortingDrawing = false,
 }: TopAiCommandBarProps) {
+  const { t } = useTranslation()
   const session = useAiCommandPersistence<
     TopCommandHost,
     TopFloorplanAction,
@@ -161,18 +163,18 @@ export function TopAiCommandBar({
 
   const quickPrompts = useMemo(() => {
     if (sortingDrawing) {
-      return [/* i18n-ignore */ '추정 모두 확정', /* i18n-ignore */ '꺼 둔 레이어 보이기', /* i18n-ignore */ '되돌려', /* i18n-ignore */ '계획에 적용'].map(prompt => ({ label: prompt, prompt }))
+      return ['추정 모두 확정', '꺼 둔 레이어 보이기', '되돌려', '계획에 적용'].map(prompt => ({ label: prompt, prompt }))
     }
     const focusName = selectedInst || 'u_gpu'
     return [
-      { label: '전체 진단', prompt: '전체 진단해줘' },
-      { label: `${focusName} L자 깎기`, prompt: `${focusName} 우상단 L자 깎아줘` },
-      { label: `${focusName} 65% 자동 맞춤`, prompt: `${focusName} target util 65%로 자동 맞춤해줘` },
-      { label: `${focusName} 연결 버스`, prompt: `${focusName}에 연결된 버스만 보여줘` },
-      { label: 'AXI 버스만', prompt: 'AXI 버스만 보여줘' },
-      { label: '계획 저장', prompt: '현재 계획 저장해줘' },
+      { label: t('전체 진단'), prompt: '전체 진단해줘' },
+      { label: t('{{focusName}} L자 깎기', { focusName }), prompt: `${focusName} 우상단 L자 깎아줘` },
+      { label: t('{{focusName}} 65% 자동 맞춤', { focusName }), prompt: `${focusName} target util 65%로 자동 맞춤해줘` },
+      { label: t('{{focusName}} 연결 버스', { focusName }), prompt: `${focusName}에 연결된 버스만 보여줘` },
+      { label: t('AXI 버스만'), prompt: 'AXI 버스만 보여줘' },
+      { label: t('계획 저장'), prompt: '현재 계획 저장해줘' },
     ]
-  }, [selectedInst, sortingDrawing])
+  }, [selectedInst, sortingDrawing, t])
 
   const interpretLocal = useCallback((text: string) => {
     const host = hostRef.current!
@@ -245,38 +247,38 @@ export function TopAiCommandBar({
   const defaultRight = Math.min(inspectorReserve, Math.max(16, stageW - (session.collapsed ? 260 : defaultW) - 16))
 
   const targetText = selectedCount > 1
-    ? `TOP · ${subblockCount}blk (${selectedCount}개 선택)`
+    ? t('TOP · {{subblockCount}}blk ({{count}}개 선택)', { subblockCount, count: selectedCount })
     : `TOP · ${subblockCount}blk${selectedInst ? ` (${selectedInst})` : ''}`
 
   return (
     <AiCommandBarShell<TopFloorplanAction, TopAiPlanEnvelope, TopFloorplanQuery, TopQueryResultEntry>
       storageKey={session.storageKey}
       workspaceMode="top_planner"
-      ariaLabel="TOP Floorplan AI 자연어 커맨드 바"
+      ariaLabel={t('TOP Floorplan AI 자연어 커맨드 바')}
       titleText="TOP AI"
-      oaTooltip="사내 OA AI 모델 연결됨 (TOP Planning 전용 컴팩트 프롬프트)"
-      localTooltip="로컬 TOP 규칙·진단 엔진 동작 중"
-      sourceGroupAriaLabel="TOP AI 실행 모드"
-      localFastPathTitle="단순 TOP 명령은 로컬에서 0ms 즉시 실행하고, 복합/애매한 명령만 OA AI로 보냅니다"
-      quickChipsAriaLabel="TOP 빠른 예시 명령"
-      feedAriaLabel="TOP AI 커맨드 실행 로그"
-      inputAriaLabel="TOP Floorplan AI 명령 입력"
-      placeholder="TOP 명령 입력 (예: 전체 진단해줘 · GPU 우상단 L자 깎아줘 · Enter 실행)"
-      clarifyPlaceholder="역질문 답변 입력 (번호 또는 자유 텍스트) · Enter"
-      emptyHint={<>TOP Planning 자연어 명령을 입력하세요. (예: <code>전체 진단해줘</code>, <code>GPU 우상단 L자 깎아줘</code>)</>}
-      emptySubHint={<>내부 고정 매크로는 리사이즈·L자 깎기 시 자동 보호되며 모든 편집은 Undo 가능합니다. (<code>/help</code>)</>}
-      hideLabel="TOP AI 커맨드 바 접기"
-      hideTitle="접기 (Ctrl+K로 다시 열기)"
-      expandLabel="TOP AI 커맨드 바 펼치기"
-      expandTitle="펼치기 (Ctrl+K · 드래그로 이동)"
-      resetLabel="TOP AI 커맨드 바 위치·크기 초기화"
-      preparingLabel0="TOP 계획 상태와 명령을 분석 중…"
-      preparingLabelNext="TOP 조회 결과 반영 후 다음 계획 생각 중…"
-      queryingLabel={n => `TOP 로컬 진단 조회 중… (${n}건)`}
-      applyingLabel={n => `TOP 계획에 액션 적용 중… (${n}건)`}
-      fallbackAltLabel="로컬 엔진으로 진단 (/diagnose)"
+      oaTooltip={t('사내 OA AI 모델 연결됨 (TOP Planning 전용 컴팩트 프롬프트)')}
+      localTooltip={t('로컬 TOP 규칙·진단 엔진 동작 중')}
+      sourceGroupAriaLabel={t('TOP AI 실행 모드')}
+      localFastPathTitle={t('단순 TOP 명령은 로컬에서 0ms 즉시 실행하고, 복합/애매한 명령만 OA AI로 보냅니다')}
+      quickChipsAriaLabel={t('TOP 빠른 예시 명령')}
+      feedAriaLabel={t('TOP AI 커맨드 실행 로그')}
+      inputAriaLabel={t('TOP Floorplan AI 명령 입력')}
+      placeholder={t('TOP 명령 입력 (예: 전체 진단해줘 · GPU 우상단 L자 깎아줘 · Enter 실행)')}
+      clarifyPlaceholder={t('역질문 답변 입력 (번호 또는 자유 텍스트) · Enter')}
+      emptyHint={<>{t('TOP Planning 자연어 명령을 입력하세요. (예:')} <code>{t('전체 진단해줘')}</code>, <code>{t('GPU 우상단 L자 깎아줘')}</code>)</>}
+      emptySubHint={<>{t('내부 고정 매크로는 리사이즈·L자 깎기 시 자동 보호되며 모든 편집은 Undo 가능합니다. (')}<code>/help</code>)</>}
+      hideLabel={t('TOP AI 커맨드 바 접기')}
+      hideTitle={t('접기 (Ctrl+K로 다시 열기)')}
+      expandLabel={t('TOP AI 커맨드 바 펼치기')}
+      expandTitle={t('펼치기 (Ctrl+K · 드래그로 이동)')}
+      resetLabel={t('TOP AI 커맨드 바 위치·크기 초기화')}
+      preparingLabel0={t('TOP 계획 상태와 명령을 분석 중…')}
+      preparingLabelNext={t('TOP 조회 결과 반영 후 다음 계획 생각 중…')}
+      queryingLabel={n => t('TOP 로컬 진단 조회 중… ({{count}}건)', { count: n })}
+      applyingLabel={n => t('TOP 계획에 액션 적용 중… ({{count}}건)', { count: n })}
+      fallbackAltLabel={t('로컬 엔진으로 진단 (/diagnose)')}
       fallbackAltPrompt="/diagnose"
-      localFallbackNotice={errMsg => `OA AI 서버 불안정(${errMsg})으로 로컬 TOP 엔진으로 자동 전환해 실행했습니다.`}
+      localFallbackNotice={errMsg => t('OA AI 서버 불안정({{errMsg}})으로 로컬 TOP 엔진으로 자동 전환해 실행했습니다.', { errMsg })}
       maxHistoryTurns={8}
       stageRef={workspaceRef}
       stageSize={{ w: stageW, h: stageH }}
@@ -296,10 +298,10 @@ export function TopAiCommandBar({
       targetBadge={<span className="fp-ai-target-pill">{targetText}</span>}
       quickPrompts={quickPrompts}
       canUndo={canUndo}
-      undoTitle="TOP 편집 실행 취소 (Undo)"
+      undoTitle={t('TOP 편집 실행 취소 (Undo)')}
       onUndo={onUndo}
       canRedo={canRedo}
-      redoTitle="TOP 편집 다시 실행 (Redo)"
+      redoTitle={t('TOP 편집 다시 실행 (Redo)')}
       onRedo={onRedo}
       isDeterministicLocalInput={isDeterministicLocalInput}
       hasHost={session.hasHost}

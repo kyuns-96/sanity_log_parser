@@ -17,6 +17,7 @@ import type {
   TopVisioPageSize,
   TopVisioScaleMode,
 } from './topVisio'
+import i18n from '@/lib/i18n'
 
 export const TOP_COMMAND_SCHEMA_VERSION = aiCommandCatalog.schemaVersions.top as 'design_atlas.top_ai_command.v1'
 
@@ -177,11 +178,11 @@ const VALID_PROTOCOLS = new Set<string>(['ALL', 'AHB', 'AXI', 'APB', 'DATA', 'CL
 const VALID_TABS = new Set<string>(['subblocks', 'buses', 'summary'])
 const VALID_TOP_TOOLS = new Set<string>(['inspect', 'place', 'polygon', 'bus', 'ruler'])
 const TOP_TOOL_LABEL: Record<TopCanvasTool, string> = {
-  inspect: '선택',
-  place: '배치',
-  polygon: '폴리곤',
-  bus: '버스',
-  ruler: '자',
+  get inspect() { return i18n.t('선택') },
+  get place() { return i18n.t('배치') },
+  get polygon() { return i18n.t('폴리곤') },
+  get bus() { return i18n.t('버스') },
+  get ruler() { return i18n.t('자') },
 }
 const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'macro', 'real_db', 'blackbox', 'clear'])
 const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels', 'macroLabels', 'pads', 'drawing', 'leafNames'])
@@ -193,16 +194,16 @@ const VALID_VISIO_ORIENTATIONS = new Set<string>(['landscape', 'portrait'])
 const VALID_VISIO_SCALE_MODES = new Set<string>(['paper_fit', 'visio_mm', 'visio_um'])
 const VALID_VISIO_APPLY_MODES = new Set<string>(['replace', 'merge'])
 const DRAWING_OP_LABEL: Record<DrawingCommand['op'], string> = {
-  open: '열기',
-  close: '닫기',
-  accept: '추정 모두 확정',
-  assign: '도형 지정',
-  size: '실제 크기',
-  move_die: 'Die 위치',
-  show_hidden: '꺼 둔 레이어 보이기',
-  undo: '되돌리기',
-  page: '페이지 전환',
-  apply: 'TOP 계획에 적용',
+  get open() { return i18n.t('열기') },
+  get close() { return i18n.t('닫기') },
+  get accept() { return i18n.t('추정 모두 확정') },
+  get assign() { return i18n.t('도형 지정') },
+  get size() { return i18n.t('실제 크기') },
+  get move_die() { return i18n.t('Die 위치') },
+  get show_hidden() { return i18n.t('꺼 둔 레이어 보이기') },
+  get undo() { return i18n.t('되돌리기') },
+  get page() { return i18n.t('페이지 전환') },
+  get apply() { return i18n.t('TOP 계획에 적용') },
 }
 const VALID_UNSUP_REASONS = new Set<string>([
   'capability_not_supported',
@@ -231,51 +232,51 @@ export function classifyTopActionRisk(action: TopFloorplanAction): ActionRiskTie
 
 export function describeTopActionShort(action: TopFloorplanAction): string {
   switch (action.type) {
-    case 'top.select_block': return `블록 선택 (${action.inst})`
-    case 'top.select_blocks': return action.filter ? `블록 다중 선택 (${action.filter})` : `블록 다중 선택 (${action.targets?.length ?? 0}개)`
-    case 'top.focus_point': return `좌표 포커스 (${Math.round(action.x)}, ${Math.round(action.y)})`
+    case 'top.select_block': return i18n.t('블록 선택 ({{inst}})', { inst: action.inst })
+    case 'top.select_blocks': return action.filter ? i18n.t('블록 다중 선택 ({{filter}})', { filter: action.filter }) : i18n.t('블록 다중 선택 ({{count}}개)', { count: action.targets?.length ?? 0 })
+    case 'top.focus_point': return i18n.t('좌표 포커스 ({{action}}, {{action2}})', { action: Math.round(action.x), action2: Math.round(action.y) })
     case 'top.set_view': {
       const parts: string[] = []
-      if (action.tool) parts.push(`도구=${TOP_TOOL_LABEL[action.tool]}`)
-      if (action.layers) parts.push('레이어')
-      if (action.snapEnabled !== undefined) parts.push(`스냅 ${action.snapEnabled ? 'ON' : 'OFF'}`)
-      if (action.snapGridUm !== undefined) parts.push(`그리드 ${action.snapGridUm}µm`)
-      if (action.fit) parts.push('맞춤')
-      if (action.fullscreen !== undefined) parts.push(`전체화면 ${action.fullscreen ? 'ON' : 'OFF'}`)
-      return `TOP 보기 설정 (${parts.join(' · ') || '갱신'})`
+      if (action.tool) parts.push(i18n.t('도구={{topToolLabel}}', { topToolLabel: TOP_TOOL_LABEL[action.tool] }))
+      if (action.layers) parts.push(i18n.t('레이어'))
+      if (action.snapEnabled !== undefined) parts.push(i18n.t('스냅 {{snapEnabled}}', { snapEnabled: action.snapEnabled ? 'ON' : 'OFF' }))
+      if (action.snapGridUm !== undefined) parts.push(i18n.t('그리드 {{snapGridUm}}µm', { snapGridUm: action.snapGridUm }))
+      if (action.fit) parts.push(i18n.t('맞춤'))
+      if (action.fullscreen !== undefined) parts.push(i18n.t('전체화면 {{fullscreen}}', { fullscreen: action.fullscreen ? 'ON' : 'OFF' }))
+      return i18n.t('TOP 보기 설정 ({{parts}})', { parts: parts.join(' · ') || i18n.t('갱신') })
     }
-    case 'top.measure': return action.op === 'clear' ? 'TOP 거리 자 모두 지우기' : `TOP 거리 측정 (${Math.round(action.x1 ?? 0)},${Math.round(action.y1 ?? 0)}→${Math.round(action.x2 ?? 0)},${Math.round(action.y2 ?? 0)})`
-    case 'top.set_protocol_filter': return `버스 필터 (${action.protocol})`
-    case 'top.set_focus_connected': return `연결 버스만 보기 ${action.enabled ? 'ON' : 'OFF'}`
-    case 'top.set_inspector_tab': return `인스펙터 탭 (${action.tab})`
-    case 'top.select_saved_plan': return `저장 계획 불러오기 (${action.planTitle || action.planId || ''})`
-    case 'top.export_visio': return action.openDialog ? 'Visio(.vsdx) 내보내기 옵션 열기' : `Visio(.vsdx) 내보내기${action.pageSize ? ` (${action.pageSize})` : ''}`
-    case 'top.open_visio_import': return `Visio(.vsdx) 가져오기 창 열기${action.applyMode === 'merge' ? ' (병합 모드)' : ''}`
-    case 'top.set_die': return `Die 설정 (${action.widthUm ?? '-'}×${action.heightUm ?? '-'}µm)`
-    case 'top.create_blank_plan': return `백지 TOP 생성 (${action.widthUm}×${action.heightUm}µm)`
-    case 'top.reset_from_base_def': return '기준 TOP DEF로 초기화'
-    case 'top.add_blackbox': return `블랙박스 추가 (${action.inst} ${action.widthUm}×${action.heightUm}µm)`
-    case 'top.remove_block': return `블록 삭제 (${action.inst})`
-    case 'top.move_block': return `블록 이동 (${action.inst})`
-    case 'top.resize_block': return `블록 크기 변경 (${action.inst})`
-    case 'top.autofit_block': return `Util 자동 맞춤 (${action.inst}${action.targetUtilPct ? ` ${action.targetUtilPct}%` : ''})`
-    case 'top.orient_block': return `블록 방향 (${action.inst} · ${action.orient || action.op})`
-    case 'top.toggle_lock': return `블록 잠금 (${action.inst})`
-    case 'top.carve_l_notch': return action.resetToRect ? `사각형 복원 (${action.inst})` : `L자 깎기 (${action.inst} · ${(action.corner || 'ne').toUpperCase()})`
-    case 'top.swap_real_db': return `실제 DB 교체 (${action.inst === '*' ? '전체' : action.inst}${action.blockName ? ` ← ${action.blockName}` : ''})`
-    case 'top.switch_to_blackbox': return `Black-box 전환 (${action.inst === '*' ? '전체' : action.inst})`
-    case 'top.add_bus_link': return `버스 추가 (${action.srcInst}→${action.dstInst} ${action.busName})`
-    case 'top.align_blocks': return `블록 정렬 (${action.edge})`
-    case 'top.stack_blocks': return `블록 쌓기 (${action.axis.toUpperCase()}축 ${action.gapUm ?? 20}µm)`
-    case 'top.auto_partition': return `TOP 자동 파티셔닝 · L자 Shaping${action.targetSubblockCount ? ` (${action.targetSubblockCount}블록)` : ''}`
-    case 'top.select_partition_candidate': return `TOP 파티셔닝 후보 전환 (${action.candidateId || `#${action.index}`})`
+    case 'top.measure': return action.op === 'clear' ? i18n.t('TOP 거리 자 모두 지우기') : i18n.t('TOP 거리 측정 ({{action}},{{action2}}→{{action3}},{{action4}})', { action: Math.round(action.x1 ?? 0), action2: Math.round(action.y1 ?? 0), action3: Math.round(action.x2 ?? 0), action4: Math.round(action.y2 ?? 0) })
+    case 'top.set_protocol_filter': return i18n.t('버스 필터 ({{protocol}})', { protocol: action.protocol })
+    case 'top.set_focus_connected': return i18n.t('연결 버스만 보기 {{enabled}}', { enabled: action.enabled ? 'ON' : 'OFF' })
+    case 'top.set_inspector_tab': return i18n.t('인스펙터 탭 ({{tab}})', { tab: action.tab })
+    case 'top.select_saved_plan': return i18n.t('저장 계획 불러오기 ({{planTitle}})', { planTitle: action.planTitle || action.planId || '' })
+    case 'top.export_visio': return action.openDialog ? i18n.t('Visio(.vsdx) 내보내기 옵션 열기') : i18n.t('Visio(.vsdx) 내보내기{{pageSize}}', { pageSize: action.pageSize ? ` (${action.pageSize})` : '' })
+    case 'top.open_visio_import': return i18n.t('Visio(.vsdx) 가져오기 창 열기{{applyMode}}', { applyMode: action.applyMode === 'merge' ? ` ${i18n.t('(병합 모드)')}` : '' })
+    case 'top.set_die': return i18n.t('Die 설정 ({{widthUm}}×{{heightUm}}µm)', { widthUm: action.widthUm ?? '-', heightUm: action.heightUm ?? '-' })
+    case 'top.create_blank_plan': return i18n.t('백지 TOP 생성 ({{widthUm}}×{{heightUm}}µm)', { widthUm: action.widthUm, heightUm: action.heightUm })
+    case 'top.reset_from_base_def': return i18n.t('기준 TOP DEF로 초기화')
+    case 'top.add_blackbox': return i18n.t('블랙박스 추가 ({{inst}} {{widthUm}}×{{heightUm}}µm)', { inst: action.inst, widthUm: action.widthUm, heightUm: action.heightUm })
+    case 'top.remove_block': return i18n.t('블록 삭제 ({{inst}})', { inst: action.inst })
+    case 'top.move_block': return i18n.t('블록 이동 ({{inst}})', { inst: action.inst })
+    case 'top.resize_block': return i18n.t('블록 크기 변경 ({{inst}})', { inst: action.inst })
+    case 'top.autofit_block': return i18n.t('Util 자동 맞춤 ({{inst}}{{targetUtilPct}})', { inst: action.inst, targetUtilPct: action.targetUtilPct ? ` ${action.targetUtilPct}%` : '' })
+    case 'top.orient_block': return i18n.t('블록 방향 ({{inst}} · {{orient}})', { inst: action.inst, orient: action.orient || action.op })
+    case 'top.toggle_lock': return i18n.t('블록 잠금 ({{inst}})', { inst: action.inst })
+    case 'top.carve_l_notch': return action.resetToRect ? i18n.t('사각형 복원 ({{inst}})', { inst: action.inst }) : i18n.t('L자 깎기 ({{inst}} · {{corner}})', { inst: action.inst, corner: (action.corner || 'ne').toUpperCase() })
+    case 'top.swap_real_db': return i18n.t('실제 DB 교체 ({{inst}}{{blockName}})', { inst: action.inst === '*' ? i18n.t('전체') : action.inst, blockName: action.blockName ? ` ← ${action.blockName}` : '' })
+    case 'top.switch_to_blackbox': return i18n.t('Black-box 전환 ({{inst}})', { inst: action.inst === '*' ? i18n.t('전체') : action.inst })
+    case 'top.add_bus_link': return i18n.t('버스 추가 ({{srcInst}}→{{dstInst}} {{busName}})', { srcInst: action.srcInst, dstInst: action.dstInst, busName: action.busName })
+    case 'top.align_blocks': return i18n.t('블록 정렬 ({{edge}})', { edge: action.edge })
+    case 'top.stack_blocks': return i18n.t('블록 쌓기 ({{axis}}축 {{gapUm}}µm)', { axis: action.axis.toUpperCase(), gapUm: action.gapUm ?? 20 })
+    case 'top.auto_partition': return i18n.t('TOP 자동 파티셔닝 · L자 Shaping{{targetSubblockCount}}', { targetSubblockCount: action.targetSubblockCount ? ` ${i18n.t('({{targetSubblockCount}}블록)', { targetSubblockCount: action.targetSubblockCount })}` : '' })
+    case 'top.select_partition_candidate': return i18n.t('TOP 파티셔닝 후보 전환 ({{candidateId}})', { candidateId: action.candidateId || `#${action.index}` })
     case 'top.drawing': {
-      const role = action.role === 'die' ? 'Die 외곽' : action.role === 'none' ? '지정 취소' : action.role && DRAWING_ROLE_LABEL[action.role]
-      const what = action.op === 'assign' ? ` (${action.pattern ?? '같은 모양'} → ${role})` : action.op === 'size' ? ` (${action.pattern ?? 'Die'} ${action.widthUm ?? '-'}×${action.heightUm ?? '-'}µm)` : ''
-      return `도면 정리 · ${DRAWING_OP_LABEL[action.op]}${what}`
+      const role = action.role === 'die' ? i18n.t('Die 외곽') : action.role === 'none' ? i18n.t('지정 취소') : action.role && DRAWING_ROLE_LABEL[action.role]
+      const what = action.op === 'assign' ? ` (${action.pattern ?? i18n.t('같은 모양')} → ${role})` : action.op === 'size' ? ` (${action.pattern ?? 'Die'} ${action.widthUm ?? '-'}×${action.heightUm ?? '-'}µm)` : ''
+      return i18n.t('도면 정리 · {{drawingOpLabel}}{{what}}', { drawingOpLabel: DRAWING_OP_LABEL[action.op], what })
     }
-    case 'top.save_plan': return `TOP 계획 DB 저장${action.title ? ` ("${action.title}")` : ''}`
-    case 'top.delete_plan': return `저장된 TOP 계획 삭제${action.planTitle ? ` ("${action.planTitle}")` : ''}`
+    case 'top.save_plan': return i18n.t('TOP 계획 DB 저장{{title}}', { title: action.title ? ` ("${action.title}")` : '' })
+    case 'top.delete_plan': return i18n.t('저장된 TOP 계획 삭제{{planTitle}}', { planTitle: action.planTitle ? ` ("${action.planTitle}")` : '' })
   }
 }
 
@@ -632,12 +633,12 @@ export function validateTopPlanEnvelope(
   raw: unknown,
 ): { ok: true; envelope: TopAiPlanEnvelope; warnings: string[] } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object') {
-    return { ok: false, error: '응답이 JSON 객체가 아닙니다.' }
+    return { ok: false, error: i18n.t('응답이 JSON 객체가 아닙니다.') }
   }
   const r = raw as Record<string, unknown>
   const mode = cleanStr(r.mode, 32)
   if (mode !== 'execute' && mode !== 'query' && mode !== 'clarify' && mode !== 'unsupported' && mode !== 'reply') {
-    return { ok: false, error: `지원하지 않는 응답 모드: ${String(r.mode)}` }
+    return { ok: false, error: i18n.t('지원하지 않는 응답 모드: {{mode}}', { mode: String(r.mode) }) }
   }
   const reply = cleanStr(r.reply, 2000) || ''
   const warnings: string[] = Array.isArray(r.warnings)
@@ -654,12 +655,12 @@ export function validateTopPlanEnvelope(
       else dropped += 1
     }
     if (actions.length === 0) {
-      return { ok: false, error: '유효한 TOP 액션이 없습니다.' }
+      return { ok: false, error: i18n.t('유효한 TOP 액션이 없습니다.') }
     }
-    if (dropped > 0) warnings.push(`유효하지 않은 액션 ${dropped}건을 제외했습니다.`)
+    if (dropped > 0) warnings.push(i18n.t('유효하지 않은 액션 {{count}}건을 제외했습니다.', { count: dropped }))
     return {
       ok: true,
-      envelope: { mode, reply: reply || `TOP 액션 ${actions.length}건을 실행합니다.`, actions, warnings },
+      envelope: { mode, reply: reply || i18n.t('TOP 액션 {{count}}건을 실행합니다.', { count: actions.length }), actions, warnings },
       warnings,
     }
   }
@@ -672,18 +673,18 @@ export function validateTopPlanEnvelope(
       if (q) queries.push(q)
     }
     if (queries.length === 0) {
-      return { ok: false, error: '유효한 TOP 조회 요청이 없습니다.' }
+      return { ok: false, error: i18n.t('유효한 TOP 조회 요청이 없습니다.') }
     }
     return {
       ok: true,
-      envelope: { mode, reply: reply || `TOP 데이터 조회 ${queries.length}건을 수행합니다.`, queries, warnings },
+      envelope: { mode, reply: reply || i18n.t('TOP 데이터 조회 {{count}}건을 수행합니다.', { count: queries.length }), queries, warnings },
       warnings,
     }
   }
 
   if (mode === 'clarify') {
     const c = (r.clarification && typeof r.clarification === 'object' ? r.clarification : {}) as Record<string, unknown>
-    const question = cleanStr(c.question, 400) || reply || '세부 대상을 선택해 주세요.'
+    const question = cleanStr(c.question, 400) || reply || i18n.t('세부 대상을 선택해 주세요.')
     const reason = c.reason === 'ambiguous_target' || c.reason === 'missing_parameter' || c.reason === 'confirm_scope'
       ? c.reason
       : 'ambiguous_target'
@@ -717,7 +718,7 @@ export function validateTopPlanEnvelope(
     const reason_code = (rc && VALID_UNSUP_REASONS.has(rc)
       ? rc
       : 'capability_not_supported') as FloorplanUnsupportedReasonCode
-    const missing_requirement = cleanStr(u.missing_requirement, 400) || reply || '현재 TOP 워크스페이스에서 지원하지 않는 작업입니다.'
+    const missing_requirement = cleanStr(u.missing_requirement, 400) || reply || i18n.t('현재 TOP 워크스페이스에서 지원하지 않는 작업입니다.')
     const alternatives: FloorplanUnsupportedAlternative[] = []
     if (Array.isArray(u.alternatives)) {
       for (const item of u.alternatives.slice(0, 4)) {
@@ -742,7 +743,7 @@ export function validateTopPlanEnvelope(
 
   return {
     ok: true,
-    envelope: { mode: 'reply', reply: reply || '안내할 내용이 없습니다.', warnings },
+    envelope: { mode: 'reply', reply: reply || i18n.t('안내할 내용이 없습니다.'), warnings },
     warnings,
   }
 }

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { inferModeCorner } from './timingBinaryPack'
 import type { TimingCheckType, TimingPathGroupQor, TimingVersionDetail } from './types'
+import { useTranslation } from 'react-i18next'
 
 function fmtPs(v: number | null | undefined): string {
   if (v === null || v === undefined) return '—'
@@ -50,6 +51,7 @@ export function TimingQorMatrix({
   onSelectScenarioGroup: (scenario: string, checkType: TimingCheckType | 'all', pathGroup: string) => void
   onOpenFloorplan?: (opts?: { scenario?: string; checkType?: TimingCheckType }) => void
 }) {
+  const { t } = useTranslation()
   const [checkFilter, setCheckFilter] = useState<'all' | 'setup' | 'hold'>('all')
   const [scenarioFilter, setScenarioFilter] = useState<string>('ALL')
   const [viewMode, setViewMode] = useState<'matrix' | 'table'>(() => (detail.kpi.scenario_count >= 2 ? 'matrix' : 'table'))
@@ -132,37 +134,37 @@ export function TimingQorMatrix({
           <div>
             <h3>
               {viewMode === 'matrix' && canUseMatrix
-                ? `Mode × Corner 2D QoR 히트맵 매트릭스 (${matrixModel.modes.length} Mode × ${matrixModel.corners.length} Corner)`
-                : '시나리오 · Path Group별 QoR 상세 표'}
+                ? t('Mode × Corner 2D QoR 히트맵 매트릭스 ({{modeCount}} Mode × {{cornerCount}} Corner)', { modeCount: matrixModel.modes.length, cornerCount: matrixModel.corners.length })
+                : t('시나리오 · Path Group별 QoR 상세 표')}
             </h3>
             <p className="tm-muted">
               {viewMode === 'matrix' && canUseMatrix
-                ? '셀을 클릭하면 해당 시나리오의 CAS 청크만 즉시 로드해 위반 엔드포인트와 전체 Clock/Data 경로를 표시합니다.'
-                : '행을 클릭하면 해당 시나리오/그룹의 위반 엔드포인트 테이블로 바로 이동합니다.'}
+                ? t('셀을 클릭하면 해당 시나리오의 CAS 청크만 즉시 로드해 위반 엔드포인트와 전체 Clock/Data 경로를 표시합니다.')
+                : t('행을 클릭하면 해당 시나리오/그룹의 위반 엔드포인트 테이블로 바로 이동합니다.')}
             </p>
           </div>
           <div className="tm-controls">
             {canUseMatrix && (
-              <div className="tm-seg-group" role="group" aria-label="보기 방식">
+              <div className="tm-seg-group" role="group" aria-label={t('보기 방식')}>
                 <button
                   type="button"
                   className={`tm-seg-btn${viewMode === 'matrix' ? ' is-active' : ''}`}
                   onClick={() => setViewMode('matrix')}
                 >
-                  <Grid3x3 size={13} /> 2D 매트릭스
+                  <Grid3x3 size={13} /> {t('2D 매트릭스')}
                 </button>
                 <button
                   type="button"
                   className={`tm-seg-btn${viewMode === 'table' ? ' is-active' : ''}`}
                   onClick={() => setViewMode('table')}
                 >
-                  <Table2 size={13} /> 상세 표
+                  <Table2 size={13} /> {t('상세 표')}
                 </button>
               </div>
             )}
 
             {viewMode === 'matrix' && canUseMatrix ? (
-              <div className="tm-seg-group" role="group" aria-label="매트릭스 지표">
+              <div className="tm-seg-group" role="group" aria-label={t('매트릭스 지표')}>
                 {(['both', 'setup', 'hold'] as const).map(k => (
                   <button
                     key={k}
@@ -176,7 +178,7 @@ export function TimingQorMatrix({
               </div>
             ) : (
               <>
-                <div className="tm-seg-group" role="group" aria-label="체크 타입 필터">
+                <div className="tm-seg-group" role="group" aria-label={t('체크 타입 필터')}>
                   {(['all', 'setup', 'hold'] as const).map(k => (
                     <button
                       key={k}
@@ -184,17 +186,17 @@ export function TimingQorMatrix({
                       className={`tm-seg-btn${checkFilter === k ? ' is-active' : ''}`}
                       onClick={() => setCheckFilter(k)}
                     >
-                      {k === 'all' ? '전체' : k === 'setup' ? 'Setup' : 'Hold'}
+                      {k === 'all' ? t('전체') : k === 'setup' ? 'Setup' : 'Hold'}
                     </button>
                   ))}
                 </div>
                 <select
                   className="tm-select"
-                  aria-label="시나리오 필터"
+                  aria-label={t('시나리오 필터')}
                   value={scenarioFilter}
                   onChange={e => setScenarioFilter(e.target.value)}
                 >
-                  <option value="ALL">전체 시나리오 ({detail.kpi.scenario_count})</option>
+                  <option value="ALL">{t('전체 시나리오 ({{scenarioCount}})', { scenarioCount: detail.kpi.scenario_count })}</option>
                   {detail.kpi.scenarios.map(sc => (
                     <option key={sc} value={sc}>{sc}</option>
                   ))}
@@ -208,7 +210,7 @@ export function TimingQorMatrix({
                 size="sm"
                 onClick={() => onOpenFloorplan({ scenario: scenarioFilter !== 'ALL' ? scenarioFilter : undefined })}
               >
-                <LayoutGrid size={13} /> Floorplan에서 보기
+                <LayoutGrid size={13} /> {t('Floorplan에서 보기')}
               </Button>
             )}
           </div>
@@ -296,8 +298,8 @@ export function TimingQorMatrix({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>시나리오 (Mode × Corner)</TableHead>
-                  <TableHead>체크</TableHead>
+                  <TableHead>{t('시나리오 (Mode × Corner)')}</TableHead>
+                  <TableHead>{t('체크')}</TableHead>
                   <TableHead>Path Group</TableHead>
                   <TableHead className="tm-num">WNS</TableHead>
                   <TableHead className="tm-num">TNS</TableHead>
@@ -335,7 +337,7 @@ export function TimingQorMatrix({
                 })}
                 {filteredQor.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} className="tm-empty-cell">조건에 맞는 QoR 행이 없습니다.</TableCell>
+                    <TableCell colSpan={7} className="tm-empty-cell">{t('조건에 맞는 QoR 행이 없습니다.')}</TableCell>
                   </TableRow>
                 )}
               </TableBody>
@@ -347,7 +349,7 @@ export function TimingQorMatrix({
       <div className="tm-qor-side">
         <div className="tm-card">
           <div className="tm-card-head">
-            <h3><Gauge size={16} /> Slack 분포 히스토그램 ({checkFilter === 'hold' ? 'Hold' : 'Setup'})</h3>
+            <h3><Gauge size={16} /> {t('Slack 분포 히스토그램 ({{checkFilter}})', { checkFilter: checkFilter === 'hold' ? 'Hold' : 'Setup' })}</h3>
           </div>
           <div className="tm-hist-list">
             {histLabels.map((lbl, idx) => {
@@ -373,11 +375,11 @@ export function TimingQorMatrix({
           <div className="tm-card-head">
             <h3>DRV (Max Tran / Cap / Fanout / MPW)</h3>
             <Badge variant={detail.kpi.drv_total_count > 0 ? 'destructive' : 'secondary'}>
-              총 {detail.kpi.drv_total_count.toLocaleString()}건
+              {t('총 {{count}}건', { count: detail.kpi.drv_total_count.toLocaleString() })}
             </Badge>
           </div>
           {detail.drv_rows.length === 0 ? (
-            <p className="tm-muted">업로드된 DRV 요약이 없습니다.</p>
+            <p className="tm-muted">{t('업로드된 DRV 요약이 없습니다.')}</p>
           ) : (
             <div className="tm-drv-list">
               {detail.drv_rows.slice(0, 12).map(drv => (
@@ -392,7 +394,7 @@ export function TimingQorMatrix({
                 </div>
               ))}
               {detail.drv_rows.length > 12 && (
-                <p className="tm-muted tm-xs">외 {detail.drv_rows.length - 12}개 시나리오 DRV 요약 포함</p>
+                <p className="tm-muted tm-xs">{t('외 {{count}}개 시나리오 DRV 요약 포함', { count: detail.drv_rows.length - 12 })}</p>
               )}
             </div>
           )}
@@ -400,7 +402,7 @@ export function TimingQorMatrix({
 
         <div className="tm-card">
           <div className="tm-card-head">
-            <h3>목표 Spec 판정</h3>
+            <h3>{t('목표 Spec 판정')}</h3>
             {detail.spec_eval.status === 'PASS' ? (
               <span className="tm-spec-pass"><CheckCircle2 size={15} /> PASS</span>
             ) : (
@@ -408,14 +410,14 @@ export function TimingQorMatrix({
             )}
           </div>
           {detail.spec_eval.violations.length === 0 ? (
-            <p className="tm-muted">{detail.spec_eval.has_spec ? '모든 설정된 Timing/DRV 목표를 충족합니다.' : '블록 Spec 미설정 상태입니다. 상단 Spec 설정 버튼으로 기준을 등록하세요.'}</p>
+            <p className="tm-muted">{detail.spec_eval.has_spec ? t('모든 설정된 Timing/DRV 목표를 충족합니다.') : t('블록 Spec 미설정 상태입니다. 상단 Spec 설정 버튼으로 기준을 등록하세요.')}</p>
           ) : (
             <ul className="tm-spec-viol-list">
               {detail.spec_eval.violations.map(v => (
                 <li key={v.metric}>
                   <span className="tm-mono">{v.metric}</span>
                   <span>
-                    <b className="tm-val-crit">{v.actual}</b> / 목표 {v.limit} {v.unit}
+                    <b className="tm-val-crit">{v.actual}</b> {t('/ 목표 {{limit}} {{unit}}', { limit: v.limit, unit: v.unit })}
                   </span>
                 </li>
               ))}

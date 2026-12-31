@@ -6,6 +6,8 @@
  * `sanityItemRegistry.ts`가 이름과 영역을 추정해 그대로 표시한다.
  */
 
+import i18n from '@/lib/i18n'
+
 export type SanityDomain = 'CONSTRAINT' | 'POWER' | 'RTL' | 'PHYSICAL' | 'EQUIVALENCE' | 'GENERAL'
 
 export type SanityItemDefinition = {
@@ -23,19 +25,19 @@ export type SanityItemDefinition = {
 }
 
 export const SANITY_ITEM_DEFINITIONS: readonly SanityItemDefinition[] = [
-  { id: 'gca_constraints', aliases: ['gca'], title: 'GCA 제약조건 검사', shortTitle: 'GCA', domain: 'CONSTRAINT', families: ['GCA'], expected: true },
+  { id: 'gca_constraints', aliases: ['gca'], get title() { return i18n.t('GCA 제약조건 검사') }, shortTitle: 'GCA', domain: 'CONSTRAINT', families: ['GCA'], expected: true },
   // 공개 합성 parser와 데모 자료가 만드는 항목. 운영에서 받기 시작하면 expected를 켠다.
-  { id: 'vclp_low_power', aliases: ['vclp'], title: 'VC LP 저전력 검사', shortTitle: 'VC LP', domain: 'POWER', families: ['VCLP'] },
-  { id: 'spyglass_lint', title: 'SpyGlass Lint 검사', shortTitle: 'SG Lint', domain: 'RTL', families: ['SPYGLASS'] },
+  { id: 'vclp_low_power', aliases: ['vclp'], get title() { return i18n.t('VC LP 저전력 검사') }, shortTitle: 'VC LP', domain: 'POWER', families: ['VCLP'] },
+  { id: 'spyglass_lint', get title() { return i18n.t('SpyGlass Lint 검사') }, shortTitle: 'SG Lint', domain: 'RTL', families: ['SPYGLASS'] },
 ]
 
 export const SANITY_DOMAIN_META: Record<SanityDomain, { id: SanityDomain; label: string; shortLabel: string; order: number }> = {
-  CONSTRAINT: { id: 'CONSTRAINT', label: '제약 · 타이밍', shortLabel: 'Timing/SDC', order: 1 },
-  POWER: { id: 'POWER', label: '저전력 · 전력', shortLabel: 'Low Power', order: 2 },
+  CONSTRAINT: { id: 'CONSTRAINT', get label() { return i18n.t('제약 · 타이밍') }, shortLabel: 'Timing/SDC', order: 1 },
+  POWER: { id: 'POWER', get label() { return i18n.t('저전력 · 전력') }, shortLabel: 'Low Power', order: 2 },
   RTL: { id: 'RTL', label: 'RTL · Lint · CDC', shortLabel: 'Lint/CDC', order: 3 },
-  PHYSICAL: { id: 'PHYSICAL', label: '물리 검증 · PV', shortLabel: 'Physical', order: 4 },
-  EQUIVALENCE: { id: 'EQUIVALENCE', label: '등가성 · 형식검증', shortLabel: 'Formal/LEC', order: 5 },
-  GENERAL: { id: 'GENERAL', label: '기타 Sanity', shortLabel: 'Sanity', order: 6 },
+  PHYSICAL: { id: 'PHYSICAL', get label() { return i18n.t('물리 검증 · PV') }, shortLabel: 'Physical', order: 4 },
+  EQUIVALENCE: { id: 'EQUIVALENCE', get label() { return i18n.t('등가성 · 형식검증') }, shortLabel: 'Formal/LEC', order: 5 },
+  GENERAL: { id: 'GENERAL', get label() { return i18n.t('기타 Sanity') }, shortLabel: 'Sanity', order: 6 },
 }
 
 /** 도구 family 표시 이름. 등록하지 않은 family는 받은 값을 그대로 표시한다. */

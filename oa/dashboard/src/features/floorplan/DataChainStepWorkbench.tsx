@@ -38,6 +38,8 @@ import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleC
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
 import { MermaidDataPathPanel } from './MermaidDataPathPanel'
 import { buildDataFlowStepPlan, parseMermaidDataPath, subgraphGroups, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from './mermaidDataPath'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 interface DataChainStepWorkbenchProps {
   scene: FloorplanScene | null
@@ -122,6 +124,7 @@ export function DataChainStepWorkbench({
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
 }: DataChainStepWorkbenchProps) {
+  const { t } = useTranslation()
   const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
   const [mermaidEditorOpen, setMermaidEditorOpen] = useState(false)
   const [draftGroups, setDraftGroups] = useState<DraftGroup[]>([])
@@ -172,7 +175,7 @@ export function DataChainStepWorkbench({
         if (!g) {
           g = {
             id: l.groupId,
-            name: l.groupName || '그룹',
+            name: l.groupName || t('그룹'),
             color: l.color,
             members: [],
             isDraftOnly: false,
@@ -198,7 +201,7 @@ export function DataChainStepWorkbench({
       ungrouped: singles,
       layerByPath: byPath,
     }
-  }, [moduleLayers, draftGroups])
+  }, [moduleLayers, draftGroups, t])
 
   const activeGroup = useMemo(
     () => (activeGroupId ? groups.find(g => g.id === activeGroupId) || null : null),
@@ -527,7 +530,7 @@ export function DataChainStepWorkbench({
       allEdges: flowEdges,
       allGroupIds: groups.map(g => g.id),
     }).nodeOrderByGroupId
-  }, [flowEdges, groups])
+  }, [flowEdges, groups, t])
   const displayGroups = useMemo(() => {
     if (!flowTopoOrder) return groups
     return [...groups].sort((a, b) => (flowTopoOrder.get(a.id) ?? 9999) - (flowTopoOrder.get(b.id) ?? 9999))
@@ -535,7 +538,7 @@ export function DataChainStepWorkbench({
   // Blocks of one Mermaid subgraph are one row of the list, at the place of the first of them.
   const subgraphs = useMemo(
     () => (flowEdges.length && mermaidSource ? subgraphGroups(parseMermaidDataPath(mermaidSource)) : []),
-    [flowEdges.length, mermaidSource],
+    [flowEdges.length, mermaidSource, t],
   )
   const listRows = useMemo(() => {
     const rows: { key: string; title: string | null; items: DerivedGroup[] }[] = []
@@ -571,14 +574,14 @@ export function DataChainStepWorkbench({
             type="button"
             className="fp-dc-swatch-btn"
             style={{ background: grp.color }}
-            title="색상 변경"
-            aria-label={`${grp.name} 색상 변경`}
+            title={t('색상 변경')}
+            aria-label={t('{{name}} 색상 변경', { name: grp.name })}
             disabled={!canWrite}
             onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
           />
           <span
             className="fp-dc-order"
-            title={flowTopoOrder ? 'Mermaid Data-path 흐름 순서 번호' : 'Data Path 화살표 순서'}
+            title={flowTopoOrder ? t('Mermaid Data-path 흐름 순서 번호') : t('Data Path 화살표 순서')}
           >
             {orderNum}
           </span>
@@ -587,8 +590,8 @@ export function DataChainStepWorkbench({
               <button
                 type="button"
                 disabled={!canMoveUp}
-                title="순서 위로 (Data Path 앞 단계로)"
-                aria-label={`${grp.name} 순서 위로`}
+                title={t('순서 위로 (Data Path 앞 단계로)')}
+                aria-label={t('{{name}} 순서 위로', { name: grp.name })}
                 onClick={() => moveGroupOrder(grp.id, -1)}
               >
                 <ArrowUp size={9} aria-hidden="true" />
@@ -596,8 +599,8 @@ export function DataChainStepWorkbench({
               <button
                 type="button"
                 disabled={!canMoveDown}
-                title="순서 아래로 (Data Path 다음 단계로)"
-                aria-label={`${grp.name} 순서 아래로`}
+                title={t('순서 아래로 (Data Path 다음 단계로)')}
+                aria-label={t('{{name}} 순서 아래로', { name: grp.name })}
                 onClick={() => moveGroupOrder(grp.id, 1)}
               >
                 <ArrowDown size={9} aria-hidden="true" />
@@ -609,7 +612,7 @@ export function DataChainStepWorkbench({
               className="fp-dc-rename-input"
               autoFocus
               maxLength={40}
-              aria-label="그룹 이름 편집"
+              aria-label={t('그룹 이름 편집')}
               value={editingGroup.name}
               onFocus={e => e.currentTarget.select()}
               onChange={e => setEditingGroup({ id: grp.id, name: e.target.value })}
@@ -624,7 +627,7 @@ export function DataChainStepWorkbench({
               type="button"
               className="fp-dc-name-btn"
               disabled={!canWrite}
-              title="클릭하여 그룹 이름 변경"
+              title={t('클릭하여 그룹 이름 변경')}
               onClick={() => setEditingGroup({ id: grp.id, name: grp.name })}
             >
               <strong>{grp.name}</strong>
@@ -636,7 +639,7 @@ export function DataChainStepWorkbench({
               type="button"
               className={`fp-dc-expand-cnt${isExpanded ? ' is-open' : ''}`}
               aria-expanded={isExpanded}
-              title={isExpanded ? '포함 목록 접기' : '포함된 항목 목록 보기'}
+              title={isExpanded ? t('포함 목록 접기') : t('포함된 항목 목록 보기')}
               onClick={() => toggleGroupExpanded(grp.id)}
             >
               <span>{grp.members.length}</span>
@@ -648,10 +651,10 @@ export function DataChainStepWorkbench({
             <button
               type="button"
               className={`fp-dc-brush-pill${isTarget ? ' is-active' : ''}`}
-              title={isTarget ? '담기 모드 종료' : '아래 검색/목록 클릭 시 이 그룹에 바로 추가'}
+              title={isTarget ? t('담기 모드 종료') : t('아래 검색/목록 클릭 시 이 그룹에 바로 추가')}
               onClick={() => setActiveGroupId(isTarget ? null : grp.id)}
             >
-              <StableLabel reserve="담기 중">{isTarget ? '담기 중' : '담기'}</StableLabel>
+              <StableLabel reserve={t('담기 중')}>{isTarget ? t('담기 중') : t('담기')}</StableLabel>
             </button>
           )}
 
@@ -660,7 +663,7 @@ export function DataChainStepWorkbench({
               <button
                 type="button"
                 className="fp-dc-mini-add"
-                title="도면에서 선택한 Memory/Macro를 이 그룹에 추가"
+                title={t('도면에서 선택한 Memory/Macro를 이 그룹에 추가')}
                 onClick={() => addCanvasSelectionToGroup(grp)}
               >
                 +{canvasSelectedMacros.length}
@@ -670,8 +673,8 @@ export function DataChainStepWorkbench({
               <button
                 type="button"
                 className={`fp-dc-icon${isFocused ? ' is-on' : ''}`}
-                title={isFocused ? '단독 강조 해제' : '이 그룹만 도면에서 강조'}
-                aria-label={`${grp.name} 도면 강조`}
+                title={isFocused ? t('단독 강조 해제') : t('이 그룹만 도면에서 강조')}
+                aria-label={t('{{name}} 도면 강조', { name: grp.name })}
                 onClick={() => onFocusModule(isFocused ? '' : focusKey)}
               >
                 <Crosshair size={12} />
@@ -681,8 +684,8 @@ export function DataChainStepWorkbench({
               <button
                 type="button"
                 className="fp-dc-icon"
-                title="그룹 해제 (개별 색칠로 분리)"
-                aria-label={`${grp.name} 그룹 해제`}
+                title={t('그룹 해제 (개별 색칠로 분리)')}
+                aria-label={t('{{name}} 그룹 해제', { name: grp.name })}
                 onClick={() => ungroupMembers(grp.id)}
               >
                 <Ungroup size={11} />
@@ -692,8 +695,8 @@ export function DataChainStepWorkbench({
               <button
                 type="button"
                 className="fp-dc-icon is-danger"
-                title="그룹 삭제"
-                aria-label={`${grp.name} 삭제`}
+                title={t('그룹 삭제')}
+                aria-label={t('{{label}} 삭제', { label: grp.name })}
                 onClick={() => deleteGroup(grp.id)}
               >
                 <Trash2 size={11} />
@@ -703,14 +706,14 @@ export function DataChainStepWorkbench({
         </div>
 
         {showPalette && canWrite && (
-          <div className="fp-dc-palette" role="group" aria-label="그룹 색상 선택">
+          <div className="fp-dc-palette" role="group" aria-label={t('그룹 색상 선택')}>
             {MODULE_PALETTE.map(c => (
               <button
                 key={c}
                 type="button"
                 className={`fp-dc-pal-dot${c === grp.color ? ' is-active' : ''}`}
                 style={{ background: c }}
-                aria-label={`색상 ${c}`}
+                aria-label={t('색상 {{value}}', { value: c })}
                 onClick={() => recolorGroups([grp.id], c)}
               />
             ))}
@@ -723,8 +726,8 @@ export function DataChainStepWorkbench({
           return (
           <div className="fp-dc-member-drawer">
             {savedPatterns.length > 0 && (
-              <div className="fp-dc-pattern-strip" title="다른 프로젝트 재활용 시 이 패턴으로 자동 매칭됩니다">
-                <span>재활용 패턴</span>
+              <div className="fp-dc-pattern-strip" title={t('다른 프로젝트 재활용 시 이 패턴으로 자동 매칭됩니다')}>
+                <span>{t('재활용 패턴')}</span>
                 {savedPatterns.map(pat => <code key={pat}>{pat}</code>)}
               </div>
             )}
@@ -732,7 +735,7 @@ export function DataChainStepWorkbench({
               <div
                 key={m.path}
                 className="fp-dc-mdrawer-row"
-                title={`${m.path} — 우클릭: 경로·이름 복사`}
+                title={t('{{path}} — 우클릭: 경로·이름 복사', { path: m.path })}
                 onContextMenu={e =>
                   copyMenu.openMenu(e, {
                     fullPath: m.path,
@@ -750,7 +753,7 @@ export function DataChainStepWorkbench({
                   <button
                     type="button"
                     className="fp-dc-icon"
-                    aria-label={`${m.path} 제거`}
+                    aria-label={t('{{path}} 제거', { path: m.path })}
                     onClick={() => removeMember(m.path)}
                   >
                     <X size={10} />
@@ -764,7 +767,7 @@ export function DataChainStepWorkbench({
                 className="fp-link-btn fp-dc-more-btn"
                 onClick={() => setDrawerRowLimit(n => n + 100)}
               >
-                + {Math.min(100, grp.members.length - drawerRowLimit)}개 더 보기 (총 {grp.members.length}개)
+                {t('+ {{value}}개 더 보기 (총 {{memberCount}}개)', { value: Math.min(100, grp.members.length - drawerRowLimit), memberCount: grp.members.length })}
               </button>
             )}
           </div>
@@ -779,12 +782,12 @@ export function DataChainStepWorkbench({
       {/* Top compact action bar */}
       <div className="fp-dc-head">
         <span className="fp-dc-head-title">
-          색칠 · 그룹
+          {t('색칠 · 그룹')}
           {hasAnyColored && (
             <em className="fp-dc-badge">
-              {groups.length > 0 ? `그룹 ${listRows.length}` : ''}
+              {groups.length > 0 ? t('그룹 {{listRowCount}}', { listRowCount: listRows.length }) : ''}
               {groups.length > 0 && ungrouped.length > 0 ? ' · ' : ''}
-              {ungrouped.length > 0 ? `개별 ${ungrouped.length}` : ''}
+              {ungrouped.length > 0 ? t('개별 {{ungroupedCount}}', { ungroupedCount: ungrouped.length }) : ''}
             </em>
           )}
         </span>
@@ -793,7 +796,7 @@ export function DataChainStepWorkbench({
             <button
               type="button"
               className={`fp-dc-btn${mermaidEditorOpen || flowEdges.length > 0 ? ' is-mmd-on' : ''}`}
-              title="설계팀 Mermaid flowchart로 Sub-block Data-path 자동 배치·화살표 시각화"
+              title={t('설계팀 Mermaid flowchart로 Sub-block Data-path 자동 배치·화살표 시각화')}
               onClick={() => setMermaidEditorOpen(v => !v)}
             >
               <GitFork size={12} aria-hidden="true" />
@@ -802,12 +805,12 @@ export function DataChainStepWorkbench({
           )}
           {canWrite && (
             <button type="button" className="fp-dc-btn is-primary" onClick={createNewGroup}>
-              <FolderPlus size={12} aria-hidden="true" />새 그룹
+              <FolderPlus size={12} aria-hidden="true" />{t('새 그룹')}
             </button>
           )}
           {canWrite && cellPackStore && onToggleAllInstances && (
             <button type="button" className="fp-dc-btn" onClick={() => { setActiveGroupId(null); onToggleAllInstances() }}>
-              <Layers size={12} aria-hidden="true" />전체 색칠
+              <Layers size={12} aria-hidden="true" />{t('전체 색칠')}
             </button>
           )}
           {canWrite && (
@@ -819,7 +822,7 @@ export function DataChainStepWorkbench({
                 clearAll()
                 onClearMermaidDataPath?.({ clearLayers: false })
               }}
-              title="모든 색칠·그룹·Mermaid 경로 해제"
+              title={t('모든 색칠·그룹·Mermaid 경로 해제')}
             >
               <RotateCcw size={11} aria-hidden="true" />
             </button>
@@ -861,26 +864,26 @@ export function DataChainStepWorkbench({
                     type="button"
                     className="fp-dc-swatch-btn"
                     style={{ background: color ?? `conic-gradient(${items.map(g => g.color).join(', ')})` }}
-                    title="subgraph 색상 변경"
-                    aria-label={`${title} subgraph 색상 변경`}
+                    title={t('subgraph 색상 변경')}
+                    aria-label={t('{{title}} subgraph 색상 변경', { title })}
                     disabled={!canWrite}
                     onClick={() => setColorPickerKey(showPalette ? null : key)}
                   />
                   <button type="button" className="fp-dc-subgraph-name" aria-expanded={isOpen} onClick={() => toggleGroupExpanded(key)}>
                     <strong>{title}</strong>
-                    <span>블록 {items.length}</span>
+                    <span>{t('블록 {{itemCount}}', { itemCount: items.length })}</span>
                     {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                   </button>
                 </div>
                 {showPalette && canWrite && (
-                  <div className="fp-dc-palette" role="group" aria-label="subgraph 색상 선택">
+                  <div className="fp-dc-palette" role="group" aria-label={t('subgraph 색상 선택')}>
                     {MODULE_PALETTE.map(c => (
                       <button
                         key={c}
                         type="button"
                         className={`fp-dc-pal-dot${c === color ? ' is-active' : ''}`}
                         style={{ background: c }}
-                        aria-label={`색상 ${c}`}
+                        aria-label={t('색상 {{value}}', { value: c })}
                         onClick={() => recolorGroups(items.map(g => g.id), c)}
                       />
                     ))}
@@ -916,7 +919,7 @@ export function DataChainStepWorkbench({
                           type="checkbox"
                           className="fp-dc-chk"
                           checked={isChecked}
-                          aria-label={`${item.path} 그룹화 선택`}
+                          aria-label={t('{{path}} 그룹화 선택', { path: item.path })}
                           onChange={() => toggleChecked(item.path, Boolean(item.isMacro))}
                         />
                       )}
@@ -924,14 +927,14 @@ export function DataChainStepWorkbench({
                         type="button"
                         className="fp-dc-swatch-btn"
                         style={{ background: item.color }}
-                        title="색상 변경"
+                        title={t('색상 변경')}
                         disabled={!canWrite}
                         onClick={() => setColorPickerKey(showPalette ? null : item.path)}
                       />
                       <button
                         type="button"
                         className="fp-dc-single-name"
-                        title={`${item.path} — 클릭 시 도면에서 단독 강조`}
+                        title={t('{{path}} — 클릭 시 도면에서 단독 강조', { path: item.path })}
                         onClick={() => onFocusModule(isFocused ? '' : fKey)}
                       >
                         {item.isMacro && <em className="fp-dc-mtag">M</em>}
@@ -941,7 +944,7 @@ export function DataChainStepWorkbench({
                         <button
                           type="button"
                           className="fp-dc-icon"
-                          aria-label={`${item.path} 색칠 해제`}
+                          aria-label={t('{{path}} 색칠 해제', { path: item.path })}
                           onClick={() => removeMember(item.path)}
                         >
                           <X size={11} />
@@ -949,14 +952,14 @@ export function DataChainStepWorkbench({
                       )}
                     </div>
                     {showPalette && canWrite && (
-                      <div className="fp-dc-palette" role="group" aria-label="색상 선택">
+                      <div className="fp-dc-palette" role="group" aria-label={t('색상 선택')}>
                         {MODULE_PALETTE.map(c => (
                           <button
                             key={c}
                             type="button"
                             className={`fp-dc-pal-dot${c === item.color ? ' is-active' : ''}`}
                             style={{ background: c }}
-                            aria-label={`색상 ${c}`}
+                            aria-label={t('색상 {{value}}', { value: c })}
                             onClick={() => recolorSingle(item.path, c)}
                           />
                         ))}
@@ -973,7 +976,7 @@ export function DataChainStepWorkbench({
       {/* Multi-select grouping bar */}
       {canWrite && !activeGroup && checkedItems.size > 0 && (
         <div className="fp-dc-batch-bar">
-          <span><b>{checkedItems.size}</b>개 선택</span>
+          <span><Trans t={t} i18nKey="<b>{{checkedItemCount}}</b>개 선택" values={{ checkedItemCount: checkedItems.size }} components={{ b: <b /> }} /></span>
           <div className="fp-dc-actions">
             <button
               type="button"
@@ -981,10 +984,10 @@ export function DataChainStepWorkbench({
               disabled={checkedItems.size < 2}
               onClick={groupCheckedItems}
             >
-              <FolderPlus size={12} aria-hidden="true" />그룹으로 묶기
+              <FolderPlus size={12} aria-hidden="true" />{t('그룹으로 묶기')}
             </button>
             <button type="button" className="fp-dc-btn is-ghost" onClick={() => setCheckedItems(new Map())}>
-              취소
+              {t('취소')}
             </button>
           </div>
         </div>
@@ -993,7 +996,7 @@ export function DataChainStepWorkbench({
       {/* Instance / Memory Picker with Wildcard Search (*pattern*) & Batch Select */}
       <div className="fp-dc-picker-box">
         <div className="fp-dc-picker-bar">
-          <div className="fp-seg is-small" role="tablist" aria-label="배치 대상 선택">
+          <div className="fp-seg is-small" role="tablist" aria-label={t('배치 대상 선택')}>
             <button
               type="button"
               role="tab"
@@ -1012,11 +1015,11 @@ export function DataChainStepWorkbench({
               Memory ({compiledPat ? matchedMacros.length : sortedMacros.length})
             </button>
           </div>
-          <label className="fp-dc-search" title="* 와일드카드 지원 (예: *mem_top_qwe*) · Enter로 일치 항목 일괄 선택">
+          <label className="fp-dc-search" title={t('* 와일드카드 지원 (예: *mem_top_qwe*) · Enter로 일치 항목 일괄 선택')}>
             <Search size={11} aria-hidden="true" />
             <input
               type="text"
-              placeholder="*패턴* 검색…"
+              placeholder={t('*패턴* 검색…')}
               value={query}
               onChange={e => { setQuery(e.target.value); setSearchRowLimit(120) }}
               onKeyDown={e => {
@@ -1030,7 +1033,7 @@ export function DataChainStepWorkbench({
               }}
             />
             {query && (
-              <button type="button" className="fp-dc-clear-q" aria-label="검색어 지우기" onClick={() => setQuery('')}>
+              <button type="button" className="fp-dc-clear-q" aria-label={t('검색어 지우기')} onClick={() => setQuery('')}>
                 <X size={10} />
               </button>
             )}
@@ -1042,10 +1045,10 @@ export function DataChainStepWorkbench({
           <div className="fp-dc-brush-banner" style={{ borderLeftColor: activeGroup.color }}>
             <span>
               <i className="fp-dc-dot" style={{ background: activeGroup.color }} aria-hidden="true" />
-              <b>{activeGroup.name}</b>에 담기
+              <Trans t={t} i18nKey="<b>{{name}}</b>에 담기" values={{ name: activeGroup.name }} components={{ b: <b /> }} />
             </span>
             <button type="button" className="fp-link-btn" onClick={() => setActiveGroupId(null)}>
-              완료
+              {t('완료')}
             </button>
           </div>
         )}
@@ -1053,7 +1056,7 @@ export function DataChainStepWorkbench({
         {/* Wildcard / Search Batch Selection Bar */}
         {compiledPat && activeSearchTargets.length > 0 && canWrite && (
           <div className="fp-dc-search-actions">
-            <span>일치 <b>{activeSearchTargets.length}</b>개</span>
+            <span><Trans t={t} i18nKey="일치 <b>{{activeSearchTargetCount}}</b>개" values={{ activeSearchTargetCount: activeSearchTargets.length }} components={{ b: <b /> }} /></span>
             <div className="fp-dc-actions">
               {activeGroup ? (
                 <button
@@ -1061,7 +1064,7 @@ export function DataChainStepWorkbench({
                   className={`fp-dc-btn${allMatchedInActiveGroup ? '' : ' is-primary'}`}
                   onClick={applySearchToActiveGroup}
                 >
-                  {allMatchedInActiveGroup ? '모두 빼기' : `${activeGroup.name}에 모두 담기`}
+                  {allMatchedInActiveGroup ? t('모두 빼기') : t('{{name}}에 모두 담기', { name: activeGroup.name })}
                 </button>
               ) : (
                 <button
@@ -1069,7 +1072,7 @@ export function DataChainStepWorkbench({
                   className="fp-dc-btn is-primary"
                   onClick={groupSearchMatches}
                 >
-                  <FolderPlus size={11} aria-hidden="true" />일치 {activeSearchTargets.length}개 그룹화
+                  <FolderPlus size={11} aria-hidden="true" />{t('일치 {{count}}개 그룹화', { count: activeSearchTargets.length })}
                 </button>
               )}
             </div>
@@ -1111,7 +1114,7 @@ export function DataChainStepWorkbench({
                       type="checkbox"
                       className="fp-dc-chk"
                       checked={isChecked}
-                      aria-label={`${opts.path} 선택`}
+                      aria-label={t('{{path}} 선택', { path: opts.path })}
                       onChange={() => toggleChecked(opts.path, opts.isMacro)}
                     />
                   )}
@@ -1151,7 +1154,7 @@ export function DataChainStepWorkbench({
               if (compiledPat) {
                 /* Strict Flat Relevance-Sorted Search Results (ZERO non-matching parents, DOM-capped for large chips) */
                 return matchedInstances.length === 0 ? (
-                  <div className="fp-dc-empty">일치하는 Instance가 없습니다.</div>
+                  <div className="fp-dc-empty">{t('일치하는 Instance가 없습니다.')}</div>
                 ) : (
                   <>
                     {matchedInstances.slice(0, searchRowLimit).map(inst =>
@@ -1169,7 +1172,7 @@ export function DataChainStepWorkbench({
                         className="fp-link-btn fp-dc-more-btn"
                         onClick={() => setSearchRowLimit(n => n + 120)}
                       >
-                        + {Math.min(120, matchedInstances.length - searchRowLimit)}개 더 보기 ({searchRowLimit}/{matchedInstances.length})
+                        {t('+ {{count}}개 더 보기 ({{searchRowLimit}}/{{matchedInstanceCount}})', { count: Math.min(120, matchedInstances.length - searchRowLimit), searchRowLimit, matchedInstanceCount: matchedInstances.length })}
                       </button>
                     )}
                   </>
@@ -1184,7 +1187,7 @@ export function DataChainStepWorkbench({
                     <button
                       type="button"
                       className="fp-dc-exp"
-                      aria-label={isExp ? '접기' : '펼치기'}
+                      aria-label={isExp ? i18n.t('접기') : i18n.t('펼치기')}
                       onClick={() => setExpandedPaths(prev => {
                         const next = new Set(prev)
                         if (next.has(t.node.path)) next.delete(t.node.path)
@@ -1213,10 +1216,10 @@ export function DataChainStepWorkbench({
                   )
                 }
                 const nodes = cellPackStore.treeRoots.map(renderNode)
-                return nodes.length ? nodes : <div className="fp-dc-empty">Instance 정보가 없습니다.</div>
+                return nodes.length ? nodes : <div className="fp-dc-empty">{t('Instance 정보가 없습니다.')}</div>
               }
               return allInstances.length === 0 ? (
-                <div className="fp-dc-empty">Instance 정보가 없습니다.</div>
+                <div className="fp-dc-empty">{t('Instance 정보가 없습니다.')}</div>
               ) : (
                 allInstances.map(inst =>
                   renderPickRow({
@@ -1231,7 +1234,7 @@ export function DataChainStepWorkbench({
             }
 
             return matchedMacros.length === 0 ? (
-              <div className="fp-dc-empty">일치하는 Memory · Macro가 없습니다.</div>
+              <div className="fp-dc-empty">{t('일치하는 Memory · Macro가 없습니다.')}</div>
             ) : (
               <>
                 {matchedMacros.slice(0, searchRowLimit).map(({ macro: m }) =>
@@ -1249,7 +1252,7 @@ export function DataChainStepWorkbench({
                     className="fp-link-btn fp-dc-more-btn"
                     onClick={() => setSearchRowLimit(n => n + 120)}
                   >
-                    + {Math.min(120, matchedMacros.length - searchRowLimit)}개 더 보기 ({searchRowLimit}/{matchedMacros.length})
+                    {t('+ {{count}}개 더 보기 ({{searchRowLimit}}/{{matchedInstanceCount}})', { count: Math.min(120, matchedMacros.length - searchRowLimit), searchRowLimit, matchedInstanceCount: matchedMacros.length })}
                   </button>
                 )}
               </>

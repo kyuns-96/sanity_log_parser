@@ -1,6 +1,7 @@
 import { array, format, object, text } from '../api'
 import { Button } from '../components/workspace'
 import { formatSignedPct } from './trackingUtils'
+import { useTranslation } from 'react-i18next'
 
 interface MailSnapshotBodyProps {
   kind: string
@@ -10,6 +11,7 @@ interface MailSnapshotBodyProps {
 }
 
 export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className = '' }: MailSnapshotBodyProps) {
+  const { t } = useTranslation()
   if (kind === 'tracking_top_mail') {
     const carriedRows = array(snapshot.carried_over_blocks).map(object)
     return (
@@ -17,11 +19,11 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
         <table>
           <thead>
             <tr>
-              <th>대상</th>
-              <th>코너 도착</th>
-              <th>분석 완료</th>
-              <th>상태 요약</th>
-              <th>결과</th>
+              <th>{t('대상')}</th>
+              <th>{t('코너 도착')}</th>
+              <th>{t('분석 완료')}</th>
+              <th>{t('상태 요약')}</th>
+              <th>{t('결과')}</th>
             </tr>
           </thead>
           <tbody>
@@ -41,7 +43,7 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
                   <td>
                     {firstComp && text(firstComp.comparison_id) ? (
                       <Button variant="outline" size="sm" onClick={() => onOpenComparison(text(firstComp.comparison_id))}>
-                        비교 열기 →
+                        {t('비교 열기 →')}
                       </Button>
                     ) : <small className="text-muted">—</small>}
                   </td>
@@ -51,7 +53,7 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
             {carriedRows.length > 0 && (
               <>
                 <tr className="tracking-carryover-divider">
-                  <td colSpan={5}>이번 회차 제외 · 이전 NET_VER 유지 (참고 {carriedRows.length}개)</td>
+                  <td colSpan={5}>{t('이번 회차 제외 · 이전 NET_VER 유지 (참고 {{count}}개)', { count: carriedRows.length })}</td>
                 </tr>
                 {carriedRows.map(row => {
                   const firstComp = array(row.corners).map(object).find(c => text(c.comparison_id))
@@ -65,13 +67,13 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
                         </div>
                       </td>
                       <td colSpan={2} className="numeric">
-                        <span className="tracking-skip-pill">{keptVer ? `${keptVer} 유지` : '이력 없음'}</span>
+                        <span className="tracking-skip-pill">{keptVer ? t('{{keptVer}} 유지', { keptVer }) : t('이력 없음')}</span>
                       </td>
-                      <td className="text-muted">{text(row.status_summary) || '이번 회차 제외'}</td>
+                      <td className="text-muted">{text(row.status_summary) || t('이번 회차 제외')}</td>
                       <td>
                         {firstComp && text(firstComp.comparison_id) ? (
                           <Button variant="ghost" size="sm" onClick={() => onOpenComparison(text(firstComp.comparison_id))}>
-                            비교 열기 →
+                            {t('비교 열기 →')}
                           </Button>
                         ) : <small className="text-muted">—</small>}
                       </td>
@@ -91,11 +93,11 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
       <table>
         <thead>
           <tr>
-            <th>코너</th>
+            <th>{t('코너')}</th>
             <th>Logic Area Δ</th>
             <th>Total Power</th>
-            <th>판정 요약</th>
-            <th>결과</th>
+            <th>{t('판정 요약')}</th>
+            <th>{t('결과')}</th>
           </tr>
         </thead>
         <tbody>
@@ -112,11 +114,11 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
                   {text(corner.power_current_mw) ? `${text(corner.power_current_mw)} mW` : '—'}
                   {text(corner.power_delta_pct) ? ` (${formatSignedPct(corner.power_delta_pct)})` : ''}
                 </td>
-                <td>이상 {format(unexp)} · 확인 {format(rev)} · 설명됨 {format(exp)}</td>
+                <td>{t('이상 {{unexp}} · 확인 {{rev}} · 설명됨 {{exp}}', { unexp: format(unexp), rev: format(rev), exp: format(exp) })}</td>
                 <td>
                   {text(corner.comparison_id) ? (
                     <Button variant="outline" size="sm" onClick={() => onOpenComparison(text(corner.comparison_id))}>
-                      비교 열기 →
+                      {t('비교 열기 →')}
                     </Button>
                   ) : <small className="text-muted">—</small>}
                 </td>

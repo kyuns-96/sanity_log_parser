@@ -6,6 +6,7 @@
  * inferred domain, so new reports display without frontend changes.
  */
 import { SANITY_DOMAIN_META, SANITY_ITEM_DEFINITIONS, SANITY_TOOL_FAMILIES, type SanityDomain, type SanityItemDefinition } from './sanityItemDefinitions'
+import i18n from '@/lib/i18n'
 
 export { SANITY_DOMAIN_META, type SanityDomain, type SanityItemDefinition }
 
@@ -46,7 +47,7 @@ const ACRONYMS = new Set([
 
 function humanizeItemId(raw: string): string {
   const trimmed = raw.trim()
-  if (!trimmed) return '항목 미분류'
+  if (!trimmed) return i18n.t('항목 미분류')
   return trimmed
     .split(/[_\-./\s]+/)
     .filter(Boolean)
@@ -73,7 +74,7 @@ function inferDomain(itemId: string, families: string[] = []): SanityDomain {
 }
 
 export function formatFamilyLabel(family?: string | null): string {
-  if (!family) return '도구 미분류'
+  if (!family) return i18n.t('도구 미분류')
   return SANITY_TOOL_FAMILIES[family.trim().toUpperCase()]?.label || family
 }
 
@@ -112,16 +113,16 @@ const TARGET_FIELD_KEYS = [
 const CODE_FIELD_KEYS = ['code', 'rule', 'rule_id', 'check_id', 'check_point', 'tag'] as const
 
 const CONTEXT_FIELD_DEFS: { key: string; label: string }[] = [
-  { key: 'mode', label: '모드' },
-  { key: 'scenario', label: '시나리오' },
-  { key: 'corner', label: '코너' },
-  { key: 'power_domain', label: '전원 도메인' },
-  { key: 'domain', label: '도메인' },
-  { key: 'clock', label: '클럭' },
-  { key: 'layer', label: '레이어' },
-  { key: 'module', label: '모듈' },
-  { key: 'severity', label: '심각도' },
-  { key: 'category', label: '분류' },
+  { key: 'mode', get label() { return i18n.t('모드') } },
+  { key: 'scenario', get label() { return i18n.t('시나리오') } },
+  { key: 'corner', get label() { return i18n.t('코너') } },
+  { key: 'power_domain', get label() { return i18n.t('전원 도메인') } },
+  { key: 'domain', get label() { return i18n.t('도메인') } },
+  { key: 'clock', get label() { return i18n.t('클럭') } },
+  { key: 'layer', get label() { return i18n.t('레이어') } },
+  { key: 'module', get label() { return i18n.t('모듈') } },
+  { key: 'severity', get label() { return i18n.t('심각도') } },
+  { key: 'category', get label() { return i18n.t('분류') } },
 ]
 
 function nonEmptyString(value: unknown): string {
@@ -151,5 +152,5 @@ export function extractRecordContext(fields: Record<string, unknown>): { label: 
     const val = nonEmptyString(fields[def.key])
     if (val) return { label: def.label, value: val }
   }
-  return { label: '컨텍스트', value: '—' }
+  return { label: i18n.t('컨텍스트'), value: '—' }
 }

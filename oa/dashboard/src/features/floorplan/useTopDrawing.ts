@@ -13,6 +13,7 @@ import {
 } from './topDrawing'
 import type { TopFloorplanPlan } from './topFloorplan'
 import { parseTopVisioFile, type AuthRequestFn } from './topVisio'
+import i18n from '@/lib/i18n'
 
 const MAX_UNDO = 60
 
@@ -78,9 +79,9 @@ export function useTopDrawing({ plan, authRequest, areaProjectId, onPlanDrawing,
         start(res.drawing, fileRef.current)
         return true
       }
-      onError?.('이 페이지는 Design Atlas가 내보낸 도면입니다. Visio 가져오기에서 다시 열어 주세요.')
+      onError?.(i18n.t('이 페이지는 Design Atlas가 내보낸 도면입니다. Visio 가져오기에서 다시 열어 주세요.'))
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : '페이지를 읽지 못했습니다.')
+      onError?.(err instanceof Error ? err.message : i18n.t('페이지를 읽지 못했습니다.'))
     } finally {
       setReadingPage(false)
     }
@@ -94,7 +95,7 @@ export function useTopDrawing({ plan, authRequest, areaProjectId, onPlanDrawing,
     const ctrl = new AbortController()
     floorplanRequest<{ drawing: TopDrawing | null }>(authRequest, `/top-plans/${encodeURIComponent(waiting)}/drawing`, undefined, ctrl.signal)
       .then(res => { if (!ctrl.signal.aborted) onPlanDrawing(waiting, res.drawing) })
-      .catch(err => { if (!ctrl.signal.aborted) onError?.(err instanceof Error ? err.message : '원본 도면을 불러오지 못했습니다.') })
+      .catch(err => { if (!ctrl.signal.aborted) onError?.(err instanceof Error ? err.message : i18n.t('원본 도면을 불러오지 못했습니다.')) })
     return () => ctrl.abort()
   }, [waiting, authRequest, onPlanDrawing, onError])
 
@@ -148,21 +149,21 @@ export function useTopDrawing({ plan, authRequest, areaProjectId, onPlanDrawing,
   const run = useCallback(async (cmd: DrawingCommand): Promise<{ ok: boolean; detail: string }> => {
     if (cmd.op === 'close') {
       setOpen(false)
-      return { ok: true, detail: '도면 정리 화면을 닫았습니다.' }
+      return { ok: true, detail: i18n.t('도면 정리 화면을 닫았습니다.') }
     }
     if (!drawingRef.current) show(planDrawing)
     const now = latest()
-    if (!now) return { ok: false, detail: '가져온 Visio 도면이 없습니다. Visio 가져오기에서 파일을 먼저 골라 주세요.' }
+    if (!now) return { ok: false, detail: i18n.t('가져온 Visio 도면이 없습니다. Visio 가져오기에서 파일을 먼저 골라 주세요.') }
     setOpen(true)
     if (cmd.op === 'open') return { ok: true, detail: now.drawing.source }
     if (cmd.op === 'undo') {
-      if (past.length === 0) return { ok: false, detail: '되돌릴 도면 정리가 없습니다.' }
+      if (past.length === 0) return { ok: false, detail: i18n.t('되돌릴 도면 정리가 없습니다.') }
       undo()
-      return { ok: true, detail: '직전 도면 정리를 되돌렸습니다.' }
+      return { ok: true, detail: i18n.t('직전 도면 정리를 되돌렸습니다.') }
     }
     if (cmd.op === 'page') {
       const target = upload?.pages[(cmd.page ?? 0) - 1]
-      if (!target) return { ok: false, detail: upload ? `이 파일은 ${upload.pages.length}쪽입니다.` : '저장된 도면은 쪽을 바꿀 수 없습니다. 파일을 다시 가져와 주세요.' }
+      if (!target) return { ok: false, detail: upload ? i18n.t('이 파일은 {{pageCount}}쪽입니다.', { pageCount: upload.pages.length }) : i18n.t('저장된 도면은 쪽을 바꿀 수 없습니다. 파일을 다시 가져와 주세요.') }
       return { ok: await changePage(target.index), detail: target.name }
     }
     const res = editDrawing(now.drawing, now.state, cmd)

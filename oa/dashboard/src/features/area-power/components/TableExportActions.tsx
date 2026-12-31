@@ -8,6 +8,8 @@ import {
   downloadTableXlsx,
   type ExportTable,
 } from '../tableExport'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 interface TableExportActionsProps {
   disabled?: boolean
@@ -26,8 +28,9 @@ export function TableExportActions({
   rowCount,
   buildCopyTable,
   buildExportTable,
-  ariaLabel = '표 복사 및 내보내기',
+  ariaLabel = i18n.t('표 복사 및 내보내기'),
 }: TableExportActionsProps) {
+  const { t } = useTranslation()
   const [feedback, setFeedback] = useState<{ kind: FeedbackKind; message: string } | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -44,9 +47,9 @@ export function TableExportActions({
     if (!table.rows.length) return
     const ok = await copyTableToClipboard(table)
     if (ok) {
-      flash('copy', `표를 복사했습니다 (${table.rows.length.toLocaleString()}행)`)
+      flash('copy', t('표를 복사했습니다 ({{count}}행)', { count: table.rows.length.toLocaleString() }))
     } else {
-      flash('error', '클립보드 복사 실패 · CSV/Excel 내려받기를 이용하세요.', 6000)
+      flash('error', t('클립보드 복사 실패 · CSV/Excel 내려받기를 이용하세요.'), 6000)
     }
   }
 
@@ -54,14 +57,14 @@ export function TableExportActions({
     const table = (buildExportTable || buildCopyTable)()
     if (!table.rows.length) return
     downloadTableCsv(table)
-    flash('csv', `CSV 파일을 내려받았습니다 (${table.rows.length.toLocaleString()}행)`)
+    flash('csv', t('CSV 파일을 내려받았습니다 ({{count}}행)', { count: table.rows.length.toLocaleString() }))
   }
 
   const handleXlsx = () => {
     const table = (buildExportTable || buildCopyTable)()
     if (!table.rows.length) return
     downloadTableXlsx(table)
-    flash('xlsx', `Excel 파일을 내려받았습니다 (${table.rows.length.toLocaleString()}행)`)
+    flash('xlsx', t('Excel 파일을 내려받았습니다 ({{count}}행)', { count: table.rows.length.toLocaleString() }))
   }
 
   const isDisabled = disabled || rowCount === 0
@@ -74,10 +77,10 @@ export function TableExportActions({
         size="xs"
         disabled={isDisabled}
         onClick={() => void handleCopy()}
-        title="현재 표시된 표를 클립보드에 복사합니다 (Excel · 메일 · Confluence 붙여넣기)"
+        title={t('현재 표시된 표를 클립보드에 복사합니다 (Excel · 메일 · Confluence 붙여넣기)')}
       >
         {feedback?.kind === 'copy' ? <Check size={13} /> : <Copy size={13} />}
-        복사
+        {t('복사')}
       </Button>
       <Button
         type="button"
@@ -85,7 +88,7 @@ export function TableExportActions({
         size="xs"
         disabled={isDisabled}
         onClick={handleCsv}
-        title="현재 표시된 표를 CSV (.csv, UTF-8) 파일로 내려받습니다"
+        title={t('현재 표시된 표를 CSV (.csv, UTF-8) 파일로 내려받습니다')}
       >
         {feedback?.kind === 'csv' ? <Check size={13} /> : <Download size={13} />}
         CSV
@@ -96,7 +99,7 @@ export function TableExportActions({
         size="xs"
         disabled={isDisabled}
         onClick={handleXlsx}
-        title="현재 표시된 표를 Excel (.xlsx) 파일로 내려받습니다"
+        title={t('현재 표시된 표를 Excel (.xlsx) 파일로 내려받습니다')}
       >
         {feedback?.kind === 'xlsx' ? <Check size={13} /> : <FileSpreadsheet size={13} />}
         Excel

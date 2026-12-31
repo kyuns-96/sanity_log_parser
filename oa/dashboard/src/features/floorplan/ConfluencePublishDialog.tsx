@@ -29,6 +29,9 @@ import {
 } from './floorplanApi'
 import type { UserFloorplanBound } from './boundCommands'
 import type { CtsClockSummary } from './ctsPack'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 interface ConfluencePublishDialogProps {
   open: boolean
@@ -129,6 +132,7 @@ export function ConfluencePublishDialog({
   onPreview,
   onPublish,
 }: ConfluencePublishDialogProps) {
+  const { t } = useTranslation()
   const [dialogTab, setDialogTab] = useState<'compose' | 'preview'>('compose')
   const [cfgScope, setCfgScope] = useState<'project' | 'block'>(blockConfluence?.parent_page_id ? 'block' : 'project')
   const activeCfg = cfgScope === 'block' ? (blockConfluence || { space_key: '', parent_page_id: '', raw_url: '' }) : projectConfluence
@@ -199,23 +203,23 @@ export function ConfluencePublishDialog({
     const includedIds = includedIdsOverride ?? new Set(mergedChecklist.filter(r => r.include_in_export !== false).map(r => r.item_id))
     setCapturing(true)
     setError('')
-    setCaptureProgress('백그라운드에서 Floorplan 스크린샷 생성 준비 중…')
+    setCaptureProgress(t('백그라운드에서 Floorplan 스크린샷 생성 준비 중…'))
     try {
       const snaps = await onCaptureAllChecklistViews(includedIds, (done, total, label) => {
         if (!isStale()) {
-          setCaptureProgress(`백그라운드에서 Floorplan 스크린샷 생성 중 (${Math.min(done + 1, total)}/${total}) — ${label}`)
+          setCaptureProgress(t('백그라운드에서 Floorplan 스크린샷 생성 중 ({{done}}/{{total}}) — {{label}}', { done: Math.min(done + 1, total), total, label }))
         }
       }, customViewsOverride, isStale)
       if (!isStale()) {
         setAutoCaptures(snaps)
         if (includedIds.size > 0 && snaps.length === 0) {
-          setError('도면 스크린샷 자동 캡처에 실패했습니다. ‘다시 캡처’를 눌러 재시도해 주세요.')
+          setError(t('도면 스크린샷 자동 캡처에 실패했습니다. ‘다시 캡처’를 눌러 재시도해 주세요.'))
         }
       }
     } catch (err) {
       if (!isStale()) {
         setAutoCaptures([])
-        setError(err instanceof Error ? `스크린샷 캡처 실패: ${err.message}` : '도면 스크린샷 캡처에 실패했습니다.')
+        setError(err instanceof Error ? t('스크린샷 캡처 실패: {{message}}', { message: err.message }) : t('도면 스크린샷 캡처에 실패했습니다.'))
       }
     } finally {
       if (!isStale()) {
@@ -347,7 +351,7 @@ export function ConfluencePublishDialog({
       setError('')
       void onPreview(buildPayload)
         .then(data => { if (!cancelled) setPreview(data) })
-        .catch(err => { if (!cancelled) setError(extractErrorMessage(err, '미리보기 생성 실패')) })
+        .catch(err => { if (!cancelled) setError(extractErrorMessage(err, i18n.t('미리보기 생성 실패'))) })
         .finally(() => { if (!cancelled) setPreviewLoading(false) })
     }, 180)
     return () => {
@@ -372,7 +376,7 @@ export function ConfluencePublishDialog({
       setCopiedXhtml(true)
       window.setTimeout(() => setCopiedXhtml(false), 1800)
     } else {
-      setError('클립보드 복사에 실패했습니다. 단독 HTML 다운로드를 이용하세요.')
+      setError(t('클립보드 복사에 실패했습니다. 단독 HTML 다운로드를 이용하세요.'))
     }
   }
 
@@ -382,13 +386,13 @@ export function ConfluencePublishDialog({
     <Dialog open={open} onOpenChange={v => { if (!busy) onOpenChange(v) }}>
       <DialogContent className="fp-confluence-dialog">
         <DialogHeader>
-          <DialogTitle>Confluence 리뷰 페이지 작성 · 내보내기</DialogTitle>
+          <DialogTitle>{t('Confluence 리뷰 페이지 작성 · 내보내기')}</DialogTitle>
           <DialogDescription>
-            추가한 Floorplan 뷰와 체크리스트 Cell 뷰어 스크린샷이 한눈에 보이도록 구성해 Create-Only(<code>POST</code>) 하위 페이지 또는 단독 HTML로 내보냅니다.
+            <Trans t={t} i18nKey="추가한 Floorplan 뷰와 체크리스트 Cell 뷰어 스크린샷이 한눈에 보이도록 구성해 Create-Only(<code>POST</code>) 하위 페이지 또는 단독 HTML로 내보냅니다." components={{ code: <code /> }} />
           </DialogDescription>
         </DialogHeader>
 
-        <div className="fp-conf-tabs" role="tablist" aria-label="내보내기 보기 전환">
+        <div className="fp-conf-tabs" role="tablist" aria-label={t('내보내기 보기 전환')}>
           <button
             type="button"
             role="tab"
@@ -396,7 +400,7 @@ export function ConfluencePublishDialog({
             className={dialogTab === 'compose' ? 'is-active' : undefined}
             onClick={() => setDialogTab('compose')}
           >
-            <SlidersHorizontal size={13} />작성 확인 · 설정
+            <SlidersHorizontal size={13} />{t('작성 확인 · 설정')}
             <span className="fp-mod-count">{checklistStats.filled}/{checklistStats.total}</span>
           </button>
           <button
@@ -406,8 +410,8 @@ export function ConfluencePublishDialog({
             className={dialogTab === 'preview' ? 'is-active' : undefined}
             onClick={() => setDialogTab('preview')}
           >
-            <Eye size={13} />Confluence 페이지 미리보기
-            {preview && <span className="fp-mod-count">첨부 {preview.attachment_count}장 · {fmtKb(preview.total_attachment_bytes)}</span>}
+            <Eye size={13} />{t('Confluence 페이지 미리보기')}
+            {preview && <span className="fp-mod-count">{t('첨부 {{count}}장 · {{totalAttachmentBytes}}', { count: preview.attachment_count, totalAttachmentBytes: fmtKb(preview.total_attachment_bytes) })}</span>}
           </button>
         </div>
 
@@ -420,24 +424,24 @@ export function ConfluencePublishDialog({
             {/* 1. User-Added Floorplan View Screenshots (Front & Center) */}
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4><Camera size={14} /> 1. 내가 추가한 Floorplan 뷰 스크린샷 ({customViews.length}장)</h4>
+                <h4><Camera size={14} /> {t('1. 내가 추가한 Floorplan 뷰 스크린샷 ({{count}}장)', { count: customViews.length })}</h4>
                 <div className="fp-row-btns">
-                  <div className="fp-scope-switch" role="group" aria-label="스크린샷 배치 레이아웃">
+                  <div className="fp-scope-switch" role="group" aria-label={t('스크린샷 배치 레이아웃')}>
                     <button
                       type="button"
                       className={screenshotLayout === 'grid' ? 'is-on' : ''}
-                      title="2열 그리드로 여러 Floorplan 스크린샷을 한눈에 비교합니다"
+                      title={t('2열 그리드로 여러 Floorplan 스크린샷을 한눈에 비교합니다')}
                       onClick={() => setScreenshotLayout('grid')}
                     >
-                      <LayoutGrid size={11} />한눈에 보기 (2열)
+                      <LayoutGrid size={11} />{t('한눈에 보기 (2열)')}
                     </button>
                     <button
                       type="button"
                       className={screenshotLayout === 'stack' ? 'is-on' : ''}
-                      title="1열 전체 폭으로 크게 표시합니다"
+                      title={t('1열 전체 폭으로 크게 표시합니다')}
                       onClick={() => setScreenshotLayout('stack')}
                     >
-                      <Rows3 size={11} />크게 보기 (1열)
+                      <Rows3 size={11} />{t('크게 보기 (1열)')}
                     </button>
                   </div>
                   {canWrite && customViews.length < 16 && (
@@ -450,7 +454,7 @@ export function ConfluencePublishDialog({
                         if (added) void runBatchCapture(undefined, [...customViews, added])
                       }}
                     >
-                      <Plus size={12} />현재 도면 화면 추가
+                      <Plus size={12} />{t('현재 도면 화면 추가')}
                     </Button>
                   )}
                   <Button
@@ -459,14 +463,14 @@ export function ConfluencePublishDialog({
                     disabled={capturing}
                     onClick={() => void runBatchCapture()}
                   >
-                    <RefreshCw size={12} /><StableLabel reserve="다시 캡처">{capturing ? '캡처 중…' : '다시 캡처'}</StableLabel>
+                    <RefreshCw size={12} /><StableLabel reserve={t('다시 캡처')}>{capturing ? t('캡처 중…') : t('다시 캡처')}</StableLabel>
                   </Button>
                 </div>
               </div>
 
               {customViews.length === 0 ? (
                 <small className="fp-muted-note">
-                  별도로 추가한 Floorplan 뷰가 없습니다. ‘현재 도면 화면 추가’를 누르면 현재 열린 도면(Instance 색칠·확대·AHB 외곽선 포함)이 Confluence 최상단에 스크린샷으로 첨부됩니다.
+                  {t('별도로 추가한 Floorplan 뷰가 없습니다. ‘현재 도면 화면 추가’를 누르면 현재 열린 도면(Instance 색칠·확대·AHB 외곽선 포함)이 Confluence 최상단에 스크린샷으로 첨부됩니다.')}
                 </small>
               ) : (() => {
                 const customSnaps = autoCaptures.filter(s => !s.checklist_item_id)
@@ -478,16 +482,16 @@ export function ConfluencePublishDialog({
                         <div key={cv.id} className="fp-custom-shot-card">
                           <div className="fp-custom-shot-img">
                             {snap ? (
-                              <img src={snap.data_url} alt={cv.caption} title={`${cv.caption} (${fmtKb(snap.byte_length)})`} />
+                              <img src={snap.data_url} alt={cv.caption} title={`${dataText(cv.caption)} (${fmtKb(snap.byte_length)})`} />
                             ) : (
-                              <span className="fp-muted-note"><StableLabel reserve="캡처 중…">{capturing ? '캡처 중…' : '대기 중'}</StableLabel></span>
+                              <span className="fp-muted-note"><StableLabel reserve={t('캡처 중…')}>{capturing ? t('캡처 중…') : t('대기 중')}</StableLabel></span>
                             )}
                           </div>
                           <div className="fp-custom-shot-foot">
                             <input
                               type="text"
                               disabled={!canWrite}
-                              aria-label={`추가 뷰 ${cIdx + 1} 제목`}
+                              aria-label={t('추가 뷰 {{cIdx}} 제목', { cIdx: cIdx + 1 })}
                               value={cv.caption}
                               onChange={e => {
                                 const nextCap = e.target.value
@@ -508,7 +512,7 @@ export function ConfluencePublishDialog({
                               <button
                                 type="button"
                                 className="fp-icon-btn"
-                                aria-label={`추가 뷰 ${cIdx + 1} 삭제`}
+                                aria-label={t('추가 뷰 {{cIdx}} 삭제', { cIdx: cIdx + 1 })}
                                 onClick={() => {
                                   const nextList = customViews.filter(x => x.id !== cv.id)
                                   onRemoveCustomView(cv.id)
@@ -530,23 +534,23 @@ export function ConfluencePublishDialog({
             {/* 2. Checklist Floorplan Screenshots & Comments */}
             <section className="fp-card">
               <div className="fp-card-head">
-                <h4><FileText size={14} /> 2. 체크리스트별 Floorplan 스크린샷 · 판정</h4>
+                <h4><FileText size={14} /> {t('2. 체크리스트별 Floorplan 스크린샷 · 판정')}</h4>
                 <div className="fp-row-btns">
                   <span className="fp-pill is-ok">
-                    총 {autoCaptures.length || (customViews.length + checklistStats.totalViews)}장 자동 생성
+                    {t('총 {{count}}장 자동 생성', { count: autoCaptures.length || (customViews.length + checklistStats.totalViews) })}
                   </span>
                   <span className={`fp-pill ${checklistStats.pending === 0 ? 'is-ok' : 'is-warn'}`}>
                     {checklistStats.pending === 0 ? (
-                      <><CheckCircle2 size={12} />전체 판정 완료</>
+                      <><CheckCircle2 size={12} />{t('전체 판정 완료')}</>
                     ) : (
-                      <>작성 {checklistStats.filled}/{checklistStats.total}</>
+                      <>{t('작성 {{filled}}/{{total}}', { filled: checklistStats.filled, total: checklistStats.total })}</>
                     )}
                   </span>
                 </div>
               </div>
 
               <div className="fp-conf-verdict-row">
-                <span className="fp-sb-label">종합 판정</span>
+                <span className="fp-sb-label">{t('종합 판정')}</span>
                 <div className="fp-verdict-pills is-inline">
                   {(['PENDING', 'PASS', 'WARN', 'ACTION'] as const).map(v => (
                     <button
@@ -556,7 +560,7 @@ export function ConfluencePublishDialog({
                       className={`fp-verdict-btn is-${v.toLowerCase()}${overallVerdict === v ? ' is-active' : ''}`}
                       onClick={() => onOverallVerdictChange(v)}
                     >
-                      {v === 'PENDING' ? '미검토' : v}
+                      {v === 'PENDING' ? t('미검토') : v}
                     </button>
                   ))}
                 </div>
@@ -564,7 +568,7 @@ export function ConfluencePublishDialog({
               <textarea
                 rows={2}
                 disabled={!canWrite}
-                placeholder="Confluence 상단 요약 박스에 들어갈 종합 검토 의견을 작성하세요 (선택)"
+                placeholder={t('Confluence 상단 요약 박스에 들어갈 종합 검토 의견을 작성하세요 (선택)')}
                 value={summaryNote}
                 onChange={e => onSummaryNoteChange(e.target.value)}
               />
@@ -594,16 +598,16 @@ export function ConfluencePublishDialog({
                               }
                             }}
                           />
-                          <strong>{idx + 1}. {item.title}</strong>
+                          <strong>{idx + 1}. {dataText(item.title)}</strong>
                         </label>
                         <div className="fp-row-btns">
-                          <small className="fp-muted-note">뷰 {viewCnt}장</small>
+                          <small className="fp-muted-note">{t('뷰 {{count}}장', { count: viewCnt })}</small>
                           <select
                             value={v}
                             disabled={!canWrite || !included}
                             onChange={e => updateChecklistRow(item, { verdict: e.target.value as ChecklistVerdict['verdict'] })}
                           >
-                            <option value="PENDING">미검토</option>
+                            <option value="PENDING">{t('미검토')}</option>
                             <option value="PASS">PASS</option>
                             <option value="WARN">WARN</option>
                             <option value="ACTION">ACTION</option>
@@ -615,19 +619,19 @@ export function ConfluencePublishDialog({
                         <>
                           {item.id === CMU_CHECKLIST_ITEM_ID && userBounds.length > 0 && (
                             <small className="fp-muted-note">
-                              CMU Command Bound: <strong>{userBounds.length}개</strong> ({userBounds.slice(0, 4).map(b => b.name).join(', ')}{userBounds.length > 4 ? ` 외 ${userBounds.length - 4}개` : ''}) — 요약 표 및 Tcl Command 자동 포함
+                              CMU Command Bound: <strong>{t('{{count}}개', { count: userBounds.length })}</strong> {t('({{userBounds}}{{userBoundCount}}) — 요약 표 및 Tcl Command 자동 포함', { userBounds: userBounds.slice(0, 4).map(b => b.name).join(', '), userBoundCount: userBounds.length > 4 ? ` ${t('외 {{count}}개', { count: userBounds.length - 4 })}` : '' })}
                             </small>
                           )}
                           {item.id === AHB_CHECKLIST_ITEM_ID && (
                             <small className="fp-muted-note">
-                              AHB Access 필요 SRAM Memory List: <strong>{ahbSramList.length}개</strong>
-                              {ahbSramList.length > 0 ? ` (${ahbSramList.slice(0, 4).map(x => x.inst_name).join(', ')}${ahbSramList.length > 4 ? ` 외 ${ahbSramList.length - 4}개` : ''})` : ' — 체크리스트 탭에서 Memory List를 등록하세요'}
+                              {t('AHB Access 필요 SRAM Memory List:')} <strong>{t('{{count}}개', { count: ahbSramList.length })}</strong>
+                              {ahbSramList.length > 0 ? ` (${ahbSramList.slice(0, 4).map(x => x.inst_name).join(', ')}${ahbSramList.length > 4 ? ` ${t('외 {{count}}개', { count: ahbSramList.length - 4 })}` : ''})` : ` ${t('— 체크리스트 탭에서 Memory List를 등록하세요')}`}
                             </small>
                           )}
                           <input
                             type="text"
                             disabled={!canWrite}
-                            placeholder={item.description || '확인 결과 및 근거 입력'}
+                            placeholder={dataText(item.description) || t('확인 결과 및 근거 입력')}
                             value={cur?.comment || ''}
                             onChange={e => updateChecklistRow(item, { comment: e.target.value })}
                           />
@@ -635,13 +639,13 @@ export function ConfluencePublishDialog({
                             <div className="fp-chk-thumbs">
                               {itemSnaps.map(sn => (
                                 <div key={sn.id} className="fp-chk-thumb is-wide">
-                                  <img src={sn.data_url} alt={sn.caption} title={`${sn.caption} (${fmtKb(sn.byte_length)})`} />
+                                  <img src={sn.data_url} alt={sn.caption} title={`${dataText(sn.caption)} (${fmtKb(sn.byte_length)})`} />
                                 </div>
                               ))}
                             </div>
                           ) : (
                             <small className="fp-muted-note">
-                              {capturing ? '스크린샷 생성 중…' : '스크린샷이 아직 생성되지 않았습니다. 상단 ‘다시 캡처’를 눌러 주세요.'}
+                              {capturing ? t('스크린샷 생성 중…') : t('스크린샷이 아직 생성되지 않았습니다. 상단 ‘다시 캡처’를 눌러 주세요.')}
                             </small>
                           )}
                         </>
@@ -652,47 +656,47 @@ export function ConfluencePublishDialog({
               </div>
 
               <div className="fp-dp-row">
-                <input type="text" placeholder="페이지 제목 부가 메모 (선택)" value={titleSuffix} onChange={e => setTitleSuffix(e.target.value)} />
+                <input type="text" placeholder={t('페이지 제목 부가 메모 (선택)')} value={titleSuffix} onChange={e => setTitleSuffix(e.target.value)} />
               </div>
-              {preview && <small className="fp-preview-title">생성될 페이지 제목: <strong>{preview.title}</strong></small>}
+              {preview && <small className="fp-preview-title">{t('생성될 페이지 제목:')} <strong>{preview.title}</strong></small>}
             </section>
 
             {/* Optional Summary Tables (Collapsed & OFF by default — Floorplan screenshots first!) */}
             <details className="fp-card fp-conf-details">
               <summary className="fp-conf-summary">
-                <span><SlidersHorizontal size={13} /> 부가 요약표 · 서버 스냅샷 추가 (선택 · 기본 미포함)</span>
+                <span><SlidersHorizontal size={13} /> {t('부가 요약표 · 서버 스냅샷 추가 (선택 · 기본 미포함)')}</span>
                 <span className="fp-pill">
-                  {[includeOverview, includeBist, includeDatapath, includeInstances, includeCtsSummary, includeStepProgression, includeMetrics, includePins].filter(Boolean).length}개 선택
+                  {t('{{count}}개 선택', { count: [includeOverview, includeBist, includeDatapath, includeInstances, includeCtsSummary, includeStepProgression, includeMetrics, includePins].filter(Boolean).length })}
                 </span>
               </summary>
               <div className="fp-conf-details-body">
                 <div className="fp-tpl-toggle-list">
-                  <label className="fp-tpl-check"><input type="checkbox" checked={includeOverview} onChange={e => setIncludeOverview(e.target.checked)} /><span>서버 렌더링 기본 개요 스냅샷 추가</span></label>
+                  <label className="fp-tpl-check"><input type="checkbox" checked={includeOverview} onChange={e => setIncludeOverview(e.target.checked)} /><span>{t('서버 렌더링 기본 개요 스냅샷 추가')}</span></label>
                   {!isTop && hasBist && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeBist} onChange={e => setIncludeBist(e.target.checked)} /><span>Memory BIST Group 요약표</span></label>
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeBist} onChange={e => setIncludeBist(e.target.checked)} /><span>{t('Memory BIST Group 요약표')}</span></label>
                   )}
                   {hasDatapaths && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeDatapath} onChange={e => setIncludeDatapath(e.target.checked)} /><span>Data-path 경로선 스냅샷</span></label>
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeDatapath} onChange={e => setIncludeDatapath(e.target.checked)} /><span>{t('Data-path 경로선 스냅샷')}</span></label>
                   )}
                   {activeInstancesSummary.length > 0 && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeInstances} onChange={e => setIncludeInstances(e.target.checked)} /><span>표시 Instance 배치 요약표 ({activeInstancesSummary.length}개)</span></label>
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeInstances} onChange={e => setIncludeInstances(e.target.checked)} /><span>{t('표시 Instance 배치 요약표 ({{count}}개)', { count: activeInstancesSummary.length })}</span></label>
                   )}
                   {ctsClocksSummary.length > 0 && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeCtsSummary} onChange={e => setIncludeCtsSummary(e.target.checked)} /><span>CTS · Clock Tree QoR 요약표 ({ctsClocksSummary.length}개 클럭)</span></label>
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeCtsSummary} onChange={e => setIncludeCtsSummary(e.target.checked)} /><span>{t('CTS · Clock Tree QoR 요약표 ({{count}}개 클럭)', { count: ctsClocksSummary.length })}</span></label>
                   )}
                   {siblingSteps.length > 1 && (
                     <label className="fp-tpl-check">
                       <input type="checkbox" checked={includeStepProgression} onChange={e => setIncludeStepProgression(e.target.checked)} />
                       <span>
-                        물리 단계 · ECO 추이 요약표 ({siblingSteps.length}개 단계 · {(siblingSteps[0].eco_num || siblingSteps[0].step).toUpperCase()}→{(siblingSteps[siblingSteps.length - 1].eco_num || siblingSteps[siblingSteps.length - 1].step).toUpperCase()})
+                        {t('물리 단계 · ECO 추이 요약표 ({{count}}개 단계 · {{ecoNum}}→{{ecoNum2}})', { count: siblingSteps.length, ecoNum: (siblingSteps[0].eco_num || siblingSteps[0].step).toUpperCase(), ecoNum2: (siblingSteps[siblingSteps.length - 1].eco_num || siblingSteps[siblingSteps.length - 1].step).toUpperCase() })}
                       </span>
                     </label>
                   )}
                   {hasMetrics && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>Area · LVT · Drive 물리 지표 요약표</span></label>
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includeMetrics} onChange={e => setIncludeMetrics(e.target.checked)} /><span>{t('Area · LVT · Drive 물리 지표 요약표')}</span></label>
                   )}
                   {reviewPins.length > 0 && (
-                    <label className="fp-tpl-check"><input type="checkbox" checked={includePins} onChange={e => setIncludePins(e.target.checked)} /><span>도면 핀 코멘트 표 ({reviewPins.length}건)</span></label>
+                    <label className="fp-tpl-check"><input type="checkbox" checked={includePins} onChange={e => setIncludePins(e.target.checked)} /><span>{t('도면 핀 코멘트 표 ({{count}}건)', { count: reviewPins.length })}</span></label>
                   )}
                 </div>
 
@@ -705,7 +709,7 @@ export function ConfluencePublishDialog({
                           checked={selectedExtraIds.includes(att.id)}
                           onChange={e => setSelectedExtraIds(prev => e.target.checked ? [...prev, att.id] : prev.filter(x => x !== att.id))}
                         />
-                        <span>보조 뷰: {att.title || att.view_name} ({fmtKb(att.byte_length)})</span>
+                        <span>{t('보조 뷰: {{title}} ({{byteLength}})', { title: dataText(att.title) || dataText(att.view_name), byteLength: fmtKb(att.byte_length) })}</span>
                       </label>
                     ))}
                   </div>
@@ -714,8 +718,8 @@ export function ConfluencePublishDialog({
                 {proposals.length > 0 && (
                   <div className="fp-dp-row">
                     <select value={proposalId} onChange={e => setProposalId(e.target.value)}>
-                      <option value="">Designer 제안안 미포함</option>
-                      {proposals.map(p => <option key={p.id} value={p.id}>제안안 포함: {p.title}</option>)}
+                      <option value="">{t('Designer 제안안 미포함')}</option>
+                      {proposals.map(p => <option key={p.id} value={p.id}>{t('제안안 포함: {{title}}', { title: p.title })}</option>)}
                     </select>
                   </div>
                 )}
@@ -725,22 +729,22 @@ export function ConfluencePublishDialog({
             {/* 3. Confluence Target & PAT (collapsible once configured) */}
             <details className="fp-card fp-conf-details" open={!targetReady}>
               <summary className="fp-conf-summary">
-                <span><KeyRound size={13} /> 3. Confluence 대상 · 개인 PAT 설정</span>
+                <span><KeyRound size={13} /> {t('3. Confluence 대상 · 개인 PAT 설정')}</span>
                 <span className={`fp-pill ${targetReady ? 'is-ok' : 'is-warn'}`}>
-                  {targetReady ? `Space ${preview?.space_key} · Parent ${preview?.parent_page_id} · PAT 등록됨` : '대상 또는 PAT 설정 필요'}
+                  {targetReady ? t('Space {{spaceKey}} · Parent {{parentPageId}} · PAT 등록됨', { spaceKey: preview?.space_key, parentPageId: preview?.parent_page_id }) : t('대상 또는 PAT 설정 필요')}
                 </span>
               </summary>
               <div className="fp-conf-details-body">
                 <div className="fp-card-head">
-                  <small className="fp-muted-note">부모 페이지 설정 (Create-Only · 조회 API 무호출)</small>
+                  <small className="fp-muted-note">{t('부모 페이지 설정 (Create-Only · 조회 API 무호출)')}</small>
                   <div className="fp-scope-switch">
-                    <button type="button" className={cfgScope === 'project' ? 'is-on' : ''} onClick={() => setCfgScope('project')}>Project 기본</button>
-                    <button type="button" className={cfgScope === 'block' ? 'is-on' : ''} onClick={() => setCfgScope('block')}>{blockName} 전용</button>
+                    <button type="button" className={cfgScope === 'project' ? 'is-on' : ''} onClick={() => setCfgScope('project')}>{t('Project 기본')}</button>
+                    <button type="button" className={cfgScope === 'block' ? 'is-on' : ''} onClick={() => setCfgScope('block')}>{t('{{blockName}} 전용', { blockName })}</button>
                   </div>
                 </div>
                 <div className="fp-dp-row">
-                  <input type="text" placeholder="Space Key (예: SOCFP)" value={spaceKey} onChange={e => setSpaceKey(e.target.value)} style={{ maxWidth: 140 }} />
-                  <input type="text" placeholder="부모 페이지 URL (?pageId=12345) 또는 숫자 Page ID" value={parentUrl} onChange={e => setParentUrl(e.target.value)} />
+                  <input type="text" placeholder={t('Space Key (예: SOCFP)')} value={spaceKey} onChange={e => setSpaceKey(e.target.value)} style={{ maxWidth: 140 }} />
+                  <input type="text" placeholder={t('부모 페이지 URL (?pageId=12345) 또는 숫자 Page ID')} value={parentUrl} onChange={e => setParentUrl(e.target.value)} />
                   {canWrite && (
                     <Button
                       variant="outline"
@@ -750,15 +754,15 @@ export function ConfluencePublishDialog({
                         setBusy(true); setError(''); setNotice('')
                         try {
                           await onSaveTargetConfig(cfgScope, spaceKey, parentUrl)
-                          setNotice('Confluence 부모 페이지 설정을 저장했습니다.')
+                          setNotice(t('Confluence 부모 페이지 설정을 저장했습니다.'))
                         } catch (err) {
-                          setError(err instanceof Error ? err.message : '설정 저장 실패')
+                          setError(err instanceof Error ? err.message : t('설정 저장 실패'))
                         } finally {
                           setBusy(false)
                         }
                       }}
                     >
-                      저장
+                      {t('저장')}
                     </Button>
                   )}
                 </div>
@@ -766,7 +770,7 @@ export function ConfluencePublishDialog({
                   <input
                     type="password"
                     autoComplete="off"
-                    placeholder="본인 Confluence Personal Access Token 입력"
+                    placeholder={t('본인 Confluence Personal Access Token 입력')}
                     value={patInput}
                     onChange={e => setPatInput(e.target.value)}
                   />
@@ -779,18 +783,18 @@ export function ConfluencePublishDialog({
                       try {
                         await onSavePat(patInput.trim())
                         setPatInput('')
-                        setNotice('개인 Confluence PAT를 암호화해 저장했습니다.')
+                        setNotice(t('개인 Confluence PAT를 암호화해 저장했습니다.'))
                       } catch (err) {
-                        setError(err instanceof Error ? err.message : 'PAT 저장 실패')
+                        setError(err instanceof Error ? err.message : t('PAT 저장 실패'))
                       } finally {
                         setBusy(false)
                       }
                     }}
                   >
-                    {patStatus.registered ? 'PAT 교체' : 'PAT 등록'}
+                    {patStatus.registered ? t('PAT 교체') : t('PAT 등록')}
                   </Button>
                   {patStatus.registered && (
-                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => void onSavePat(null)}>해제</Button>
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => void onSavePat(null)}>{t('해제')}</Button>
                   )}
                 </div>
               </div>
@@ -798,13 +802,13 @@ export function ConfluencePublishDialog({
 
             {publishes.length > 0 && (
               <section className="fp-card">
-                <h4>최근 게시 이력 ({publishes.length})</h4>
+                <h4>{t('최근 게시 이력 ({{publisheCount}})', { publisheCount: publishes.length })}</h4>
                 <div className="fp-compact-list">
                   {publishes.slice(0, 4).map(pub => (
                     <div key={pub.id} className="fp-list-row">
                       <span><code>Rev.{pub.publish_rev}</code> {pub.title}</span>
                       {pub.page_url ? (
-                        <a href={pub.page_url} target="_blank" rel="noopener noreferrer" className="fp-dl-link">열기 <ExternalLink size={12} /></a>
+                        <a href={pub.page_url} target="_blank" rel="noopener noreferrer" className="fp-dl-link">{t('열기')} <ExternalLink size={12} /></a>
                       ) : <code>ID {pub.page_id}</code>}
                     </div>
                   ))}
@@ -815,26 +819,26 @@ export function ConfluencePublishDialog({
         ) : (
           <div className="fp-conf-preview-pane">
             {previewLoading && !preview ? (
-              <p className="fp-muted-note">Confluence 페이지 미리보기를 생성하는 중…</p>
+              <p className="fp-muted-note">{t('Confluence 페이지 미리보기를 생성하는 중…')}</p>
             ) : preview ? (
               <iframe
-                title="Confluence 페이지 미리보기"
+                title={t('Confluence 페이지 미리보기')}
                 className="fp-conf-iframe"
                 sandbox=""
                 srcDoc={preview.standalone_html}
               />
             ) : (
-              <p className="fp-muted-note">미리보기를 불러오지 못했습니다.</p>
+              <p className="fp-muted-note">{t('미리보기를 불러오지 못했습니다.')}</p>
             )}
           </div>
         )}
 
         <div className="fp-dialog-footer">
           <Button variant="ghost" size="sm" disabled={capturing || !preview} onClick={() => void copyStorageXhtml()}>
-            {copiedXhtml ? <><Check size={14} />XHTML 복사됨</> : <><Copy size={14} />Storage XHTML 복사</>}
+            {copiedXhtml ? <><Check size={14} />{t('XHTML 복사됨')}</> : <><Copy size={14} />{t('Storage XHTML 복사')}</>}
           </Button>
           <Button variant="outline" disabled={capturing || !preview} onClick={downloadStandaloneHtml}>
-            <Download size={14} />단독 HTML 다운로드
+            <Download size={14} />{t('단독 HTML 다운로드')}
           </Button>
           <Button
             disabled={busy || capturing || !canWrite || !targetReady}
@@ -842,15 +846,15 @@ export function ConfluencePublishDialog({
               setBusy(true); setError(''); setNotice('')
               try {
                 await onPublish(buildPayload)
-                setNotice('리뷰 저장 및 Confluence 신규 하위 페이지 생성을 완료했습니다.')
+                setNotice(t('리뷰 저장 및 Confluence 신규 하위 페이지 생성을 완료했습니다.'))
               } catch (err) {
-                setError(err instanceof Error ? err.message : 'Confluence 게시에 실패했습니다.')
+                setError(err instanceof Error ? err.message : t('Confluence 게시에 실패했습니다.'))
               } finally {
                 setBusy(false)
               }
             }}
           >
-            <Send size={14} />{capturing ? '스크린샷 생성 중…' : `Confluence 신규 하위 페이지 생성 (Rev.${preview?.publish_rev ?? 1})`}
+            <Send size={14} />{capturing ? t('스크린샷 생성 중…') : t('Confluence 신규 하위 페이지 생성 (Rev.{{publishRev}})', { publishRev: preview?.publish_rev ?? 1 })}
           </Button>
         </div>
       </DialogContent>

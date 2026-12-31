@@ -37,6 +37,7 @@ import {
 } from '../floorplanApi'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import type { AuthRequestFn } from './useFloorplanPackLoaders'
+import i18n from '@/lib/i18n'
 
 export interface UseAutoPlacementControllerParams {
   authRequest: AuthRequestFn
@@ -169,7 +170,7 @@ export function useAutoPlacementController({
     useGoldenPool?: boolean
     goldenProjectFilter?: string
   }) => {
-    if (!selectedFpId || !detail?.scene) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
+    if (!selectedFpId || !detail?.scene) return { ok: false, detail: i18n.t('활성 Floorplan 버전이 없습니다.') }
     const locked = detail.scene.macros
       .map(m => {
         const ov = overrides.get(m.inst_name)
@@ -222,7 +223,7 @@ export function useAutoPlacementController({
     const legalCands = cands.filter(c => c.legality_check?.passed)
     const vlmLabel = job.result?.llm_review_summary?.vlm_applied
       ? `VLM(${job.result.llm_review_summary.effective_image_mode || 'auto'})`
-      : 'VLM 미적용·결정론 폴백'
+      : i18n.t('VLM 미적용·결정론 폴백')
     if (legalCands.length > 0) {
       const recId = job.result?.llm_review_summary?.recommended_candidate_id || legalCands[0].candidate_id
       const chosen = legalCands.find(c => c.candidate_id === recId) || legalCands[0]
@@ -230,19 +231,19 @@ export function useAutoPlacementController({
       if (opts.applyBest !== false) {
         const applied = handleApplyAutoPlaceCandidate(chosen)
         if (!applied) {
-          return { ok: false, detail: '후보안의 Die 경계·비겹침 검증에 실패해 기존 배치를 유지했습니다.' }
+          return { ok: false, detail: i18n.t('후보안의 Die 경계·비겹침 검증에 실패해 기존 배치를 유지했습니다.') }
         }
       }
-      return { ok: true, detail: `자동 배치 완료 [${vlmLabel}] (${legalCands.length}개 합법 후보안 · 추천: ${chosen.label})` }
+      return { ok: true, detail: i18n.t('자동 배치 완료 [{{vlmLabel}}] ({{count}}개 합법 후보안 · 추천: {{label}})', { vlmLabel, count: legalCands.length, label: chosen.label }) }
     }
     if (job.status === 'completed') {
       return {
         ok: false,
         detail: job.result?.llm_review_summary?.critique_summary
-          || '모든 매크로를 Die 윤곽선 안에 겹침 없이 배치할 수 있는 합법 후보안이 없어 기존 배치를 유지했습니다.',
+          || i18n.t('모든 매크로를 Die 윤곽선 안에 겹침 없이 배치할 수 있는 합법 후보안이 없어 기존 배치를 유지했습니다.'),
       }
     }
-    return { ok: true, detail: `자동 배치 작업(${job.job_id.slice(0, 8)}) 제출됨` }
+    return { ok: true, detail: i18n.t('자동 배치 작업({{jobId}}) 제출됨', { jobId: job.job_id.slice(0, 8) }) }
   }, [authRequest, detail?.scene, handleApplyAutoPlaceCandidate, overrides, selectedFpId, userBlockages])
 
   const handleSelectAutoPlaceCandidateCmd = useCallback((opts: {
@@ -251,20 +252,20 @@ export function useAutoPlacementController({
     apply?: boolean
   }) => {
     const cands = activeAutoPlaceJob?.result?.candidates ?? []
-    if (!cands.length) return { ok: false, detail: '선택할 자동 배치 후보안이 없습니다.' }
+    if (!cands.length) return { ok: false, detail: i18n.t('선택할 자동 배치 후보안이 없습니다.') }
     const target = opts.candidateId
       ? cands.find(c => c.candidate_id === opts.candidateId)
       : opts.index !== undefined
         ? cands[clamp(opts.index - 1, 0, cands.length - 1)]
         : cands[0]
-    if (!target) return { ok: false, detail: `후보안 '${opts.candidateId || opts.index}'을 찾지 못했습니다.` }
+    if (!target) return { ok: false, detail: i18n.t('후보안 \'{{candidateId}}\'을 찾지 못했습니다.', { candidateId: opts.candidateId || opts.index }) }
     setSelectedAutoPlaceCandId(target.candidate_id)
     if (opts.apply !== false) {
       if (!handleApplyAutoPlaceCandidate(target)) {
-        return { ok: false, detail: `후보안 '${target.label}'이 Die 윤곽선 내 전체 합법 배치 조건을 만족하지 않아 기존 배치를 유지했습니다.` }
+        return { ok: false, detail: i18n.t('후보안 \'{{label}}\'이 Die 윤곽선 내 전체 합법 배치 조건을 만족하지 않아 기존 배치를 유지했습니다.', { label: target.label }) }
       }
     }
-    return { ok: true, detail: `후보안 '${target.label}' 선택${opts.apply !== false ? ' 및 샌드박스 적용' : ''}` }
+    return { ok: true, detail: i18n.t('후보안 \'{{label}}\' 선택{{apply}}', { label: target.label, apply: opts.apply !== false ? ` ${i18n.t('및 샌드박스 적용')}` : '' }) }
   }, [activeAutoPlaceJob?.result?.candidates, handleApplyAutoPlaceCandidate])
 
   const handleSaveAutoPlaceDecisionCmd = useCallback(async (opts: {
@@ -273,7 +274,7 @@ export function useAutoPlacementController({
     applicabilityConditions?: string
     isCorpusEnabled?: boolean
   }) => {
-    if (!selectedFpId || !detail?.scene) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
+    if (!selectedFpId || !detail?.scene) return { ok: false, detail: i18n.t('활성 Floorplan 버전이 없습니다.') }
     const ovList = detail.scene.macros.map(m => overrides.get(m.inst_name) ?? {
       inst_name: m.inst_name,
       llx: m.llx,
@@ -286,7 +287,7 @@ export function useAutoPlacementController({
     const saved = await saveAutoPlacementDecision(authRequest, selectedFpId, {
       job_id: activeAutoPlaceJob?.job_id ?? null,
       selected_candidate_id: selectedAutoPlaceCandId ?? '',
-      title: (opts.title || '').trim() || 'AI 확정 배치안',
+      title: (opts.title || '').trim() || i18n.t('AI 확정 배치안'),
       overrides: ovList,
       approval_reason: (opts.approvalReason || '').trim(),
       applicability_conditions: (opts.applicabilityConditions || '').trim(),
@@ -294,14 +295,14 @@ export function useAutoPlacementController({
       create_proposal: true,
     })
     void loadDetail(selectedFpId)
-    return { ok: true, detail: `배치 확정안 저장 완료 (${saved.is_corpus_enabled ? '코퍼스 등록됨' : '이력 저장'})` }
+    return { ok: true, detail: i18n.t('배치 확정안 저장 완료 ({{isCorpusEnabled}})', { isCorpusEnabled: saved.is_corpus_enabled ? i18n.t('코퍼스 등록됨') : i18n.t('이력 저장') }) }
   }, [activeAutoPlaceJob?.job_id, authRequest, detail?.scene, loadDetail, overrides, selectedAutoPlaceCandId, selectedFpId])
 
   const handleRegisterGoldenFpCmd = useCallback(async (opts: {
     registered?: boolean
     note?: string
   }) => {
-    if (!selectedFpId) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
+    if (!selectedFpId) return { ok: false, detail: i18n.t('활성 Floorplan 버전이 없습니다.') }
     const enabled = opts.registered !== false
     await registerGoldenFpVersion(authRequest, selectedFpId, {
       enabled,
@@ -314,8 +315,8 @@ export function useAutoPlacementController({
     return {
       ok: true,
       detail: enabled
-        ? `현재 버전을 Golden FP 풀에 등록하고 Rust B2B 패턴을 추출했습니다 (총 ${refreshed?.golden_fps?.length ?? '?'}개).`
-        : `현재 버전을 Golden FP 풀에서 해제했습니다.`,
+        ? i18n.t('현재 버전을 Golden FP 풀에 등록하고 Rust B2B 패턴을 추출했습니다 (총 {{count}}개).', { count: refreshed?.golden_fps?.length ?? '?' })
+        : i18n.t('현재 버전을 Golden FP 풀에서 해제했습니다.'),
     }
   }, [authRequest, selectedFpId])
 
@@ -341,7 +342,7 @@ export function useAutoPlacementController({
     const loo = res.loo_report
     return {
       ok: true,
-      detail: `팀 Playbook(규칙 ${res.playbook.rules.length}개) 귀납 및 LOO 검증 완료: ${loo.legal_pass_count}/${loo.total_cases} 합법 (${loo.legal_pass_rate_pct.toFixed(0)}%) · B2B ${(loo.avg_b2b_regularity * 100).toFixed(0)}% · Open-Pin ${loo.avg_pin_open_pct.toFixed(0)}%`,
+      detail: i18n.t('팀 Playbook(규칙 {{count}}개) 귀납 및 LOO 검증 완료: {{legalPassCount}}/{{totalCases}} 합법 ({{legalPassRatePct}}%) · B2B {{avgB2bRegularity}}% · Open-Pin {{avgPinOpenPct}}%', { count: res.playbook.rules.length, legalPassCount: loo.legal_pass_count, totalCases: loo.total_cases, legalPassRatePct: loo.legal_pass_rate_pct.toFixed(0), avgB2bRegularity: (loo.avg_b2b_regularity * 100).toFixed(0), avgPinOpenPct: loo.avg_pin_open_pct.toFixed(0) }),
     }
   }, [authRequest])
 

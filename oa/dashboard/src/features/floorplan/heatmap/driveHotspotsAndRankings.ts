@@ -21,6 +21,7 @@ import {
   type DrivePowerVerdict,
   type DriveScaleParams,
 } from './driveMapSpec'
+import i18n from '@/lib/i18n'
 
 export function buildModuleIndexGrid(
   scene: FloorplanScene,
@@ -353,7 +354,7 @@ export function extractDriveHotspots(params: {
     const moduleTopBins = modulePath ? (moduleBinsByPath[modulePath] || []) : []
     const modulePowerMw = modulePath && modulePowerByPath[modulePath] ? modulePowerByPath[modulePath].mw : null
 
-    let scoreLabel = `밀도 ${d4AreaDensityPct}%`
+    let scoreLabel = i18n.t('밀도 {{d4AreaDensityPct}}%', { d4AreaDensityPct })
     if (focusBucket === 'd4_plus') scoreLabel = `D4+ ${d4PlusPct}%`
     else if (focusBucket === 'mean') scoreLabel = `${meanX.toFixed(1)}x`
     else if (focusBucket === 'd8_plus') scoreLabel = `D8+ ${d8PlusPct ?? 0}%`
@@ -362,36 +363,36 @@ export function extractDriveHotspots(params: {
     else if (focusBucket === 'delta') scoreLabel = `${(deltaD4Pct ?? 0) >= 0 ? '+' : ''}${deltaD4Pct ?? 0}%p`
     else if (focusBucket === 'lvt_x_drive') scoreLabel = `L${lvtPct ?? 0}% · D4+ ${d4PlusPct}%`
 
-    let reasonTag = `고구동 밀집 (셀 ${cellUtilPct}% × D4+ ${d4PlusPct}%)`
-    let actionHint = '고구동 집중 구역 — 다운사이징·경로 길이 점검'
+    let reasonTag = i18n.t('고구동 밀집 (셀 {{cellUtilPct}}% × D4+ {{d4PlusPct}}%)', { cellUtilPct, d4PlusPct })
+    let actionHint = i18n.t('고구동 집중 구역 — 다운사이징·경로 길이 점검')
     let severity: 'high' | 'warn' | 'info' = 'warn'
     if (focusBucket === 'delta' && deltaD4Pct !== null && deltaD4Pct >= 5) {
-      reasonTag = `이전 단계 대비 D4+ +${deltaD4Pct}%p 급증`
-      actionHint = '단계 전환 시 upsize 급증 — 타이밍/배치 회귀 확인'
+      reasonTag = i18n.t('이전 단계 대비 D4+ +{{deltaD4Pct}}%p 급증', { deltaD4Pct })
+      actionHint = i18n.t('단계 전환 시 upsize 급증 — 타이밍/배치 회귀 확인')
       severity = deltaD4Pct >= 10 ? 'high' : 'warn'
     } else if (lvtPct !== null && lvtPct >= Math.round(scale.lvtCut * 100) && d4PlusPct >= Math.round(scale.driveCut * 100)) {
-      reasonTag = `이중병목 (LVT ${lvtPct}% + D4+ ${d4PlusPct}%)`
-      actionHint = '동적+누설 이중 부담 — 경로 단축·셀 분산 검토'
+      reasonTag = i18n.t('이중병목 (LVT {{lvtPct}}% + D4+ {{d4PlusPct}}%)', { lvtPct, d4PlusPct })
+      actionHint = i18n.t('동적+누설 이중 부담 — 경로 단축·셀 분산 검토')
       severity = 'high'
     } else if (d8PlusPct !== null && d8PlusPct >= 8) {
-      reasonTag = `초고구동 IR 주의 (D8+ ${d8PlusPct}% · 셀 ${cellUtilPct}%)`
-      actionHint = '피크 전류/IR-drop 위험 — PG·고팬아웃 버퍼링 점검'
+      reasonTag = i18n.t('초고구동 IR 주의 (D8+ {{d8PlusPct}}% · 셀 {{cellUtilPct}}%)', { d8PlusPct, cellUtilPct })
+      actionHint = i18n.t('피크 전류/IR-drop 위험 — PG·고팬아웃 버퍼링 점검')
       severity = 'high'
     } else if (d4AreaDensityPct >= 20 && cellUtilPct >= 60) {
-      reasonTag = `고밀도 동적전력 집중 (셀 ${cellUtilPct}% × D4+ ${d4PlusPct}%)`
-      actionHint = '단위 면적당 고구동 셀 밀집 — 다운사이징·전력망 우선 점검'
+      reasonTag = i18n.t('고밀도 동적전력 집중 (셀 {{cellUtilPct}}% × D4+ {{d4PlusPct}}%)', { cellUtilPct, d4PlusPct })
+      actionHint = i18n.t('단위 면적당 고구동 셀 밀집 — 다운사이징·전력망 우선 점검')
       severity = 'high'
     } else if (lvtPct !== null && lvtPct < Math.round(scale.lvtCut * 100) && d4PlusPct >= Math.round(scale.driveCut * 100)) {
-      reasonTag = `장거리 버퍼 · 클럭 스파인 (셀 ${cellUtilPct}%)`
-      actionHint = 'Clock 제외 토글로 로직 버퍼 여부 확인 · 매크로 우회 점검'
+      reasonTag = i18n.t('장거리 버퍼 · 클럭 스파인 (셀 {{cellUtilPct}}%)', { cellUtilPct })
+      actionHint = i18n.t('Clock 제외 토글로 로직 버퍼 여부 확인 · 매크로 우회 점검')
       severity = 'warn'
     } else if (focusBucket === 'sub1x') {
-      reasonTag = `저구동 집중 (Sub-1x ${sub1xPct}% · 평균 ${ratioToMean.toFixed(1)}×)`
-      actionHint = '저전력 소구동 밀집 구역 — Slew/Transition 여유만 확인'
+      reasonTag = i18n.t('저구동 집중 (Sub-1x {{sub1xPct}}% · 평균 {{ratioToMean}}×)', { sub1xPct, ratioToMean: ratioToMean.toFixed(1) })
+      actionHint = i18n.t('저전력 소구동 밀집 구역 — Slew/Transition 여유만 확인')
       severity = 'info'
     } else if (d4AreaDensityPct >= 16 || ratioToMean >= 1.8) {
-      reasonTag = `고밀도 전력 집중 (셀 ${cellUtilPct}% × D4+ ${d4PlusPct}%)`
-      actionHint = '실제 고구동 실면적 밀집 — 전력/IR 우선 점검 구역'
+      reasonTag = i18n.t('고밀도 전력 집중 (셀 {{cellUtilPct}}% × D4+ {{d4PlusPct}}%)', { cellUtilPct, d4PlusPct })
+      actionHint = i18n.t('실제 고구동 실면적 밀집 — 전력/IR 우선 점검 구역')
       severity = 'high'
     }
 

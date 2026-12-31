@@ -2,6 +2,7 @@ import type { CellPackCellHit, CellPackCellKind } from '../cellPack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { ColorFillStyle } from '../moduleContours'
 import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from '../glUtils'
+import i18n from '@/lib/i18n'
 
 export interface SelectedCellItem {
   /** Stable key inside CellPackStore (`chunkKey#cellIndex`) or synthetic `name:<fullPath>` fallback. */
@@ -31,14 +32,14 @@ export interface CellPaintColorPreset {
 
 /** High-contrast EDA highlight palette distinguishable on both light and dark canvases. */
 export const CELL_PAINT_PALETTE: readonly CellPaintColorPreset[] = [
-  { hex: '#ef4444', label: '빨강' },
-  { hex: '#f97316', label: '주황' },
-  { hex: '#eab308', label: '노랑' },
-  { hex: '#22c55e', label: '초록' },
-  { hex: '#06b6d4', label: '청록' },
-  { hex: '#2563eb', label: '파랑' },
-  { hex: '#8b5cf6', label: '보라' },
-  { hex: '#ec4899', label: '분홍' },
+  { hex: '#ef4444', get label() { return i18n.t('빨강') } },
+  { hex: '#f97316', get label() { return i18n.t('주황') } },
+  { hex: '#eab308', get label() { return i18n.t('노랑') } },
+  { hex: '#22c55e', get label() { return i18n.t('초록') } },
+  { hex: '#06b6d4', get label() { return i18n.t('청록') } },
+  { hex: '#2563eb', get label() { return i18n.t('파랑') } },
+  { hex: '#8b5cf6', get label() { return i18n.t('보라') } },
+  { hex: '#ec4899', get label() { return i18n.t('분홍') } },
 ] as const
 
 export function cellHitToSelectedCell(

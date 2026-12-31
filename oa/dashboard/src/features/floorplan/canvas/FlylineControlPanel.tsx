@@ -6,6 +6,7 @@ import type {
   FlylineMode,
   FlylineQueryResponse,
 } from '../api/types'
+import { Trans, useTranslation } from 'react-i18next'
 
 export interface FlylineControlPanelProps {
   summary: ConnectivityPackSummary
@@ -65,6 +66,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
   onOpenSchematicSplit,
   onClose,
 }: FlylineControlPanelProps) {
+  const { t } = useTranslation()
   const [listExpanded, setListExpanded] = useState(false)
   const fanoutOptions = MAX_FANOUT_OPTIONS.includes(maxFanout as (typeof MAX_FANOUT_OPTIONS)[number])
     ? MAX_FANOUT_OPTIONS
@@ -74,7 +76,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
     <div
       className="fp-floating-panel fp-flyline-panel"
       role="region"
-      aria-label="Data Flyline 제어 패널"
+      aria-label={t('Data Flyline 제어 패널')}
       onPointerDown={e => e.stopPropagation()}
       onMouseDown={e => e.stopPropagation()}
       onWheel={e => e.stopPropagation()}
@@ -92,8 +94,8 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
               type="button"
               className="fp-flyline-icon-btn"
               onClick={() => onOpenSchematicSplit(activeTargets[0])}
-              title="우측 분할에서 Verdi 스타일 Schematic Trace 열기 (셀·넷 양방향 연동)"
-              aria-label="Schematic Trace 분할 열기"
+              title={t('우측 분할에서 Verdi 스타일 Schematic Trace 열기 (셀·넷 양방향 연동)')}
+              aria-label={t('Schematic Trace 분할 열기')}
             >
               <CircuitBoard size={12} />
             </button>
@@ -104,16 +106,16 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
             aria-pressed={Boolean(pinnedTargets)}
             onClick={onTogglePinTargets}
             disabled={activeTargets.length === 0 && !pinnedTargets}
-            title={pinnedTargets ? '대상 고정 해제 (클릭에 따라 자동 전환)' : '현재 대상 고정 (다른 셀/매크로를 봐도 Flyline 유지)'}
+            title={pinnedTargets ? t('대상 고정 해제 (클릭에 따라 자동 전환)') : t('현재 대상 고정 (다른 셀/매크로를 봐도 Flyline 유지)')}
           >
             {pinnedTargets ? <Lock size={12} /> : <Unlock size={12} />}
           </button>
           <button
             type="button"
             className="fp-flyline-icon-btn"
-            aria-label="Data Flyline 닫기"
+            aria-label={t('Data Flyline 닫기')}
             onClick={onClose}
-            title="Data Flyline 닫기"
+            title={t('Data Flyline 닫기')}
           >
             <X size={13} />
           </button>
@@ -122,7 +124,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
 
       {/* Mode & Direction selectors */}
       <div className="fp-flyline-controls-row">
-        <div className="fp-flyline-seg" role="group" aria-label="추적 모드">
+        <div className="fp-flyline-seg" role="group" aria-label={t('추적 모드')}>
           {([
             ['through_combi', 'Through-Combi'],
             ['direct_1hop', '1-Hop'],
@@ -138,7 +140,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
             </button>
           ))}
         </div>
-        <div className="fp-flyline-seg" role="group" aria-label="방향 필터">
+        <div className="fp-flyline-seg" role="group" aria-label={t('방향 필터')}>
           {([
             ['both', 'Both'],
             ['fanin', 'In'],
@@ -176,7 +178,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
           className={`fp-flyline-btn${bundleByModule ? ' is-active' : ''}`}
           aria-pressed={bundleByModule}
           onClick={() => onBundleByModuleChange(!bundleByModule)}
-          title="모듈/매크로 단위로 선 묶기"
+          title={t('모듈/매크로 단위로 선 묶기')}
         >
           <Layers size={11} />
           <span>Bundle</span>
@@ -198,29 +200,29 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
       {/* Target & Stats status */}
       {activeTargets.length === 0 ? (
         <div className="fp-flyline-hint">
-          Memory(Macro), Flip-Flop, Latch, 또는 Combi 셀을 클릭하면 Data Flyline이 표시됩니다. (Shift/Ctrl+클릭·드래그로 다중 선택)
+          {t('Memory(Macro), Flip-Flop, Latch, 또는 Combi 셀을 클릭하면 Data Flyline이 표시됩니다. (Shift/Ctrl+클릭·드래그로 다중 선택)')}
         </div>
       ) : loading ? (
         <div className="fp-flyline-loading">
-          조회 중… ({activeTargets.length}개 대상)
+          {t('조회 중… ({{count}}개 대상)', { count: activeTargets.length })}
         </div>
       ) : error ? (
         <div className="fp-flyline-error">{error}</div>
       ) : data ? (
         <>
           <div className="fp-flyline-stats">
-            <span>대상 <b>{data.resolved_targets.length}</b></span>
+            <span><Trans t={t} i18nKey="대상 <b>{{resolvedTargetCount}}</b>" values={{ resolvedTargetCount: data.resolved_targets.length }} components={{ b: <b /> }} /></span>
             <span className="is-in">In <b>{data.stats.total_fanin}</b> ({data.stats.unique_fanin_endpoints})</span>
             <span className="is-out">Out <b>{data.stats.total_fanout}</b> ({data.stats.unique_fanout_endpoints})</span>
             <span>Max <b>{data.stats.max_distance_um.toFixed(1)}µm</b></span>
             <span>Avg <b>{data.stats.avg_distance_um.toFixed(1)}µm</b></span>
             {data.stats.truncated && (
-              <span className="is-muted" title="대상별 균등 배분으로 상위 원거리 연결 표시 중">
-                표시 <b>{data.stats.shown_lines}</b>/{data.stats.total_lines}
+              <span className="is-muted" title={t('대상별 균등 배분으로 상위 원거리 연결 표시 중')}>
+                <Trans t={t} i18nKey="표시 <b>{{shownLines}}</b>/{{totalLines}}" values={{ shownLines: data.stats.shown_lines, totalLines: data.stats.total_lines }} components={{ b: <b /> }} />
               </span>
             )}
             {data.stats.skipped_high_fanout_nets > 0 && (
-              <span className="is-muted">HF제외 {data.stats.skipped_high_fanout_nets}</span>
+              <span className="is-muted">{t('HF제외 {{skippedHighFanoutNets}}', { skippedHighFanoutNets: data.stats.skipped_high_fanout_nets })}</span>
             )}
           </div>
 
@@ -232,7 +234,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
                 aria-expanded={listExpanded}
                 onClick={() => setListExpanded(v => !v)}
               >
-                <span>원거리 상위 연결 ({Math.min(data.lines.length, 30)} / {data.stats.total_lines})</span>
+                <span>{t('원거리 상위 연결 ({{lineCount}} / {{totalLines}})', { lineCount: Math.min(data.lines.length, 30), totalLines: data.stats.total_lines })}</span>
                 {listExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
               </button>
               {listExpanded && (

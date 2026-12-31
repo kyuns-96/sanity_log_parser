@@ -31,6 +31,7 @@ import type { ViewerPreset, ViewerPresetApplyMode, ViewerPresetKind } from '../v
 import { formatVersionLabel as formatCatalogVersionLabel } from '@/lib/versionUtils'
 import { resolveVersionStage } from '../designSteps'
 import { type CompareLayoutMode, type ComparePaneSpec, type FloorplanAction, type FloorplanQuery, type MacroHighlightKind, type PaneTarget, type SpatialSide } from '../floorplanCommandSchema'
+import i18n from '@/lib/i18n'
 
 /* -------------------------------------------------------------------------- */
 /* Host Adapter Interfaces                                                    */
@@ -596,14 +597,14 @@ export function pointMatchesSpatialSide(
 }
 
 export const SPATIAL_SIDE_KO_LABEL: Record<SpatialSide, string> = {
-  left: '왼쪽',
-  right: '오른쪽',
-  top: '위쪽',
-  bottom: '아래쪽',
-  top_left: '좌상단',
-  top_right: '우상단',
-  bottom_left: '좌하단',
-  bottom_right: '우하단',
+  get left() { return i18n.t('왼쪽') },
+  get right() { return i18n.t('오른쪽') },
+  get top() { return i18n.t('위쪽') },
+  get bottom() { return i18n.t('아래쪽') },
+  get top_left() { return i18n.t('좌상단') },
+  get top_right() { return i18n.t('우상단') },
+  get bottom_left() { return i18n.t('좌하단') },
+  get bottom_right() { return i18n.t('우하단') },
 }
 
 export interface MacroFilterCriteria {
@@ -784,13 +785,13 @@ export function resolveRoutingLayerId(store: RoutingPackStore | null, spec?: str
     return store.layerById.has(spec) ? spec : store.getDefaultLayerId()
   }
   const s = spec.trim().toLowerCase()
-  if (!s || s === 'all' || s === /* i18n-ignore */ '전체') {
+  if (!s || s === 'all' || s === '전체') {
     return store.index.layers.find(l => l.kind === 'all')?.id ?? store.getDefaultLayerId()
   }
-  if (s === 'h' || s === 'horizontal' || s === /* i18n-ignore */ '가로' || s === /* i18n-ignore */ '수평') {
+  if (s === 'h' || s === 'horizontal' || s === '가로' || s === '수평') {
     return store.index.layers.find(l => l.kind === 'horizontal')?.id ?? store.getDefaultLayerId()
   }
-  if (s === 'v' || s === 'vertical' || s === /* i18n-ignore */ '세로' || s === /* i18n-ignore */ '수직') {
+  if (s === 'v' || s === 'vertical' || s === '세로' || s === '수직') {
     return store.index.layers.find(l => l.kind === 'vertical')?.id ?? store.getDefaultLayerId()
   }
   const exact = store.index.layers.find(l => l.name.toLowerCase() === s)
@@ -809,7 +810,7 @@ export function resolveRoutingLayerId(store: RoutingPackStore | null, spec?: str
 export function resolveClockId(store: CtsPackStore | null, query?: string | null): number | null {
   if (!store || !query) return null
   const q = query.trim().toLowerCase()
-  if (!q || q === 'all' || q === /* i18n-ignore */ '전체') return null
+  if (!q || q === 'all' || q === '전체') return null
   for (const clk of store.index.clocks) {
     if (clk.name.toLowerCase() === q) return clk.id
   }
@@ -899,14 +900,14 @@ export function resolveVersionByStepOrId(
   if (!queryText) return null
   const s = queryText.toLowerCase().replace(/번$/, '').trim()
 
-  if (s === 'current' || s === /* i18n-ignore */ '현재' || s === /* i18n-ignore */ '지금') {
+  if (s === 'current' || s === '현재' || s === '지금') {
     if (!host.selectedFpId) return null
     const cur = host.versions.find(v => v.id === host.selectedFpId)
     return { id: host.selectedFpId, label: cur ? formatVersionLabel(cur) : (host.detail?.fp_version?.fp_ver || host.selectedFpId) }
   }
 
   // Handle relative "prev" / "이전" step
-  if (s === 'prev' || s === 'previous' || s === /* i18n-ignore */ '이전' || s === /* i18n-ignore */ '직전') {
+  if (s === 'prev' || s === 'previous' || s === '이전' || s === '직전') {
     const siblings = host.detail?.sibling_steps || []
     const idx = siblings.findIndex(st => st.id === host.selectedFpId)
     if (idx > 0) {
@@ -1002,7 +1003,7 @@ export function resolveComparePaneDbSource(
     const foundProj = host.projects.find(p => p.id.toLowerCase() === pq || p.name.toLowerCase() === pq)
       || host.projects.find(p => pm(p.name))
     if (!foundProj) {
-      return { ok: false, error: `프로젝트 '${spec.project}'을 찾지 못했습니다.` }
+      return { ok: false, error: i18n.t('프로젝트 \'{{project}}\'을 찾지 못했습니다.', { project: spec.project }) }
     }
     targetProject = foundProj
     targetProjectId = foundProj.id
@@ -1017,7 +1018,7 @@ export function resolveComparePaneDbSource(
     const foundBlock = blocks.find(b => b.id.toLowerCase() === bq || b.name.toLowerCase() === bq)
       || blocks.find(b => bm(b.name))
     if (!foundBlock) {
-      return { ok: false, error: `블록 '${spec.block}'을 찾지 못했습니다.` }
+      return { ok: false, error: i18n.t('블록 \'{{block}}\'을 찾지 못했습니다.', { block: spec.block }) }
     }
     targetBlockId = foundBlock.id
     targetBlockName = foundBlock.name
@@ -1030,7 +1031,7 @@ export function resolveComparePaneDbSource(
       const hit = resolveVersionByStepOrId(host, spec.step, spec.fpId, spec.version)
       if (!hit) {
         const reqName = spec.step || spec.version || spec.fpId || ''
-        return { ok: false, error: `현재 블록에서 '${reqName}' 버전을 찾지 못했습니다.` }
+        return { ok: false, error: i18n.t('현재 블록에서 \'{{reqName}}\' 버전을 찾지 못했습니다.', { reqName }) }
       }
       return {
         ok: true,
@@ -1052,7 +1053,7 @@ export function resolveComparePaneDbSource(
         fpId: host.selectedFpId,
         ...(initialView ? { initialView } : {}),
       },
-      label: curHit?.label || host.detail?.fp_version?.fp_ver || '현재 DB',
+      label: curHit?.label || host.detail?.fp_version?.fp_ver || i18n.t('현재 DB'),
     }
   }
 
@@ -1068,7 +1069,7 @@ export function resolveComparePaneDbSource(
       ...(preferredStep ? { preferredStep } : {}),
       ...(initialView ? { initialView } : {}),
     },
-    label: scopeLabel || '다른 DB',
+    label: scopeLabel || i18n.t('다른 DB'),
   }
 }
 

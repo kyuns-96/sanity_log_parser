@@ -7,6 +7,7 @@ import { Fragment, type Dispatch, type SetStateAction } from 'react'
 import { ChevronDown, ChevronRight, Search } from 'lucide-react'
 import { clockColorHex, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import type { OrderedClockItem, SkewGroupRowStat } from './useCtsAnalyzerModel'
+import { useTranslation } from 'react-i18next'
 
 export interface CtsClockTreeTableProps {
   store: CtsPackStore
@@ -53,45 +54,46 @@ export function CtsClockTreeTable({
   activeClockIds,
   onSelectClockId,
 }: CtsClockTreeTableProps) {
+  const { t } = useTranslation()
   return (
     <div className={`fp-cts-cta-card${isPaneMode ? ' is-pane' : ''}`}>
       <div className="fp-cts-pane-meta is-cta-bar">
         <div className="fp-cts-cta-bar-left">
-          <strong>Clock 계층 ({hasHierarchy ? `M${masterCount} · G${generatedCount}` : `${store.index.clocks.length}`})</strong>
+          <strong>{t('Clock 계층 ({{masterCount}})', { masterCount: hasHierarchy ? `M${masterCount} · G${generatedCount}` : `${store.index.clocks.length}` })}</strong>
         </div>
         <div className="fp-cts-cta-bar-right">
           <label className="fp-cts-search-box is-mini">
             <Search size={11} aria-hidden="true" />
             <input
               type="text"
-              placeholder="클럭 검색…"
+              placeholder={t('클럭 검색…')}
               value={clockQuery}
               onChange={e => onClockQueryChange(e.target.value)}
             />
           </label>
-          <button type="button" className="fp-cts-tiny-btn" onClick={onExpandAll} title="모든 클럭 계층 펼치기">펼침</button>
-          <button type="button" className="fp-cts-tiny-btn" onClick={onCollapseAll} title="Root Master만 보이도록 접기">접기</button>
+          <button type="button" className="fp-cts-tiny-btn" onClick={onExpandAll} title={t('모든 클럭 계층 펼치기')}>{t('펼침')}</button>
+          <button type="button" className="fp-cts-tiny-btn" onClick={onCollapseAll} title={t('Root Master만 보이도록 접기')}>{t('접기')}</button>
         </div>
       </div>
       <div className="fp-cts-sinks-scroll is-cta-scroll">
         <table className="fp-cts-sinks-tbl fp-cts-cta-tbl">
           <thead>
             <tr>
-              <th>Clock 계층 (M → G → SG)</th>
+              <th>{t('Clock 계층 (M → G → SG)')}</th>
               <th className="is-num">Sinks</th>
               <th className="is-num">Lvl</th>
               <th className="is-num">Latency</th>
               <th className="is-num">Skew</th>
-              <th className="is-num">이탈</th>
+              <th className="is-num">{t('이탈')}</th>
             </tr>
           </thead>
           <tbody>
             <tr
               className={`is-all-clk-row${view.clockId === null ? ' is-selected' : ''}`}
               onClick={() => onSelectClockId(null)}
-              title={store.duplicateSinkCount > 0 ? `전체 고유 Sink Pin (중복 ${store.duplicateSinkCount.toLocaleString()}건 제외)` : '전체 고유 Sink Pin'}
+              title={store.duplicateSinkCount > 0 ? t('전체 고유 Sink Pin (중복 {{count}}건 제외)', { count: store.duplicateSinkCount.toLocaleString() }) : t('전체 고유 Sink Pin')}
             >
-              <td className="is-mono"><b>전체 Clock ({store.index.clocks.length})</b></td>
+              <td className="is-mono"><b>{t('전체 Clock ({{clockCount}})', { clockCount: store.index.clocks.length })}</b></td>
               <td className="is-num is-mono"><b>{store.uniqueSinkCount.toLocaleString()}</b></td>
               <td className="is-num is-mono is-muted">L0~{store.index.totals.max_depth}</td>
               <td className="is-num is-mono is-muted">—</td>
@@ -102,7 +104,7 @@ export function CtsClockTreeTable({
             </tr>
             {visibleClockTreeRows.length === 0 ? (
               <tr>
-                <td colSpan={6} className="fp-cts-empty-row">일치하는 클럭이 없습니다.</td>
+                <td colSpan={6} className="fp-cts-empty-row">{t('일치하는 클럭이 없습니다.')}</td>
               </tr>
             ) : visibleClockTreeRows.map(item => {
               const { clock: ck, depth, isGenerated, childIds, family } = item
@@ -124,10 +126,10 @@ export function CtsClockTreeTable({
               const sharedPeerIds = store.getSharedPeerClockIds(ck.id)
               const isInf = store.isClockInferred(ck.id)
               const multiParentLabel = parentIds.length > 1
-                ? ` · SDC 다중 부모(${parentIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                ? ` ${t('· SDC 다중 부모({{parentIds}})', { parentIds: parentIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ') })}`
                 : ''
               const sharedPeerLabel = sharedPeerIds.length > 0
-                ? ` · 물리 공유/합류(${sharedPeerIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')})`
+                ? ` ${t('· 물리 공유/합류({{sharedPeerIds}})', { sharedPeerIds: sharedPeerIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ') })}`
                 : ''
 
               return (
@@ -136,15 +138,15 @@ export function CtsClockTreeTable({
                     className={`${isClkActive ? 'is-selected' : inActiveFam ? 'is-in-family' : ''}`}
                     onClick={() => onSelectClockId(ck.id)}
                     title={hasDagKids
-                      ? `${ck.name}${multiParentLabel}${sharedPeerLabel} · 직접 ${family.directSinks.toLocaleString()} / 하위 ${family.descendantCount}개 포함 고유 ${family.familySinks.toLocaleString()} sinks`
-                      : `${ck.name}${multiParentLabel}${sharedPeerLabel} · 고유 ${family.directSinks.toLocaleString()} sinks`}
+                      ? t('{{name}}{{multiParentLabel}}{{sharedPeerLabel}} · 직접 {{directSinks}} / 하위 {{count}}개 포함 고유 {{familySinks}} sinks', { name: ck.name, multiParentLabel, sharedPeerLabel, directSinks: family.directSinks.toLocaleString(), count: family.descendantCount, familySinks: family.familySinks.toLocaleString() })
+                      : t('{{name}}{{multiParentLabel}}{{sharedPeerLabel}} · 고유 {{directSinks}} sinks', { name: ck.name, multiParentLabel, sharedPeerLabel, directSinks: family.directSinks.toLocaleString() })}
                   >
                     <td className="is-mono is-cta-name" style={{ paddingLeft: `${5 + depth * 12}px` }}>
                       {canExpand ? (
                         <button
                           type="button"
                           className="fp-cts-exp-btn"
-                          aria-label={isExp ? '하위 접기' : '하위 펼치기'}
+                          aria-label={isExp ? t('하위 접기') : t('하위 펼치기')}
                           onClick={e => {
                             e.stopPropagation()
                             setExpandedClocks(prev => ({ ...prev, [ck.id]: !prev[ck.id] }))
@@ -161,7 +163,7 @@ export function CtsClockTreeTable({
                       {ck.gen_rule && <span className="fp-cts-rule-tag">{ck.gen_rule}</span>}
                       {parentIds.length > 1 && <span className="fp-cts-rule-tag" title={multiParentLabel.slice(3)}>MUX×{parentIds.length}</span>}
                       {sharedPeerIds.length > 0 && (
-                        <span className="fp-cts-rule-tag" title={`물리 배선 공유/합류 (clock_set · 계층 부모 아님): ${sharedPeerIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ')}`}>
+                        <span className="fp-cts-rule-tag" title={t('물리 배선 공유/합류 (clock_set · 계층 부모 아님): {{sharedPeerIds}}', { sharedPeerIds: sharedPeerIds.map(pid => store.clockNameById.get(pid) || `clk_${pid}`).join(', ') })}>
                           JOIN×{sharedPeerIds.length}
                         </span>
                       )}
@@ -189,7 +191,7 @@ export function CtsClockTreeTable({
                           onSkewGroupFilterChange(isSgAct ? 'all' : sg.name)
                           onViewChange({ ...view, clockId: ck.id, selectedNodeId: null, selectedSinkIdx: null })
                         }}
-                        title="클릭 시 해당 Skew Group 기준으로 Latency Graph 및 Sink Pins 필터링"
+                        title={t('클릭 시 해당 Skew Group 기준으로 Latency Graph 및 Sink Pins 필터링')}
                       >
                         <td className="is-mono is-cta-sg" style={{ paddingLeft: `${20 + depth * 12}px` }}>
                           <em className="fp-cts-mg-badge is-sg">SG</em>

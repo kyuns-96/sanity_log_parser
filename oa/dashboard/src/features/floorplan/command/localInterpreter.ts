@@ -17,6 +17,7 @@ import {
 } from './engineTypesAndMatchers'
 import { guardPlanCapabilities } from './capabilityGuards'
 import { runFloorplanQuery } from './queryRunnerSync'
+import i18n from '@/lib/i18n'
 
 /* -------------------------------------------------------------------------- */
 /* Phase-1 Local Natural-Language & JSON/Tcl Command Interpreter              */
@@ -216,7 +217,7 @@ function parseClauseToPlan(
     const topTarget = qRes.focusTargets?.[0]
     if (topTarget?.bbox) {
       actions.push({ type: 'camera.focus_bbox', bbox: topTarget.bbox, paddingRatio: 0.35 })
-      notes.push(`${qRes.title} — 1위 영역(${topTarget.label})으로 확대합니다.`)
+      notes.push(i18n.t('{{title}} — 1위 영역({{label}})으로 확대합니다.', { title: qRes.title, label: topTarget.label }))
     } else {
       notes.push(qRes.summary)
     }
@@ -655,7 +656,7 @@ function parseClauseToPlan(
     return true
   }
   if (/(배치\s*제안|proposal).*(저장|save)/i.test(t)) {
-    const title = t.match(/['"`]([^'"`]{1,80})['"`]/)?.[1] || `AI 배치 제안 ${new Date().toLocaleTimeString('ko-KR', { hour12: false })}`
+    const title = t.match(/['"`]([^'"`]{1,80})['"`]/)?.[1] || i18n.t('AI 배치 제안 {{value}}', { value: new Date().toLocaleTimeString(i18n.language, { hour12: false }) })
     actions.push({ type: 'proposal.save', title })
     return true
   }
@@ -850,7 +851,7 @@ function parseClauseToPlan(
       )
       const groupLabel = [
         sideMatch ? SPATIAL_SIDE_KO_LABEL[sideMatch] : '',
-        macroKind === 'sram' ? 'SRAM' : '매크로',
+        macroKind === 'sram' ? 'SRAM' : i18n.t('매크로'),
         q || '',
       ].filter(Boolean).join(' ')
       actions.push({
@@ -958,13 +959,13 @@ function detectLocalUnsupportedRequest(text: string): FloorplanAiPlanEnvelope | 
   if (/(실제\s*(?:라우팅|배치|pnr)|innovus\s*실행|fc\s*실행|fusion\s*compiler\s*실행|auto\s*route|run\s*(?:pnr|route|place))/i.test(text)) {
     return {
       mode: 'unsupported',
-      reply: 'Floorplan Review 뷰어는 읽기·검토·배치 초안 도구이므로 실제 PnR(Innovus/FC) 라우팅이나 배치를 직접 실행할 수 없습니다.',
+      reply: i18n.t('Floorplan Review 뷰어는 읽기·검토·배치 초안 도구이므로 실제 PnR(Innovus/FC) 라우팅이나 배치를 직접 실행할 수 없습니다.'),
       unsupported: {
         reasonCode: 'external_tool_required',
-        missingRequirement: '실제 배치·라우팅 실행은 VWP의 Innovus / Fusion Compiler에서 수행해야 합니다.',
+        missingRequirement: i18n.t('실제 배치·라우팅 실행은 VWP의 Innovus / Fusion Compiler에서 수행해야 합니다.'),
         alternatives: [
-          { label: 'Sandbox에서 SRAM 배치 초안 만들기', prompt: 'SRAM 매크로 선택' },
-          { label: 'Routing 혼잡 핫스팟 확인', prompt: 'routing congestion 제일 심한 곳 확대' },
+          { label: i18n.t('Sandbox에서 SRAM 배치 초안 만들기'), prompt: 'SRAM 매크로 선택' },
+          { label: i18n.t('Routing 혼잡 핫스팟 확인'), prompt: 'routing congestion 제일 심한 곳 확대' },
         ],
       },
     }
@@ -972,13 +973,13 @@ function detectLocalUnsupportedRequest(text: string): FloorplanAiPlanEnvelope | 
   if (/(버퍼\s*삽입|netlist\s*수정|네트리스트\s*수정|eco\s*실행|타이밍\s*재계산|ir\s*drop|em\s*해석|lvs\s*검사|drc\s*signoff)/i.test(text)) {
     return {
       mode: 'unsupported',
-      reply: '네트리스트/ECO 수정, Signoff DRC/LVS, IR Drop·EM 해석이나 정적 타이밍 재계산은 이 뷰어에서 수행할 수 없습니다.',
+      reply: i18n.t('네트리스트/ECO 수정, Signoff DRC/LVS, IR Drop·EM 해석이나 정적 타이밍 재계산은 이 뷰어에서 수행할 수 없습니다.'),
       unsupported: {
         reasonCode: 'capability_not_supported',
-        missingRequirement: '외부 Signoff/STA 도구(PrimeTime, RedHawk, Calibre 등) 영역의 작업입니다.',
+        missingRequirement: i18n.t('외부 Signoff/STA 도구(PrimeTime, RedHawk, Calibre 등) 영역의 작업입니다.'),
         alternatives: [
-          { label: 'Sandbox 매크로 겹침/이탈 점검', prompt: '샌드박스 DRC 점검해줘' },
-          { label: 'CTS 최악 Skew Sink 확인', prompt: 'CTS skew 제일 큰 sink 찾아서 줌인해줘' },
+          { label: i18n.t('Sandbox 매크로 겹침/이탈 점검'), prompt: '샌드박스 DRC 점검해줘' },
+          { label: i18n.t('CTS 최악 Skew Sink 확인'), prompt: 'CTS skew 제일 큰 sink 찾아서 줌인해줘' },
         ],
       },
     }
@@ -986,13 +987,13 @@ function detectLocalUnsupportedRequest(text: string): FloorplanAiPlanEnvelope | 
   if (/(원본\s*(?:def|lef)|def\s*(?:파일\s*)?다운로드|lef\s*다운로드|netlist\s*다운로드)/i.test(text)) {
     return {
       mode: 'unsupported',
-      reply: '보안·저장 경계 정책상 원본 DEF/LEF 파일이나 네트리스트는 OA 웹에서 다운로드하거나 AI에 제공할 수 없습니다.',
+      reply: i18n.t('보안·저장 경계 정책상 원본 DEF/LEF 파일이나 네트리스트는 OA 웹에서 다운로드하거나 AI에 제공할 수 없습니다.'),
       unsupported: {
         reasonCode: 'out_of_scope',
-        missingRequirement: '원본 CAD 파일(DEF/LEF)은 VWP 내부에만 보관됩니다.',
+        missingRequirement: i18n.t('원본 CAD 파일(DEF/LEF)은 VWP 내부에만 보관됩니다.'),
         alternatives: [
-          { label: '현재 도면 스냅샷 캡처', prompt: '화면 스냅샷 캡처해줘' },
-          { label: '컨텍스트 요약 보기', prompt: '/context' },
+          { label: i18n.t('현재 도면 스냅샷 캡처'), prompt: '화면 스냅샷 캡처해줘' },
+          { label: i18n.t('컨텍스트 요약 보기'), prompt: '/context' },
         ],
       },
     }
@@ -1000,12 +1001,12 @@ function detectLocalUnsupportedRequest(text: string): FloorplanAiPlanEnvelope | 
   if (/(confluence|컨플루언스).*(수정|편집|삭제|덮어쓰|update|delete|edit)/i.test(text)) {
     return {
       mode: 'unsupported',
-      reply: 'Confluence 연동은 안전 정책상 신규 페이지 생성(Create-Only)만 지원하며 기존 페이지 수정·삭제는 불가능합니다.',
+      reply: i18n.t('Confluence 연동은 안전 정책상 신규 페이지 생성(Create-Only)만 지원하며 기존 페이지 수정·삭제는 불가능합니다.'),
       unsupported: {
         reasonCode: 'capability_not_supported',
-        missingRequirement: 'Confluence 기존 페이지 수정/삭제는 정책상 차단되어 있습니다.',
+        missingRequirement: i18n.t('Confluence 기존 페이지 수정/삭제는 정책상 차단되어 있습니다.'),
         alternatives: [
-          { label: 'Confluence 신규 게시 창 열기', prompt: 'Confluence 열기' },
+          { label: i18n.t('Confluence 신규 게시 창 열기'), prompt: 'Confluence 열기' },
         ],
       },
     }
@@ -1020,15 +1021,15 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
   if (/(매크로|sram).*(이동|옮겨|move)/i.test(t) && !/(-?\d+(?:\.\d+)?)/.test(t)) {
     return {
       mode: 'clarify',
-      reply: '매크로를 어느 방향으로 얼마나 이동할지 알려주세요.',
+      reply: i18n.t('매크로를 어느 방향으로 얼마나 이동할지 알려주세요.'),
       clarification: {
-        question: '이동 방향과 거리(µm) 또는 정렬 방식을 선택해 주세요.',
+        question: i18n.t('이동 방향과 거리(µm) 또는 정렬 방식을 선택해 주세요.'),
         reason: 'missing_parameter',
         options: [
-          { label: '선택 매크로 왼쪽 정렬', value: /* i18n-ignore */ '선택 매크로 왼쪽 정렬', action: { type: 'sandbox.align', edge: 'left' } },
-          { label: '선택 매크로 오른쪽 +20µm 이동', value: /* i18n-ignore */ '오른쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 20, dy: 0 } },
-          { label: '선택 매크로 위쪽 +20µm 이동', value: /* i18n-ignore */ '위쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 0, dy: 20 } },
-          { label: 'X축 15µm 간격 나열', value: /* i18n-ignore */ 'X축 15um 간격 배치', action: { type: 'sandbox.stack', axis: 'x', gapUm: 15 } },
+          { label: i18n.t('선택 매크로 왼쪽 정렬'), value: '선택 매크로 왼쪽 정렬', action: { type: 'sandbox.align', edge: 'left' } },
+          { label: i18n.t('선택 매크로 오른쪽 +20µm 이동'), value: '오른쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 20, dy: 0 } },
+          { label: i18n.t('선택 매크로 위쪽 +20µm 이동'), value: '위쪽으로 20um 이동', action: { type: 'sandbox.move', dx: 0, dy: 20 } },
+          { label: i18n.t('X축 15µm 간격 나열'), value: 'X축 15um 간격 배치', action: { type: 'sandbox.stack', axis: 'x', gapUm: 15 } },
         ],
         allowFreeText: true,
       },
@@ -1044,8 +1045,8 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
       const options: FloorplanClarificationOption[] = siblings.slice(0, 5).map(s => {
         const label = (s.step || s.fp_ver).toUpperCase()
         return {
-          label: isCompare ? `${label} 스텝과 비교` : `${label} 스텝으로 이동`,
-          value: isCompare ? `${label} 스텝 비교` : `${label} 스텝으로 이동`,
+          label: isCompare ? i18n.t('{{label}} 스텝과 비교', { label }) : i18n.t('{{label}} 스텝으로 이동', { label }),
+          value: isCompare ? i18n.t('{{label}} 스텝 비교', { label }) : i18n.t('{{label}} 스텝으로 이동', { label }),
           action: isCompare
             ? { type: 'scope.set_compare', fpId: s.id }
             : { type: 'scope.switch_step', fpId: s.id },
@@ -1053,9 +1054,9 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
       })
       return {
         mode: 'clarify',
-        reply: isCompare ? '비교할 대상 스텝을 선택해 주세요.' : '전환할 대상 스텝을 선택해 주세요.',
+        reply: isCompare ? i18n.t('비교할 대상 스텝을 선택해 주세요.') : i18n.t('전환할 대상 스텝을 선택해 주세요.'),
         clarification: {
-          question: isCompare ? '어느 스텝과 비교할까요?' : '어느 스텝으로 전환할까요?',
+          question: isCompare ? i18n.t('어느 스텝과 비교할까요?') : i18n.t('어느 스텝으로 전환할까요?'),
           reason: 'missing_parameter',
           options,
           allowFreeText: true,
@@ -1077,31 +1078,31 @@ function detectLocalClarification(text: string, host: FloorplanCommandHost): Flo
         const candidates: FloorplanClarificationOption[] = []
         for (const m of mods.slice(0, 4)) {
           candidates.push({
-            label: `모듈 ${m.path} (${m.cellCount.toLocaleString()} cells)`,
-            value: /* i18n-ignore */ `모듈 '${m.path}' 확대`,
+            label: i18n.t('모듈 {{path}} ({{cellCount}} cells)', { path: m.path, cellCount: m.cellCount.toLocaleString() }),
+            value: `모듈 '${m.path}' 확대`,
             action: { type: 'camera.focus_module', query: m.path, highlight: true },
           })
         }
         for (const m of macros.slice(0, Math.max(0, 5 - candidates.length))) {
           candidates.push({
-            label: `매크로 ${m.inst_name} (${m.kind})`,
-            value: /* i18n-ignore */ `매크로 '${m.inst_name}' 확대`,
+            label: i18n.t('매크로 {{instName}} ({{kind}})', { instName: m.inst_name, kind: m.kind }),
+            value: `매크로 '${m.inst_name}' 확대`,
             action: { type: 'camera.focus_macro', query: m.inst_name, select: true },
           })
         }
         if (candidates.length >= 2) {
           if (mods.length >= 2) {
             candidates.push({
-              label: `일치 모듈 전체 색칠 (${Math.min(mods.length, 16)}개)`,
-              value: /* i18n-ignore */ `모듈 '${q}' 색칠`,
+              label: i18n.t('일치 모듈 전체 색칠 ({{count}}개)', { count: Math.min(mods.length, 16) }),
+              value: `모듈 '${q}' 색칠`,
               action: { type: 'color.apply', target: 'module', patterns: [q], focusFirst: true },
             })
           }
           return {
             mode: 'clarify',
-            reply: `'${q}'와 일치하는 후보가 ${mods.length + macros.length}개 있습니다. 어느 대상을 확대할까요?`,
+            reply: i18n.t('\'{{value}}\'와 일치하는 후보가 {{count}}개 있습니다. 어느 대상을 확대할까요?', { value: q, count: mods.length + macros.length }),
             clarification: {
-              question: `'${q}' 검색 결과 중 확대할 대상을 선택해 주세요.`,
+              question: i18n.t('\'{{value}}\' 검색 결과 중 확대할 대상을 선택해 주세요.', { value: q }),
               reason: 'ambiguous_target',
               options: candidates.slice(0, 6),
               allowFreeText: true,
@@ -1210,8 +1211,8 @@ function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): Floo
           { fpId: cand.id, ...sharedView },
         ]
         options.push({
-          label: `${foundFirst.label} vs ${cand.label} (${cand.fpVer}) 비교`,
-          value: /* i18n-ignore */ `좌우 분할해서 ${foundFirst.label}과 ${cand.label} 비교해줘`,
+          label: i18n.t('{{label}} vs {{label2}} ({{fpVer}}) 비교', { label: foundFirst.label, label2: cand.label, fpVer: cand.fpVer }),
+          value: `좌우 분할해서 ${foundFirst.label}과 ${cand.label} 비교해줘`,
           action: { type: 'split.compare', layout: layout === 'grid' ? 'row' : layout, cameraSync: true, panes: pairSpecs },
         })
       }
@@ -1221,8 +1222,8 @@ function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): Floo
         const a = avail[i]
         const b = avail[i + 1]
         options.push({
-          label: `${a.label} vs ${b.label} 비교`,
-          value: /* i18n-ignore */ `좌우 분할해서 ${a.label}과 ${b.label} 비교해줘`,
+          label: i18n.t('{{label}} vs {{label2}} 비교', { label: a.label, label2: b.label }),
+          value: `좌우 분할해서 ${a.label}과 ${b.label} 비교해줘`,
           action: {
             type: 'split.compare',
             layout: 'row',
@@ -1237,14 +1238,14 @@ function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): Floo
     }
 
     const availSummary = avail.length
-      ? `현재 블록 DB 버전: ${avail.slice(0, 10).map(a => `${a.label}(${a.fpVer})`).join(', ')}`
-      : '현재 블록에 비교 가능한 다른 DB 버전이 없습니다.'
+      ? i18n.t('현재 블록 DB 버전: {{avail}}', { avail: avail.slice(0, 10).map(a => `${a.label}(${a.fpVer})`).join(', ') })
+      : i18n.t('현재 블록에 비교 가능한 다른 DB 버전이 없습니다.')
 
     return {
       mode: 'clarify',
-      reply: `요청하신 '${missing.map(m => m.raw).join(', ')}' 버전을 현재 블록 DB에서 찾지 못했습니다. ${availSummary}`,
+      reply: i18n.t('요청하신 \'{{missing}}\' 버전을 현재 블록 DB에서 찾지 못했습니다. {{availSummary}}', { missing: missing.map(m => m.raw).join(', '), availSummary }),
       clarification: {
-        question: '실제 등록된 버전 중 비교할 대상을 선택해 주세요.',
+        question: i18n.t('실제 등록된 버전 중 비교할 대상을 선택해 주세요.'),
         reason: 'ambiguous_target',
         options,
         allowFreeText: true,
@@ -1256,21 +1257,20 @@ function detectLocalSplitCompare(text: string, host: FloorplanCommandHost): Floo
     fpId: r.hit!.id,
     ...sharedView,
   }))
-  const layoutText = layout === 'col' ? '상하' : layout === 'grid' ? '2×2 그리드' : '좌우'
+  const layoutText = layout === 'col' ? i18n.t('상하') : layout === 'grid' ? i18n.t('2×2 그리드') : i18n.t('좌우')
   const viewText = sharedView.ctsEnabled
-    ? 'CTS 오버레이'
+    ? i18n.t('CTS 오버레이')
     : sharedView.densityMap === 'cell_fc'
-      ? 'Cell Density 히트맵'
+      ? i18n.t('Cell Density 히트맵')
       : sharedView.densityMap === 'vt_ratio'
-        ? 'LVT/Vth 히트맵'
+        ? i18n.t('LVT/Vth 히트맵')
         : sharedView.densityMap === 'routing_density'
-          ? `Routing(${sharedView.routingLayer || 'All'}) 히트맵`
+          ? i18n.t('Routing({{routingLayer}}) 히트맵', { routingLayer: sharedView.routingLayer || 'All' })
           : ''
 
   return {
     mode: 'execute',
-    reply: `${resolvedList.map(r => r.hit!.label).join(' vs ')}를 ${layoutText} ${panes.length}분할로 열고`
-      + `${viewText ? ` 양쪽 창에 ${viewText}를 적용해` : ''} 카메라 동기화로 비교합니다.`,
+    reply: i18n.t('{{resolvedList}}를 {{layoutText}} {{count}}분할로 열고{{viewText}} 카메라 동기화로 비교합니다.', { resolvedList: resolvedList.map(r => r.hit!.label).join(' vs '), layoutText, count: panes.length, viewText: viewText ? ` ${i18n.t('양쪽 창에 {{viewText}}를 적용해', { viewText })}` : '' }),
     actions: [
       {
         type: 'split.compare',
@@ -1368,8 +1368,8 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
       const srams = eff.filter(m => m.kind === 'sram')
       const sampleMasters = Array.from(new Set(srams.map(m => m.master).filter(Boolean))).slice(0, 4)
       const options: FloorplanClarificationOption[] = sampleMasters.map(master => ({
-        label: `${master} (${srams.filter(m => m.master === master).length}개) ${tiers}단 배치`,
-        value: /* i18n-ignore */ `*${master}* memory들을 ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
+        label: i18n.t('{{master}} ({{count}}개) {{tiers}}단 배치', { master, count: srams.filter(m => m.master === master).length, tiers }),
+        value: `*${master}* memory들을 ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
         action: {
           type: 'sandbox.pack_grid',
           targets: [`*${master}*`],
@@ -1383,8 +1383,8 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
       }))
       if (srams.length > 0) {
         options.push({
-          label: `전체 SRAM (${srams.length}개) ${tiers}단 배치`,
-          value: /* i18n-ignore */ `전체 SRAM ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
+          label: i18n.t('전체 SRAM ({{count}}개) {{tiers}}단 배치', { count: srams.length, tiers }),
+          value: `전체 SRAM ${corner}에 ${gapUm ?? 15}um 간격 ${tiers}단 배치`,
           action: {
             type: 'sandbox.pack_grid',
             kind: 'sram',
@@ -1398,9 +1398,9 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
       }
       return {
         mode: 'clarify',
-        reply: `현재 도면에서 '${targetPattern}' 패턴과 일치하는 매크로를 찾지 못했습니다. (전체 SRAM ${srams.length}개)`,
+        reply: i18n.t('현재 도면에서 \'{{targetPattern}}\' 패턴과 일치하는 매크로를 찾지 못했습니다. (전체 SRAM {{count}}개)', { targetPattern, count: srams.length }),
         clarification: {
-          question: '현재 도면에 존재하는 매크로 대상으로 배치할까요?',
+          question: i18n.t('현재 도면에 존재하는 매크로 대상으로 배치할까요?'),
           reason: 'ambiguous_target',
           options: options.slice(0, 6),
           allowFreeText: true,
@@ -1420,11 +1420,11 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
     maxTiers,
   }
 
-  const targetDesc = targetPattern || (kind === 'sram' ? 'SRAM 메모리' : '선택 매크로')
-  const tierDesc = maxTiers > tiers ? `${tiers}단(부족 시 최대 ${maxTiers}단)` : `${tiers}단`
+  const targetDesc = targetPattern || (kind === 'sram' ? i18n.t('SRAM 메모리') : i18n.t('선택 매크로'))
+  const tierDesc = maxTiers > tiers ? i18n.t('{{tiers}}단(부족 시 최대 {{maxTiers}}단)', { tiers, maxTiers }) : i18n.t('{{tiersUsed}}단', { tiersUsed: tiers })
   return {
     mode: 'execute',
-    reply: `${targetDesc}를 ${corner} 구석에 ${gapUm ?? 15}µm 간격 · ${tierDesc}으로 자동 배치합니다 (Sandbox 초안 · Undo 가능).`,
+    reply: i18n.t('{{targetDesc}}를 {{corner}} 구석에 {{gapUm}}µm 간격 · {{tierDesc}}으로 자동 배치합니다 (Sandbox 초안 · Undo 가능).', { targetDesc, corner, gapUm: gapUm ?? 15, tierDesc }),
     actions: [action],
   }
 }
@@ -1436,7 +1436,7 @@ export function interpretLocalCommand(
 ): LocalInterpretResult {
   const trimmed = rawText.trim()
   if (!trimmed) {
-    return { envelope: { mode: 'reply', reply: '명령을 입력하세요. (`/help`로 예시 보기)' } }
+    return { envelope: { mode: 'reply', reply: i18n.t('명령을 입력하세요. (`/help`로 예시 보기)') } }
   }
 
   // Follow-up numeric answer to a previous clarification card ("1", "2번", "#3")
@@ -1451,7 +1451,7 @@ export function interpretLocalCommand(
             envelope: guardPlanCapabilities(
               {
                 mode: 'execute',
-                reply: `'${chosen.label}' 선택지를 실행합니다.`,
+                reply: i18n.t('\'{{label}}\' 선택지를 실행합니다.', { label: chosen.label }),
                 actions: [chosen.action],
               },
               host,
@@ -1492,7 +1492,7 @@ export function interpretLocalCommand(
       return {
         envelope: {
           mode: 'query',
-          reply: `get_cells 조회를 실행합니다.${pattern ? ` (${pattern})` : ''}`,
+          reply: i18n.t('get_cells 조회를 실행합니다.{{pattern}}', { pattern: pattern ? ` (${pattern})` : '' }),
           queries: [{
             type: 'get_cells',
             ...(pattern ? { pattern } : {}),
@@ -1511,7 +1511,7 @@ export function interpretLocalCommand(
       return {
         envelope: {
           mode: 'query',
-          reply: `get_nets 조회를 실행합니다.${pattern ? ` (${pattern})` : ''}`,
+          reply: i18n.t('get_nets 조회를 실행합니다.{{pattern}}', { pattern: pattern ? ` (${pattern})` : '' }),
           queries: [{
             type: 'get_nets',
             ...(pattern ? { pattern } : {}),
@@ -1534,7 +1534,7 @@ export function interpretLocalCommand(
     return {
       envelope: {
         mode: 'query',
-        reply: `get_pins 조회를 실행합니다.${pattern ? ` (${pattern})` : ''}`,
+        reply: i18n.t('get_pins 조회를 실행합니다.{{pattern}}', { pattern: pattern ? ` (${pattern})` : '' }),
         queries: [{
           type: 'get_pins',
           ...(pattern ? { pattern } : {}),
@@ -1555,18 +1555,18 @@ export function interpretLocalCommand(
       envelope: {
         mode: 'reply',
         reply: [
-          'Floorplan AI 커맨드 (OA AI 연결 시 자유 자연어 · 미연결 시 로컬 엔진/JSON/Tcl 지원):',
-          '• 다중 DB 분할 비교: "좌우로 스플릿해서 eco12번과 eco17의 cell 밀도를 비교해줘", "place, cts, route, eco12 4분할"',
-          '• 다단 매크로 배치(B): "*ELG* memory들을 왼쪽 구석에 40um간격으로 2단으로 쌓아줘 부족하면 3단까지 가능"',
-          '• 핫스팟/히트맵: "M4 congestion 제일 심한 곳 확대", "LVT 40% 이상 히트맵", "이전 스텝 밀도 비교", "히트맵 꺼"',
-          '• CTS: "CTS 최악 skew sink 줌인", "CTS latency 컬러", "CTS tree 탭 열어", "CTS 꺼"',
-          '• 모듈/매크로: "모듈 전체 색칠", "모듈 색칠 초기화", "SRAM 매크로 조회", "화면 맞춤"',
-          '• 창 분할/전체화면: "좌우 분할하고 카메라 동기화 켜줘", "분할 해제", "전체화면 켜"',
-          '• 체크리스트 뷰: "체크리스트 2번 뷰 열어줘", "BIST 체크리스트 뷰 열어줘", "LVT 40% 켜고 1번 체크리스트에 \'LVT 확인\' 뷰 추가해줘", "현재 화면 추가 뷰로 등록해줘"',
-          '• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)',
-          '• 역질문/불가능 안내: 없는 버전이나 모호한 명령은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내',
-          '• EDA 조회 명령: `get_cells *alu* -type ff`, `get_cells -type macro`, `get_nets *clk*`, `get_pins -side L -dir INPUT`',
-          '• 개발/검증: `/context`, `/schema`, `/undo`, JSON `{"actions":[...]}` 직접 붙여넣기',
+          i18n.t('Floorplan AI 커맨드 (OA AI 연결 시 자유 자연어 · 미연결 시 로컬 엔진/JSON/Tcl 지원):'),
+          i18n.t('• 다중 DB 분할 비교: "좌우로 스플릿해서 eco12번과 eco17의 cell 밀도를 비교해줘", "place, cts, route, eco12 4분할"'),
+          i18n.t('• 다단 매크로 배치(B): "*ELG* memory들을 왼쪽 구석에 40um간격으로 2단으로 쌓아줘 부족하면 3단까지 가능"'),
+          i18n.t('• 핫스팟/히트맵: "M4 congestion 제일 심한 곳 확대", "LVT 40% 이상 히트맵", "이전 스텝 밀도 비교", "히트맵 꺼"'),
+          i18n.t('• CTS: "CTS 최악 skew sink 줌인", "CTS latency 컬러", "CTS tree 탭 열어", "CTS 꺼"'),
+          i18n.t('• 모듈/매크로: "모듈 전체 색칠", "모듈 색칠 초기화", "SRAM 매크로 조회", "화면 맞춤"'),
+          i18n.t('• 창 분할/전체화면: "좌우 분할하고 카메라 동기화 켜줘", "분할 해제", "전체화면 켜"'),
+          i18n.t('• 체크리스트 뷰: "체크리스트 2번 뷰 열어줘", "BIST 체크리스트 뷰 열어줘", "LVT 40% 켜고 1번 체크리스트에 \'LVT 확인\' 뷰 추가해줘", "현재 화면 추가 뷰로 등록해줘"'),
+          i18n.t('• 편집 초안(B): "SRAM 매크로 선택해서 왼쪽 정렬", "바운드 이탈 확인", "create_bound ..." Tcl 붙여넣기, "리뷰 저장해줘"(확인 카드)'),
+          i18n.t('• 역질문/불가능 안내: 없는 버전이나 모호한 명령은 선택지 역질문, 뷰어 밖 요청("실제 PnR 라우팅 돌려줘")은 불가 사유+대안 안내'),
+          i18n.t('• EDA 조회 명령: `get_cells *alu* -type ff`, `get_cells -type macro`, `get_nets *clk*`, `get_pins -side L -dir INPUT`'),
+          i18n.t('• 개발/검증: `/context`, `/schema`, `/undo`, JSON `{"actions":[...]}` 직접 붙여넣기'),
         ].join('\n'),
       },
     }
@@ -1574,7 +1574,7 @@ export function interpretLocalCommand(
 
   if (/^\/undo\b/i.test(trimmed)) {
     return {
-      envelope: { mode: 'reply', reply: '직전 AI 커맨드 배치를 되돌립니다.' },
+      envelope: { mode: 'reply', reply: i18n.t('직전 AI 커맨드 배치를 되돌립니다.') },
       isUndoRequest: true,
     }
   }
@@ -1583,7 +1583,7 @@ export function interpretLocalCommand(
     return {
       envelope: {
         mode: 'query',
-        reply: 'OA AI 플래너에 전달될 Compact Context Digest를 조회합니다.',
+        reply: i18n.t('OA AI 플래너에 전달될 Compact Context Digest를 조회합니다.'),
         queries: [{ type: 'query.context' }],
       },
     }
@@ -1593,9 +1593,7 @@ export function interpretLocalCommand(
     return {
       envelope: {
         mode: 'reply',
-        reply: `지원 스키마 (${FLOORPLAN_COMMAND_SCHEMA_VERSION}): Action ${ALL_ACTION_TYPES.length}종 (Tier 0/1/2) · Query ${ALL_QUERY_TYPES.length}종 · Mode 5종(execute/query/clarify/unsupported/reply).\n`
-          + `Action: ${ALL_ACTION_TYPES.join(', ')}\n`
-          + `Query: ${ALL_QUERY_TYPES.join(', ')}`,
+        reply: i18n.t('지원 스키마 ({{floorplanCommandSchemaVersion}}): Action {{aLLACTIONTYPESCount}}종 (Tier 0/1/2) · Query {{aLLQUERYTYPESCount}}종 · Mode 5종(execute/query/clarify/unsupported/reply).\nAction: {{allActionTypes}}\nQuery: {{allQueryTypes}}', { floorplanCommandSchemaVersion: FLOORPLAN_COMMAND_SCHEMA_VERSION, aLLACTIONTYPESCount: ALL_ACTION_TYPES.length, aLLQUERYTYPESCount: ALL_QUERY_TYPES.length, allActionTypes: ALL_ACTION_TYPES.join(', '), allQueryTypes: ALL_QUERY_TYPES.join(', ') }),
       },
     }
   }
@@ -1609,7 +1607,7 @@ export function interpretLocalCommand(
         return {
           envelope: {
             mode: 'reply',
-            reply: `JSON 스키마 검증 실패:\n• ${validated.errors.join('\n• ')}`,
+            reply: i18n.t('JSON 스키마 검증 실패:\n• {{errors}}', { errors: validated.errors.join('\n• ') }),
             warnings: validated.errors,
           },
         }
@@ -1627,7 +1625,7 @@ export function interpretLocalCommand(
       return {
         envelope: {
           mode: 'reply',
-          reply: `JSON 파싱 오류: ${err instanceof Error ? err.message : '올바른 JSON 형식이 아닙니다.'}`,
+          reply: i18n.t('JSON 파싱 오류: {{message}}', { message: err instanceof Error ? err.message : i18n.t('올바른 JSON 형식이 아닙니다.') }),
         },
       }
     }
@@ -1638,7 +1636,7 @@ export function interpretLocalCommand(
     return {
       envelope: {
         mode: 'execute',
-        reply: '입력한 Floorplan Bound Tcl 명령을 파싱해 도면에 추가합니다.',
+        reply: i18n.t('입력한 Floorplan Bound Tcl 명령을 파싱해 도면에 추가합니다.'),
         actions: [{ type: 'bound.add_from_tcl', tcl: trimmed, tool: 'auto' }],
       },
     }
@@ -1697,15 +1695,15 @@ export function interpretLocalCommand(
     return {
       envelope: {
         mode: 'clarify',
-        reply: `로컬 엔진에서 요청 의도를 명확히 파악하지 못했습니다: "${trimmed}"`,
+        reply: i18n.t('로컬 엔진에서 요청 의도를 명확히 파악하지 못했습니다: "{{trimmed}}"', { trimmed }),
         clarification: {
-          question: '어떤 작업을 원하시는지 선택하거나 조금 더 구체적으로 말씀해 주세요. (OA AI 연결 시 자유 자연어가 지원됩니다.)',
+          question: i18n.t('어떤 작업을 원하시는지 선택하거나 조금 더 구체적으로 말씀해 주세요. (OA AI 연결 시 자유 자연어가 지원됩니다.)'),
           reason: 'ambiguous_target',
           options: [
-            { label: 'Routing 혼잡 핫스팟 확대', value: /* i18n-ignore */ 'routing congestion 제일 심한 곳 확대' },
-            { label: 'LVT 40%+ 히트맵 보기', value: /* i18n-ignore */ 'LVT 히트맵 켜고 40% 이상만 보여줘' },
-            { label: '모듈 전체 색칠', value: /* i18n-ignore */ '모듈 전체 색칠해줘' },
-            { label: '지원 명령어 도움말 (/help)', value: '/help' },
+            { label: i18n.t('Routing 혼잡 핫스팟 확대'), value: 'routing congestion 제일 심한 곳 확대' },
+            { label: i18n.t('LVT 40%+ 히트맵 보기'), value: 'LVT 히트맵 켜고 40% 이상만 보여줘' },
+            { label: i18n.t('모듈 전체 색칠'), value: '모듈 전체 색칠해줘' },
+            { label: i18n.t('지원 명령어 도움말 (/help)'), value: '/help' },
           ],
           allowFreeText: true,
         },
@@ -1716,10 +1714,10 @@ export function interpretLocalCommand(
   const summaryParts: string[] = []
   if (notes.length) summaryParts.push(notes.join(' '))
   if (actions.length && !notes.length) {
-    summaryParts.push(`${actions.map(describeActionShort).join(' → ')} 실행`)
+    summaryParts.push(i18n.t('{{actions}} 실행', { actions: actions.map(describeActionShort).join(' → ') }))
   }
   if (queries.length) {
-    summaryParts.push(`조회 ${queries.length}건 수행`)
+    summaryParts.push(i18n.t('조회 {{count}}건 수행', { count: queries.length }))
   }
 
   return {
@@ -1729,7 +1727,7 @@ export function interpretLocalCommand(
         reply: summaryParts.join(' · '),
         ...(actions.length ? { actions } : {}),
         ...(queries.length ? { queries } : {}),
-        ...(unmatched.length ? { warnings: [`해석 생략 구문: ${unmatched.join(' / ')}`] } : {}),
+        ...(unmatched.length ? { warnings: [i18n.t('해석 생략 구문: {{unmatched}}', { unmatched: unmatched.join(' / ') })] } : {}),
       },
       host,
     ),

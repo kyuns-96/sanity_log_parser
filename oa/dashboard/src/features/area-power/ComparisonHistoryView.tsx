@@ -5,13 +5,15 @@ import { Badge, Button, Empty } from './components/workspace'
 import type { AtlasProject } from '@/features/atlas/atlasContext'
 import { formatRevisionLabel } from '@/lib/versionUtils'
 import type { TrackingOverviewData } from './trackingApi'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 // Month/day and minutes are enough to tell history rows apart; the full time is in the tooltip.
 const shortDate = (value?: string | null) => {
   if (!value) return '—'
   const at = new Date(value)
   if (Number.isNaN(at.getTime())) return date(value)
-  return at.toLocaleString('ko-KR', { ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: '2-digit' as const }), month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+  return at.toLocaleString(i18n.language, { ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: '2-digit' as const }), month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 interface ComparisonHistoryViewProps {
@@ -33,6 +35,7 @@ export function ComparisonHistoryView({
   trackingData,
   onOpenComparison,
 }: ComparisonHistoryViewProps) {
+  const { t } = useTranslation()
   const [sourceFilter, setSourceFilter] = useState<'all' | 'manual' | 'auto'>('all')
   const [kindFilter, setKindFilter] = useState<'all' | 'previous_project' | 'previous_version'>('all')
   const [blockFilter, setBlockFilter] = useState('')
@@ -107,24 +110,24 @@ export function ComparisonHistoryView({
   }, [enriched, sourceFilter, kindFilter, blockFilter, query])
 
   if (!comparisons.length) {
-    return <Empty title="저장된 비교 이력이 없습니다">‘직접 비교’에서 비교를 실행하면 여기에 블록·버전·코너별 이력이 쌓여 언제든 다시 열 수 있습니다.</Empty>
+    return <Empty title={t('저장된 비교 이력이 없습니다')}>{t('‘직접 비교’에서 비교를 실행하면 여기에 블록·버전·코너별 이력이 쌓여 언제든 다시 열 수 있습니다.')}</Empty>
   }
 
   return (
     <div className="history-view">
-      <section className="panel history-filter-bar" aria-label="비교 이력 필터">
-        <div className="view-switch" role="group" aria-label="실행 출처">
-          {([['all', `전체 (${enriched.length})`], ['manual', '수동 비교'], ['auto', '자동 분석']] as const).map(([val, label]) => (
+      <section className="panel history-filter-bar" aria-label={t('비교 이력 필터')}>
+        <div className="view-switch" role="group" aria-label={t('실행 출처')}>
+          {([['all', t('전체 ({{enrichedCount}})', { enrichedCount: enriched.length })], ['manual', t('수동 비교')], ['auto', t('자동 분석')]] as const).map(([val, label]) => (
             <button key={val} type="button" aria-pressed={sourceFilter === val} onClick={() => setSourceFilter(val)}>{label}</button>
           ))}
         </div>
-        <div className="view-switch" role="group" aria-label="비교 방식">
-          {([['all', '전체 방식'], ['previous_project', '기준 프로젝트'], ['previous_version', '이전 버전']] as const).map(([val, label]) => (
+        <div className="view-switch" role="group" aria-label={t('비교 방식')}>
+          {([['all', t('전체 방식')], ['previous_project', t('기준 프로젝트')], ['previous_version', t('이전 버전')]] as const).map(([val, label]) => (
             <button key={val} type="button" aria-pressed={kindFilter === val} onClick={() => setKindFilter(val)}>{label}</button>
           ))}
         </div>
-        <select aria-label="블록 필터" value={blockFilter} onChange={e => setBlockFilter(e.target.value)}>
-          <option value="">전체 블록</option>
+        <select aria-label={t('블록 필터')} value={blockFilter} onChange={e => setBlockFilter(e.target.value)}>
+          <option value="">{t('전체 블록')}</option>
           {project.blocks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>
         <label className="history-search">
@@ -133,27 +136,27 @@ export function ComparisonHistoryView({
             type="search"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="NET_VER, REVISION, 코너, 파일명 검색"
+            placeholder={t('NET_VER, REVISION, 코너, 파일명 검색')}
           />
         </label>
-        <small className="history-count">{filtered.length}건 표시</small>
+        <small className="history-count">{t('{{count}}건 표시', { count: filtered.length })}</small>
       </section>
 
-      <section className="panel tracking-table-panel" aria-label="저장된 비교 이력 목록">
+      <section className="panel tracking-table-panel" aria-label={t('저장된 비교 이력 목록')}>
         {!filtered.length ? (
-          <p className="muted">검색 조건에 맞는 비교 이력이 없습니다.</p>
+          <p className="muted">{t('검색 조건에 맞는 비교 이력이 없습니다.')}</p>
         ) : (
           <div className="table-scroll">
             <table className="history-table">
               <colgroup><col /><col /><col /><col /><col /><col /></colgroup>
               <thead>
                 <tr>
-                  <th>실행 시각</th>
-                  <th>구분</th>
-                  <th>현재 실행 (블록 · NET_VER · REV · 코너)</th>
-                  <th>비교 기준</th>
-                  <th>상태</th>
-                  <th>열기</th>
+                  <th>{t('실행 시각')}</th>
+                  <th>{t('구분')}</th>
+                  <th>{t('현재 실행 (블록 · NET_VER · REV · 코너)')}</th>
+                  <th>{t('비교 기준')}</th>
+                  <th>{t('상태')}</th>
+                  <th>{t('열기')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -162,14 +165,14 @@ export function ComparisonHistoryView({
                     <td className="history-time" title={date(row.created_at)}>{shortDate(row.created_at)}</td>
                     <td>
                       <div className="tracking-tags">
-                        <Badge value={isAuto ? '자동 분석' : '수동 비교'} />
-                        <span className="side-tag">{kind === 'previous_version' ? '이전 버전' : '기준 프로젝트'}</span>
+                        <Badge value={isAuto ? t('자동 분석') : t('수동 비교')} />
+                        <span className="side-tag">{kind === 'previous_version' ? t('이전 버전') : t('기준 프로젝트')}</span>
                       </div>
                     </td>
                     <td>
                       <div className="tracking-cell-stack tracking-cell-ids" title={[cur.blockName, cur.netVer, cur.revision, cur.corner].filter(Boolean).join(' · ') || cur.fileName}>
                         <strong>
-                          {cur.blockName || '블록 미확인'}
+                          {cur.blockName || t('블록 미확인')}
                           {cur.netVer ? ` · ${cur.netVer}` : ''}
                         </strong>
                         <small>
@@ -181,17 +184,17 @@ export function ComparisonHistoryView({
                       {base ? (
                         <div className="tracking-cell-stack tracking-cell-ids" title={[base.projectName, base.blockName, base.netVer, base.revision, base.corner].filter(Boolean).join(' · ') || base.fileName}>
                           <span>
-                            {[base.projectName, base.blockName].filter(Boolean).join(' · ') || '기준 실행'}
+                            {[base.projectName, base.blockName].filter(Boolean).join(' · ') || t('기준 실행')}
                             {base.netVer ? ` · ${base.netVer}` : ''}
                           </span>
                           <small>{[base.revision, base.corner].filter(Boolean).join(' · ') || base.fileName}</small>
                         </div>
                       ) : (
-                        <small className="text-muted">기준 실행 없음 (단독 관측)</small>
+                        <small className="text-muted">{t('기준 실행 없음 (단독 관측)')}</small>
                       )}
                     </td>
                     <td>
-                      <Badge value={row.payload.result_format === 'hierarchy-reference-v1' && row.state === 'completed' ? '조회 준비 완료' : row.state} />
+                      <Badge value={row.payload.result_format === 'hierarchy-reference-v1' && row.state === 'completed' ? t('조회 준비 완료') : row.state} />
                     </td>
                     <td>
                       <Button
@@ -199,7 +202,7 @@ export function ComparisonHistoryView({
                         size="sm"
                         onClick={e => { e.stopPropagation(); onOpenComparison(row.id) }}
                       >
-                        <History size={13} />결과 열기 →
+                        <History size={13} />{t('결과 열기 →')}
                       </Button>
                     </td>
                   </tr>

@@ -14,6 +14,7 @@ import {
   type FloorplanCommandHost,
 } from './engineTypesAndMatchers'
 import { runFloorplanQueryAsync } from './queryRunnerAsync'
+import i18n from '@/lib/i18n'
 
 export type ViewCtsScanAndPtActionType =
   | 'cts.set_state'
@@ -152,7 +153,7 @@ export async function executeViewCtsScanAndPtAction(
         }
         cnt++
       }
-      record(cnt > 0, cnt > 0 ? 'CTS 오버레이 설정 적용' : 'CTS 팩이 로드되지 않았습니다.')
+      record(cnt > 0, cnt > 0 ? i18n.t('CTS 오버레이 설정 적용') : i18n.t('CTS 팩이 로드되지 않았습니다.'))
       return
     }
 
@@ -160,7 +161,7 @@ export async function executeViewCtsScanAndPtAction(
       const pane = resolveTargetPanes(host, action.pane)[0]
       const store = pane?.ctsPackStore
       if (!pane || !store || !pane.canvasHandle) {
-        record(false, 'CTS 팩이 로드되지 않았습니다.')
+        record(false, i18n.t('CTS 팩이 로드되지 않았습니다.'))
         return
       }
       let sinkIdx: number | null = null
@@ -180,7 +181,7 @@ export async function executeViewCtsScanAndPtAction(
         if (first && typeof first.sinkIdx === 'number') sinkIdx = first.sinkIdx
       }
       if (sinkIdx === null) {
-        record(false, `조건(${action.mode})에 맞는 CTS Sink를 찾지 못했습니다.`)
+        record(false, i18n.t('조건({{mode}})에 맞는 CTS Sink를 찾지 못했습니다.', { mode: action.mode }))
         return
       }
       if (!store.hasSinkNames && pane.cellNamePackStore && store.needsFallbackSinkName(sinkIdx)) {
@@ -188,7 +189,7 @@ export async function executeViewCtsScanAndPtAction(
       }
       const rec = store.getSinkRecord(sinkIdx)
       if (!rec) {
-        record(false, `Sink #${sinkIdx} 정보를 읽지 못했습니다.`)
+        record(false, i18n.t('Sink #{{sinkIdx}} 정보를 읽지 못했습니다.', { sinkIdx }))
         return
       }
       if (pane.activeDensityMap !== 'off') {
@@ -212,7 +213,7 @@ export async function executeViewCtsScanAndPtAction(
     case 'cts.open_tab': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane) {
-        record(false, '대상 창을 찾지 못했습니다.')
+        record(false, i18n.t('대상 창을 찾지 못했습니다.'))
         return
       }
       pane.setInspectorTab('cts')
@@ -220,7 +221,7 @@ export async function executeViewCtsScanAndPtAction(
       if (pane.ctsPackStore && !pane.ctsView.enabled) {
         pane.setCtsView({ ...pane.ctsView, enabled: true })
       }
-      record(true, `CTS '${action.tab}' 탭 열기`)
+      record(true, i18n.t('CTS \'{{tab}}\' 탭 열기', { tab: action.tab }))
       return
     }
 
@@ -228,11 +229,11 @@ export async function executeViewCtsScanAndPtAction(
       const pane = resolveTargetPanes(host, action.pane)[0]
       const srcId = pane?.paneId || host.focusedPaneId || PRIMARY_PANE_ID
       if (!host.openCtsTreeSplit) {
-        record(false, 'CTS 트리 분할 기능이 연결되지 않았습니다.')
+        record(false, i18n.t('CTS 트리 분할 기능이 연결되지 않았습니다.'))
         return
       }
       host.openCtsTreeSplit(srcId, action.axis || 'row', action.graphMode || 'latency')
-      record(true, `CTS 클럭 트리 분할 창 열기 (${action.axis || 'row'} · ${action.graphMode || 'latency'})`)
+      record(true, i18n.t('CTS 클럭 트리 분할 창 열기 ({{axis}} · {{graphMode}})', { axis: action.axis || 'row', graphMode: action.graphMode || 'latency' }))
       return
     }
 
@@ -263,7 +264,7 @@ export async function executeViewCtsScanAndPtAction(
         }
         applied++
       }
-      record(applied > 0, applied > 0 ? 'Scan 오버레이 설정 적용' : '대상 창에 Scan 상태가 연결되지 않았습니다.')
+      record(applied > 0, applied > 0 ? i18n.t('Scan 오버레이 설정 적용') : i18n.t('대상 창에 Scan 상태가 연결되지 않았습니다.'))
       return
     }
 
@@ -271,7 +272,7 @@ export async function executeViewCtsScanAndPtAction(
       const pane = resolveTargetPanes(host, action.pane)[0]
       const store = pane?.scanPackStore
       if (!pane || !store || !pane.canvasHandle) {
-        record(false, 'Scan 팩이 로드되지 않았습니다.')
+        record(false, i18n.t('Scan 팩이 로드되지 않았습니다.'))
         return
       }
       const th = action.thresholdUm ?? pane.scanView?.occClusterThresholdUm ?? null
@@ -282,7 +283,7 @@ export async function executeViewCtsScanAndPtAction(
         const matcher = compileWildcardMatcher(action.occName)
         const hit = store.index.occ_elements.find(o => matcher(o.name) || matcher(o.hier_path))
         if (!hit) {
-          record(false, `'${action.occName}'와 일치하는 OCC를 찾지 못했습니다.`)
+          record(false, i18n.t('\'{{occName}}\'와 일치하는 OCC를 찾지 못했습니다.', { occName: action.occName }))
           return
         }
         pane.setScanView?.(prev => ({
@@ -295,7 +296,7 @@ export async function executeViewCtsScanAndPtAction(
         const [x0, y0, x1, y1] = hit.bbox_um
         if (x1 - x0 > 4 || y1 - y0 > 4) pane.canvasHandle.focusBbox(hit.bbox_um, 0.35)
         else pane.canvasHandle.focusPoint(hit.cx_um, hit.cy_um, action.minZoom ?? 6)
-        record(true, `OCC '${hit.name}' 포커스 (최근접 OCC ${hit.nearest_peer_um ?? '-'}μm)`)
+        record(true, i18n.t('OCC \'{{name}}\' 포커스 (최근접 OCC {{nearestPeerUm}}μm)', { name: hit.name, nearestPeerUm: hit.nearest_peer_um ?? '-' }))
         return
       }
       if (occRes.summary.clusters.length > 0 && action.clusterId !== -1) {
@@ -310,7 +311,7 @@ export async function executeViewCtsScanAndPtAction(
           ...(action.thresholdUm !== undefined ? { occClusterThresholdUm: action.thresholdUm } : {}),
         }))
         pane.canvasHandle.focusBbox(cl.bbox_um, 0.32)
-        record(true, `OCC 군집 #${cl.cluster_id + 1} 포커스 (OCC ${cl.size}개, span ${cl.span_um}μm)`)
+        record(true, i18n.t('OCC 군집 #{{clusterId}} 포커스 (OCC {{count}}개, span {{spanUm}}μm)', { clusterId: cl.cluster_id + 1, count: cl.size, spanUm: cl.span_um }))
         return
       }
       if (occRes.summary.hull_bbox_um) {
@@ -323,10 +324,10 @@ export async function executeViewCtsScanAndPtAction(
           ...(action.thresholdUm !== undefined ? { occClusterThresholdUm: action.thresholdUm } : {}),
         }))
         pane.canvasHandle.focusBbox(occRes.summary.hull_bbox_um, 0.25)
-        record(true, `전체 OCC ${occRes.summary.occ_count}개 영역 포커스 (군집 ${occRes.summary.cluster_count}개)`)
+        record(true, i18n.t('전체 OCC {{occCount}}개 영역 포커스 (군집 {{clusterCount}}개)', { occCount: occRes.summary.occ_count, clusterCount: occRes.summary.cluster_count }))
         return
       }
-      record(false, '표시할 OCC Controller가 없습니다.')
+      record(false, i18n.t('표시할 OCC Controller가 없습니다.'))
       return
     }
 
@@ -334,7 +335,7 @@ export async function executeViewCtsScanAndPtAction(
       const pane = resolveTargetPanes(host, action.pane)[0]
       const store = pane?.scanPackStore
       if (!pane || !store || !pane.canvasHandle) {
-        record(false, 'Scan 팩이 로드되지 않았습니다.')
+        record(false, i18n.t('Scan 팩이 로드되지 않았습니다.'))
         return
       }
       pane.setInspectorTab('scan')
@@ -367,7 +368,7 @@ export async function executeViewCtsScanAndPtAction(
             [Math.min(hop.x0_um, hop.x1_um), Math.min(hop.y0_um, hop.y1_um), Math.max(hop.x0_um, hop.x1_um), Math.max(hop.y0_um, hop.y1_um)],
             0.32,
           )
-          record(true, `${hop.chain_name} hop #${hop.hop_index} 포커스 (${hop.manhattan_um}μm${hop.crosses_macro ? `, Macro 횡단 ${hop.crossed_macro_name || ''}` : ''})`)
+          record(true, i18n.t('{{chainName}} hop #{{hopIndex}} 포커스 ({{manhattanUm}}μm{{crossedMacroName}})', { chainName: hop.chain_name, hopIndex: hop.hop_index, manhattanUm: hop.manhattan_um, crossedMacroName: hop.crosses_macro ? i18n.t(', Macro 횡단 {{crossedMacroName}}', { crossedMacroName: hop.crossed_macro_name || '' }) : '' }))
           return
         }
       }
@@ -385,7 +386,7 @@ export async function executeViewCtsScanAndPtAction(
         targetChain = sorted[0]
       }
       if (!targetChain || !targetChain.bbox_um) {
-        record(false, '포커스할 Scan 체인을 찾지 못했습니다.')
+        record(false, i18n.t('포커스할 Scan 체인을 찾지 못했습니다.'))
         return
       }
       const cid = targetChain.id
@@ -396,14 +397,14 @@ export async function executeViewCtsScanAndPtAction(
         selectedChainIds: prev.selectedChainIds.includes(cid) ? prev.selectedChainIds : [...prev.selectedChainIds.slice(-11), cid],
       }))
       pane.canvasHandle.focusBbox(targetChain.bbox_um, 0.28)
-      record(true, `Scan 체인 '${targetChain.name}' 포커스 (WL ${targetChain.total_wl_um}μm, detour ${targetChain.detour_ratio}x)`)
+      record(true, i18n.t('Scan 체인 \'{{name}}\' 포커스 (WL {{totalWlUm}}μm, detour {{detourRatio}}x)', { name: targetChain.name, totalWlUm: targetChain.total_wl_um, detourRatio: targetChain.detour_ratio }))
       return
     }
 
     case 'scan.open_tab': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane) {
-        record(false, '대상 창을 찾지 못했습니다.')
+        record(false, i18n.t('대상 창을 찾지 못했습니다.'))
         return
       }
       pane.setInspectorTab('scan')
@@ -411,7 +412,7 @@ export async function executeViewCtsScanAndPtAction(
       if (pane.scanPackStore && !pane.scanView?.enabled) {
         pane.setScanView?.({ enabled: true })
       }
-      record(true, `Scan '${action.tab}' 탭 열기`)
+      record(true, i18n.t('Scan \'{{tab}}\' 탭 열기', { tab: action.tab }))
       return
     }
 
@@ -419,7 +420,7 @@ export async function executeViewCtsScanAndPtAction(
     case 'pt.control': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.canvasHandle) {
-        record(false, '대상 캔버스 없음')
+        record(false, i18n.t('대상 캔버스 없음'))
         return
       }
       const res = pane.canvasHandle.controlPtTiming({
@@ -444,29 +445,29 @@ export async function executeViewCtsScanAndPtAction(
 
     case 'ppa.highlight_findings': {
       if (!host.ppaContext?.triage?.findings?.length) {
-        record(false, '연결된 PPA AI 이상치 분석 결과가 없습니다.')
+        record(false, i18n.t('연결된 PPA AI 이상치 분석 결과가 없습니다.'))
         return
       }
       if (!host.highlightPpaFindings) {
-        record(false, 'PPA 이상치 하이라이트 기능이 준비되지 않았습니다.')
+        record(false, i18n.t('PPA 이상치 하이라이트 기능이 준비되지 않았습니다.'))
         return
       }
       host.highlightPpaFindings(action.verdicts ?? ['unexpected', 'needs_review'])
-      record(true, 'PPA 이상치 모듈을 도면에 하이라이트했습니다.')
+      record(true, i18n.t('PPA 이상치 모듈을 도면에 하이라이트했습니다.'))
       return
     }
 
     case 'ppa.open_compare_split': {
       if (!host.ppaContext?.baseline_fp_version_id) {
-        record(false, 'PPA 비교 기준 버전에 대응하는 Floorplan 도면이 없습니다.')
+        record(false, i18n.t('PPA 비교 기준 버전에 대응하는 Floorplan 도면이 없습니다.'))
         return
       }
       if (!host.openPpaSplitCompare) {
-        record(false, 'PPA 기준 분할 비교 기능이 준비되지 않았습니다.')
+        record(false, i18n.t('PPA 기준 분할 비교 기능이 준비되지 않았습니다.'))
         return
       }
       host.openPpaSplitCompare()
-      record(true, 'PPA 기준 도면과 현재 도면을 Split View로 열었습니다.')
+      record(true, i18n.t('PPA 기준 도면과 현재 도면을 Split View로 열었습니다.'))
       return
     }
 

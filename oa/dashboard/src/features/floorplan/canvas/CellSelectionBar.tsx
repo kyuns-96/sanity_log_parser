@@ -34,6 +34,8 @@ import {
 } from './cellPaintOverlay'
 import { formatCellArea, formatCellUm } from './helpers'
 import { useInstanceCopyMenu } from '../InstanceCopyContextMenu'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface CellSelectionBarProps {
   cellPackStore: CellPackStore | null
@@ -82,9 +84,9 @@ function formatCompactArea(a: number): string {
 
 function formatGroupChipLabel(grp: UnifiedPaintedColorGroup): string {
   const parts: string[] = []
-  if (grp.modulePaths.length > 0) parts.push(`모듈 ${grp.modulePaths.length}`)
-  if (grp.macroPaths.length > 0) parts.push(`매크로 ${grp.macroPaths.length}`)
-  if (grp.cellCount > 0) parts.push(`셀 ${grp.cellCount.toLocaleString()}`)
+  if (grp.modulePaths.length > 0) parts.push(i18n.t('모듈 {{modulePathCount}}', { modulePathCount: grp.modulePaths.length }))
+  if (grp.macroPaths.length > 0) parts.push(i18n.t('매크로 {{macroPathCount}}', { macroPathCount: grp.macroPaths.length }))
+  if (grp.cellCount > 0) parts.push(i18n.t('셀 {{cellCount}}', { cellCount: grp.cellCount.toLocaleString() }))
   return parts.join('·') || String(grp.totalCount)
 }
 
@@ -92,16 +94,16 @@ function formatGroupChipTitle(grp: UnifiedPaintedColorGroup): string {
   const lines: string[] = []
   if (grp.modulePaths.length > 0) {
     const sample = grp.modulePaths.slice(0, 4).join(', ')
-    const extra = grp.modulePaths.length > 4 ? ` 외 ${grp.modulePaths.length - 4}개` : ''
-    lines.push(`모듈 ${grp.modulePaths.length}개: ${sample}${extra}`)
+    const extra = grp.modulePaths.length > 4 ? ` ${i18n.t('외 {{count}}개', { count: grp.modulePaths.length - 4 })}` : ''
+    lines.push(i18n.t('모듈 {{count}}개: {{sample}}{{extra}}', { count: grp.modulePaths.length, sample, extra }))
   }
   if (grp.macroPaths.length > 0) {
-    lines.push(`매크로 ${grp.macroPaths.length}개`)
+    lines.push(i18n.t('매크로 {{count}}개', { count: grp.macroPaths.length }))
   }
   if (grp.cellCount > 0) {
-    lines.push(`개별 셀 ${grp.cellCount.toLocaleString()}개`)
+    lines.push(i18n.t('개별 셀 {{count}}개', { count: grp.cellCount.toLocaleString() }))
   }
-  lines.push('클릭: 이 색 대상 선택 · 더블클릭: 위치로 이동')
+  lines.push(i18n.t('클릭: 이 색 대상 선택 · 더블클릭: 위치로 이동'))
   return lines.join('\n')
 }
 
@@ -114,6 +116,7 @@ function PaintedColorChips({
   onSelectPaintedColor: (color: string, focus?: boolean) => void
   onClearPaintedColor: (color: string) => void
 }) {
+  const { t } = useTranslation()
   return (
     <>
       {groups.map(grp => (
@@ -131,8 +134,8 @@ function PaintedColorChips({
           <button
             type="button"
             className="fp-cell-painted-chip-x"
-            aria-label="이 색상 색칠 지우기"
-            title="이 색상 색칠 해제"
+            aria-label={t('이 색상 색칠 지우기')}
+            title={t('이 색상 색칠 해제')}
             onClick={() => onClearPaintedColor(grp.color)}
           >
             <X size={9} aria-hidden="true" />
@@ -171,6 +174,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   onMouseEnterBar,
   topOffset = 0,
 }: CellSelectionBarProps) {
+  const { t } = useTranslation()
   const selCellCount = selectedCells.size
   const selModCount = selectedModules.length
   const selMacroCount = selectedMacros.length
@@ -556,7 +560,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             <button
               type="button"
               className="fp-mod-picker-chev"
-              aria-label={isExp ? `${name} 접기` : `${name} 펼치기`}
+              aria-label={isExp ? t('{{name}} 접기', { name }) : t('{{name}} 펼치기', { name })}
               onClick={() => setPickerExpanded(prev => {
                 const next = new Set(prev)
                 if (next.has(path)) next.delete(path)
@@ -573,7 +577,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             type="button"
             role="checkbox"
             aria-checked={isSel}
-            aria-label={`${name} 다중 선택 토글`}
+            aria-label={t('{{name}} 다중 선택 토글', { name })}
             className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
             onClick={e => {
               e.stopPropagation()
@@ -585,7 +589,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${path} (${cellCount.toLocaleString()} cells${cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : ''}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+            title={t('{{path}} ({{cellCount}} cells{{subtreeAreaUm2}}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { path, cellCount: cellCount.toLocaleString(), subtreeAreaUm2: cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : '' })}
             onClick={e => toggleModuleInSelection(path, e.altKey)}
           >
             <span className="fp-mod-picker-name">{name}</span>
@@ -593,7 +597,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
               <i
                 className="fp-mod-picker-dot"
                 style={{ backgroundColor: layer.color }}
-                title={`색칠됨 (${layer.color})`}
+                title={t('색칠됨 ({{color}})', { color: layer.color })}
                 aria-hidden="true"
               />
             )}
@@ -628,7 +632,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             <button
               type="button"
               className="fp-mod-picker-chev"
-              aria-label={isExp ? `${t.node.name} 접기` : `${t.node.name} 펼치기`}
+              aria-label={isExp ? i18n.t('{{name}} 접기', { name: t.node.name }) : i18n.t('{{name}} 펼치기', { name: t.node.name })}
               onClick={() => setPickerExpanded(prev => {
                 const next = new Set(prev)
                 if (next.has(t.node.path)) next.delete(t.node.path)
@@ -645,7 +649,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             type="button"
             role="checkbox"
             aria-checked={isSel}
-            aria-label={`${t.node.name} 다중 선택 토글`}
+            aria-label={i18n.t('{{name}} 다중 선택 토글', { name: t.node.name })}
             className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
             onClick={e => {
               e.stopPropagation()
@@ -657,7 +661,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+            title={i18n.t('{{path}} ({{subtreeCellCount}} cells · {{subtreeAreaUm2}}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { path: t.node.path, subtreeCellCount: t.subtreeCellCount.toLocaleString(), subtreeAreaUm2: formatCompactArea(t.subtreeAreaUm2) })}
             onClick={e => toggleModuleInSelection(t.node.path, e.altKey)}
           >
             <span className="fp-mod-picker-name">{t.node.name}</span>
@@ -665,7 +669,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
               <i
                 className="fp-mod-picker-dot"
                 style={{ backgroundColor: layer.color }}
-                title={`색칠됨 (${layer.color})`}
+                title={i18n.t('색칠됨 ({{color}})', { color: layer.color })}
                 aria-hidden="true"
               />
             )}
@@ -683,7 +687,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
       className={`fp-cell-select-bar${expanded ? ' is-expanded' : ''}${pickerOpen && hasModules ? ' is-picking' : ''}`}
       style={topOffset > 0 ? { top: 10 + topOffset } : undefined}
       role="region"
-      aria-label="통합 선택 및 색칠 도구"
+      aria-label={t('통합 선택 및 색칠 도구')}
       onMouseEnter={onMouseEnterBar}
       onMouseDown={e => e.stopPropagation()}
     >
@@ -694,11 +698,11 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             className={`fp-cell-mode-btn${pickerOpen || selKind === 'module' ? ' is-on' : ''}`}
             aria-expanded={pickerOpen}
             aria-haspopup="dialog"
-            title="모듈(Instance 계층)을 선택해 눈에 띄는 색상으로 칠합니다"
+            title={t('모듈(Instance 계층)을 선택해 눈에 띄는 색상으로 칠합니다')}
             onClick={() => setPickerOpen(v => !v)}
           >
             <Layers size={13} aria-hidden="true" />
-            <span>모듈 선택</span>
+            <span>{t('모듈 선택')}</span>
             {(selKind === 'module' || pickerOpen) && <b className="fp-cell-mode-badge" style={selKind === 'module' ? undefined : { visibility: 'hidden' }}>{selKind === 'module' ? selModCount : 0}</b>}
             <ChevronDown size={11} aria-hidden="true" />
           </button>
@@ -711,8 +715,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             aria-pressed={cellSelectMode}
             title={
               cellSelectMode
-                ? '셀 다중선택 모드 켜짐 — 드래그로 영역 선택 · 클릭으로 개별 추가/제거 · Space+드래그 이동 (Esc 종료)'
-                : '셀 다중선택 모드 켜기 (드래그 영역 선택 · 클릭 토글 · 줌인 시 Shift+드래그 / Shift·Ctrl+클릭 가능)'
+                ? t('셀 다중선택 모드 켜짐 — 드래그로 영역 선택 · 클릭으로 개별 추가/제거 · Space+드래그 이동 (Esc 종료)')
+                : t('셀 다중선택 모드 켜기 (드래그 영역 선택 · 클릭 토글 · 줌인 시 Shift+드래그 / Shift·Ctrl+클릭 가능)')
             }
             onClick={() => {
               setPickerOpen(false)
@@ -720,7 +724,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             }}
           >
             <BoxSelect size={13} aria-hidden="true" />
-            <span>셀 다중선택</span>
+            <span>{t('셀 다중선택')}</span>
           </button>
         )}
 
@@ -728,7 +732,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <>
             {selCount === 0 ? (
               <span className="fp-cell-sel-hint">
-                드래그로 영역 선택 · 클릭으로 셀 추가/해제
+                {t('드래그로 영역 선택 · 클릭으로 셀 추가/해제')}
               </span>
             ) : selKind === 'module' ? (
               <div
@@ -746,12 +750,12 @@ export const CellSelectionBar = memo(function CellSelectionBar({
               >
                 <span className="fp-sel-scope-tag is-mod">MOD</span>
                 {selModCount === 1 ? (
-                  <span className="fp-cell-sel-name" title={`${selectedModules[0]} — 우클릭: 경로·이름 복사`}>
+                  <span className="fp-cell-sel-name" title={t('{{path}} — 우클릭: 경로·이름 복사', { path: selectedModules[0] })}>
                     {selectedModules[0].split('/').slice(-2).join('/')}
                   </span>
                 ) : (
                   <span className="fp-cell-sel-count">
-                    <b>{selModCount.toLocaleString()}</b>개 모듈 선택
+                    <Trans t={t} i18nKey="<b>{{selModCount}}</b>개 모듈 선택" values={{ selModCount: selModCount.toLocaleString() }} components={{ b: <b /> }} />
                   </span>
                 )}
                 {moduleOrMacroStats.cellCount > 0 && (
@@ -776,12 +780,12 @@ export const CellSelectionBar = memo(function CellSelectionBar({
               >
                 <span className="fp-sel-scope-tag is-macro">MACRO</span>
                 {selMacroCount === 1 ? (
-                  <span className="fp-cell-sel-name" title={`${selectedMacros[0]} — 우클릭: 경로·이름 복사`}>
+                  <span className="fp-cell-sel-name" title={t('{{path}} — 우클릭: 경로·이름 복사', { path: selectedMacros[0] })}>
                     {selectedMacros[0].split('/').pop() || selectedMacros[0]}
                   </span>
                 ) : (
                   <span className="fp-cell-sel-count">
-                    <b>{selMacroCount.toLocaleString()}</b>개 매크로 선택
+                    <Trans t={t} i18nKey="<b>{{selMacroCount}}</b>개 매크로 선택" values={{ selMacroCount: selMacroCount.toLocaleString() }} components={{ b: <b /> }} />
                   </span>
                 )}
               </div>
@@ -804,7 +808,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 </span>
                 <span
                   className="fp-cell-sel-name"
-                  title={`${cellStats.sole.resolvedName?.fullPath || `${cellStats.sole.nodePath} (${formatCellUm(cellStats.sole.llx)}, ${formatCellUm(cellStats.sole.lly)} µm)`} — 우클릭: 경로·이름 복사`}
+                  title={t('{{path}} — 우클릭: 경로·이름 복사', { path: cellStats.sole.resolvedName?.fullPath || `${cellStats.sole.nodePath} (${formatCellUm(cellStats.sole.llx)}, ${formatCellUm(cellStats.sole.lly)} µm)` })}
                 >
                   {cellStats.sole.resolvedName?.leafName || cellStats.sole.nodePath}
                 </span>
@@ -815,7 +819,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             ) : (
               <div className="fp-cell-sel-summary">
                 <span className="fp-cell-sel-count">
-                  <b>{selCellCount.toLocaleString()}{selectionTruncated ? '+' : ''}</b>개 셀 선택
+                  <Trans t={t} i18nKey="<b>{{selCellCount}}{{selectionTruncated}}</b>개 셀 선택" values={{ selCellCount: selCellCount.toLocaleString(), selectionTruncated: selectionTruncated ? '+' : '' }} components={{ b: <b /> }} />
                 </span>
                 <span className="fp-cell-sel-meta">
                   {cellStats.ff > 0 ? `FF ${cellStats.ff.toLocaleString()}` : ''}
@@ -831,9 +835,9 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             {selKind === 'cell' && cellAncestorModules.length > 0 && (
               <>
                 <i className="fp-cell-sel-sep" aria-hidden="true" />
-                <div className="fp-cell-mod-crumbs" role="group" aria-label="소속 모듈로 선택 확장">
-                  <span className="fp-cell-mod-crumbs-lbl" title="이 셀이 속한 모듈 전체를 선택해 한 번에 색칠합니다">
-                    모듈 확장:
+                <div className="fp-cell-mod-crumbs" role="group" aria-label={t('소속 모듈로 선택 확장')}>
+                  <span className="fp-cell-mod-crumbs-lbl" title={t('이 셀이 속한 모듈 전체를 선택해 한 번에 색칠합니다')}>
+                    {t('모듈 확장:')}
                   </span>
                   {cellAncestorModules.slice(-3).map((ancPath, idx) => {
                     const seg = ancPath.split('/').pop() || ancPath
@@ -845,7 +849,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         <button
                           type="button"
                           className="fp-cell-mod-crumb-btn"
-                          title={`모듈 "${ancPath}" 전체를 즉시 색칠·라벨 표시하기 · 우클릭: 경로·이름 복사`}
+                          title={t('모듈 "{{ancPath}}" 전체를 즉시 색칠·라벨 표시하기 · 우클릭: 경로·이름 복사', { ancPath })}
                           onClick={() => (onClickModule ? onClickModule(ancPath, { ensureOn: true }) : toggleModuleInSelection(ancPath, { ensureOn: true }))}
                           onContextMenu={e =>
                             copyMenu.openMenu(e, {
@@ -868,8 +872,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             {selCount > 0 && (
               <>
                 <i className="fp-cell-sel-sep" aria-hidden="true" />
-                <div className="fp-cell-paint-palette" role="group" aria-label="선택 대상 색칠">
-                  <span className="fp-cell-paint-label" title="선택한 대상에 색상을 칠합니다">
+                <div className="fp-cell-paint-palette" role="group" aria-label={t('선택 대상 색칠')}>
+                  <span className="fp-cell-paint-label" title={t('선택한 대상에 색상을 칠합니다')}>
                     <Paintbrush size={12} aria-hidden="true" />
                   </span>
                   {CELL_PAINT_PALETTE.map(sw => {
@@ -880,8 +884,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         type="button"
                         className={`fp-cell-swatch${active ? ' is-active' : ''}`}
                         style={{ backgroundColor: sw.hex }}
-                        aria-label={`${sw.label}으로 색칠`}
-                        title={`${sw.label} 색칠 (${selCount.toLocaleString()}개)`}
+                        aria-label={t('{{label}}으로 색칠', { label: sw.label })}
+                        title={t('{{label}} 색칠 ({{count}}개)', { label: sw.label, count: selCount.toLocaleString() })}
                         onClick={() => {
                           cancelPendingCommit()
                           pendingColorRef.current = null
@@ -898,14 +902,14 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   <label
                     ref={customLabelRef}
                     className={`fp-cell-swatch is-custom${activeUniformColor && !PRESET_HEX_SET.has(activeUniformColor) ? ' is-active' : ''}`}
-                    title="직접 색상 선택"
+                    title={t('직접 색상 선택')}
                     style={activeUniformColor && !PRESET_HEX_SET.has(activeUniformColor) ? { backgroundColor: activeUniformColor } : undefined}
                   >
                     <Palette size={11} aria-hidden="true" />
                     <input
                       ref={colorInputRef}
                       type="color"
-                      aria-label="직접 색상 선택하여 색칠"
+                      aria-label={t('직접 색상 선택하여 색칠')}
                       defaultValue={customActiveColor}
                       onChange={e => {
                         const val = e.target.value
@@ -940,11 +944,11 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     <button
                       type="button"
                       className="fp-cell-bar-btn"
-                      title={`선택한 ${selCount}개 항목을 서로 다른 고대비 색으로 한꺼번에 색칠`}
+                      title={t('선택한 {{count}}개 항목을 서로 다른 고대비 색으로 한꺼번에 색칠', { count: selCount })}
                       onClick={onPaintSelectedDistinct}
                     >
                       <Sparkles size={11} aria-hidden="true" />
-                      <span>각각</span>
+                      <span>{t('각각')}</span>
                     </button>
                   )}
 
@@ -955,8 +959,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       disabled={!activeAnyPainted}
                       title={
                         moduleOrMacroStats.uniformStyle === 'outline'
-                          ? '내부 전체 채우기로 전환'
-                          : '윤곽선만 표시로 전환'
+                          ? t('내부 전체 채우기로 전환')
+                          : t('윤곽선만 표시로 전환')
                       }
                       onClick={() => {
                         const nextStyle: ColorFillStyle = moduleOrMacroStats.uniformStyle === 'outline' ? 'fill' : 'outline'
@@ -966,7 +970,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       {moduleOrMacroStats.uniformStyle === 'outline'
                         ? <Square size={11} aria-hidden="true" />
                         : <SquareDashed size={11} aria-hidden="true" />}
-                      <StableLabel reserve="윤곽선">{moduleOrMacroStats.uniformStyle === 'outline' ? '채우기' : '윤곽선'}</StableLabel>
+                      <StableLabel reserve={t('윤곽선')}>{moduleOrMacroStats.uniformStyle === 'outline' ? t('채우기') : t('윤곽선')}</StableLabel>
                     </button>
                   )}
 
@@ -974,8 +978,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     type="button"
                     className="fp-cell-bar-btn"
                     disabled={!activeAnyPainted}
-                    title="선택한 대상의 색칠 지우기"
-                    aria-label="선택 대상 색칠 지우기"
+                    title={t('선택한 대상의 색칠 지우기')}
+                    aria-label={t('선택 대상 색칠 지우기')}
                     onClick={() => {
                       cancelPendingCommit()
                       pendingColorRef.current = null
@@ -986,7 +990,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     }}
                   >
                     <Eraser size={12} aria-hidden="true" />
-                    <span>지우기</span>
+                    <span>{t('지우기')}</span>
                   </button>
                 </div>
 
@@ -994,8 +998,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 <button
                   type="button"
                   className="fp-cell-bar-icon-btn"
-                  title="선택한 대상 위치로 확대 이동"
-                  aria-label="선택 대상 위치로 이동"
+                  title={t('선택한 대상 위치로 확대 이동')}
+                  aria-label={t('선택 대상 위치로 이동')}
                   onClick={onFocusSelected}
                 >
                   <Crosshair size={13} aria-hidden="true" />
@@ -1003,8 +1007,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 <button
                   type="button"
                   className="fp-cell-bar-icon-btn"
-                  title="선택 해제 (Esc)"
-                  aria-label="선택 해제"
+                  title={t('선택 해제 (Esc)')}
+                  aria-label={t('선택 해제')}
                   onClick={onClearSelection}
                 >
                   <X size={13} aria-hidden="true" />
@@ -1020,7 +1024,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             <div className="fp-cell-painted-inline">
               <span className="fp-cell-painted-title">
                 <Paintbrush size={11} aria-hidden="true" />
-                색칠 <b>{paintedTotal.toLocaleString()}</b>
+                {t('색칠')} <b>{paintedTotal.toLocaleString()}</b>
               </span>
               <PaintedColorChips
                 groups={unifiedPaintedGroups}
@@ -1030,8 +1034,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
               <button
                 type="button"
                 className="fp-cell-bar-btn is-danger"
-                title="모든 모듈·매크로·셀 색칠 초기화"
-                aria-label="전체 색칠 초기화"
+                title={t('모든 모듈·매크로·셀 색칠 초기화')}
+                aria-label={t('전체 색칠 초기화')}
                 onClick={onClearAllPainted}
               >
                 <Trash2 size={11} aria-hidden="true" />
@@ -1044,7 +1048,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
       {expanded && paintedTotal > 0 && (
         <div className="fp-cell-painted-strip">
           <span className="fp-cell-painted-title">
-            색칠됨 <b>{paintedTotal.toLocaleString()}</b>
+            {t('색칠됨')} <b>{paintedTotal.toLocaleString()}</b>
           </span>
           <div className="fp-cell-painted-chips">
             <PaintedColorChips
@@ -1056,30 +1060,30 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-cell-bar-btn is-danger fp-cell-painted-clear-all"
-            title="모든 모듈·매크로·셀 색칠 해제"
+            title={t('모든 모듈·매크로·셀 색칠 해제')}
             onClick={onClearAllPainted}
           >
             <Trash2 size={11} aria-hidden="true" />
-            <span>전체 색칠 해제</span>
+            <span>{t('전체 색칠 해제')}</span>
           </button>
         </div>
       )}
 
       {pickerOpen && hasModules && (
-        <div className="fp-mod-picker-pop" role="dialog" aria-label="모듈 선택기">
+        <div className="fp-mod-picker-pop" role="dialog" aria-label={t('모듈 선택기')}>
           <div className="fp-mod-picker-head">
             <input
               ref={pickerInputRef}
               type="search"
               className="fp-mod-picker-search"
-              placeholder="모듈 계층 검색… (* 와일드카드)"
+              placeholder={t('모듈 계층 검색… (* 와일드카드)')}
               value={pickerQuery}
               onChange={e => setPickerQuery(e.target.value)}
             />
             <button
               type="button"
               className="fp-cell-bar-icon-btn"
-              aria-label="모듈 선택기 닫기"
+              aria-label={t('모듈 선택기 닫기')}
               onClick={() => setPickerOpen(false)}
             >
               <X size={12} aria-hidden="true" />
@@ -1088,7 +1092,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <div className="fp-mod-picker-actions">
             {matchedPickerModules !== null ? (
               <>
-                <span className="fp-mod-picker-count">{matchedPickerModules.length.toLocaleString()}건 일치</span>
+                <span className="fp-mod-picker-count">{t('{{count}}건 일치', { count: matchedPickerModules.length.toLocaleString() })}</span>
                 {matchedPickerModules.length > 0 && (
                   <button
                     type="button"
@@ -1099,7 +1103,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       else onSelectModules(paths)
                     }}
                   >
-                    일치 {Math.min(64, matchedPickerModules.length)}개 색칠
+                    {t('일치 {{count}}개 색칠', { count: Math.min(64, matchedPickerModules.length) })}
                   </button>
                 )}
               </>
@@ -1109,13 +1113,13 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   <button
                     type="button"
                     className="fp-cell-bar-btn"
-                    title="최상위 모듈을 서로 다른 고대비 색상과 라벨로 한꺼번에 표시합니다"
+                    title={t('최상위 모듈을 서로 다른 고대비 색상과 라벨로 한꺼번에 표시합니다')}
                     onClick={() => {
                       if (onSelectModulesDistinct) onSelectModulesDistinct(topLevelModulePaths)
                       else onSelectModules(topLevelModulePaths)
                     }}
                   >
-                    최상위 {topLevelModulePaths.length}개 모두 색칠
+                    {t('최상위 {{count}}개 모두 색칠', { count: topLevelModulePaths.length })}
                   </button>
                 )}
               </>
@@ -1127,13 +1131,13 @@ export const CellSelectionBar = memo(function CellSelectionBar({
               style={{ marginLeft: 'auto' }}
               onClick={() => onSelectModules([])}
             >
-              선택 해제
+              {t('선택 해제')}
             </button>
           </div>
           <div className="fp-mod-picker-list">
             {matchedPickerModules !== null ? (
               matchedPickerModules.length === 0 ? (
-                <div className="fp-mod-picker-empty">일치하는 모듈이 없습니다.</div>
+                <div className="fp-mod-picker-empty">{t('일치하는 모듈이 없습니다.')}</div>
               ) : (
                 <>
                   {matchedPickerModules.slice(0, pickerLimit).map(item => {
@@ -1156,7 +1160,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                           type="button"
                           role="checkbox"
                           aria-checked={isSel}
-                          aria-label={`${item.name} 다중 선택 토글`}
+                          aria-label={t('{{name}} 다중 선택 토글', { name: item.name })}
                           className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                           onClick={e => {
                             e.stopPropagation()
@@ -1168,7 +1172,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         <button
                           type="button"
                           className="fp-mod-picker-btn"
-                          title={`${item.path} (${item.cellCount.toLocaleString()} cells · ${formatCompactArea(item.areaUm2)}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                          title={t('{{path}} ({{subtreeCellCount}} cells · {{subtreeAreaUm2}}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { path: item.path, subtreeCellCount: item.cellCount.toLocaleString(), subtreeAreaUm2: formatCompactArea(item.areaUm2) })}
                           onClick={e => toggleModuleInSelection(item.path, e.altKey)}
                         >
                           <span className="fp-mod-picker-name">{item.path}</span>
@@ -1190,7 +1194,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       className="fp-mod-picker-more"
                       onClick={() => setPickerLimit(n => n + 80)}
                     >
-                      + {Math.min(80, matchedPickerModules.length - pickerLimit)}개 더 보기
+                      {t('+ {{count}}개 더 보기', { count: Math.min(80, matchedPickerModules.length - pickerLimit) })}
                     </button>
                   )}
                 </>
@@ -1230,7 +1234,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     <button
                       type="button"
                       className="fp-mod-picker-btn"
-                      title={`${mr.hier_path} (${mr.cell_count.toLocaleString()} cells) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                      title={t('{{hierPath}} ({{cellCount}} cells) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { hierPath: mr.hier_path, cellCount: mr.cell_count.toLocaleString() })}
                       onClick={e => toggleModuleInSelection(mr.hier_path, e.altKey)}
                     >
                       <span className="fp-mod-picker-name">{mr.hier_path}</span>

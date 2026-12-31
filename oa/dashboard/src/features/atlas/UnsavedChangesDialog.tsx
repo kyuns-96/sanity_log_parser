@@ -11,9 +11,11 @@ import {
   saveUnsavedWork,
   subscribeUnsavedPrompt,
 } from '@/lib/unsavedWork'
+import { useTranslation } from 'react-i18next'
 
 /** Asks once, for every screen, before unsaved work is replaced. */
 export default function UnsavedChangesDialog() {
+  const { t } = useTranslation()
   const prompt = useSyncExternalStore(subscribeUnsavedPrompt, currentUnsavedPrompt)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -28,7 +30,7 @@ export default function UnsavedChangesDialog() {
 
   if (!prompt) return null
   const canSave = prompt.items.some(item => item.save)
-  const saveLabel = prompt.items.find(item => item.saveLabel)?.saveLabel ?? '저장'
+  const saveLabel = prompt.items.find(item => item.saveLabel)?.saveLabel ?? t('저장')
   const notes = prompt.items.flatMap(item => (item.note ? [item.note] : []))
 
   async function save() {
@@ -39,7 +41,7 @@ export default function UnsavedChangesDialog() {
       discardUnsavedWork(prompt!.keys)
       answerUnsavedPrompt(true)
     } catch (cause) {
-      setError(extractErrorMessage(cause, '저장하지 못했습니다.'))
+      setError(extractErrorMessage(cause, t('저장하지 못했습니다.')))
     } finally {
       setSaving(false)
     }
@@ -55,9 +57,9 @@ export default function UnsavedChangesDialog() {
         onInteractOutside={event => event.preventDefault()}
       >
         <DialogHeader>
-          <DialogTitle>저장하지 않은 변경이 있습니다</DialogTitle>
+          <DialogTitle>{t('저장하지 않은 변경이 있습니다')}</DialogTitle>
           <DialogDescription>
-            지금 이동하면 {prompt.items.map(item => item.label).join(', ')} 변경이 사라집니다.
+            {t('지금 이동하면 {{items}} 변경이 사라집니다.', { items: prompt.items.map(item => item.label).join(', ') })}
           </DialogDescription>
         </DialogHeader>
         {notes.map(note => <p key={note} className="text-sm">{note}</p>)}
@@ -69,12 +71,12 @@ export default function UnsavedChangesDialog() {
             disabled={saving}
             onClick={() => { discardUnsavedWork(prompt.keys); answerUnsavedPrompt(true) }}
           >
-            저장 안 함
+            {t('저장 안 함')}
           </Button>
-          <Button ref={canSave ? undefined : preferredRef} variant="outline" disabled={saving} onClick={() => answerUnsavedPrompt(false)}>취소</Button>
+          <Button ref={canSave ? undefined : preferredRef} variant="outline" disabled={saving} onClick={() => answerUnsavedPrompt(false)}>{t('취소')}</Button>
           {canSave && (
             <Button ref={preferredRef} disabled={saving} onClick={() => void save()}>
-              <StableLabel reserve="저장 중…">{saving ? '저장 중…' : saveLabel}</StableLabel>
+              <StableLabel reserve={t('저장 중…')}>{saving ? t('저장 중…') : saveLabel}</StableLabel>
             </Button>
           )}
         </div>

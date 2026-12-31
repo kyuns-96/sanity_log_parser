@@ -21,6 +21,7 @@ import {
   type RebindReport,
   type TargetDesignIndex,
 } from './checklistReuse'
+import i18n from '@/lib/i18n'
 
 export const VIEWER_PRESET_JSON_BUNDLE_SCHEMA = 'design_atlas.fp_viewer_preset.v1' as const
 
@@ -138,13 +139,13 @@ export function formatViewerPresetTags(
 ): string[] {
   const tags: string[] = []
   if (opts?.includeTabCount && presetKind === 'tabset') {
-    tags.push(`탭 ${summary.view_count}개`)
+    tags.push(i18n.t('탭 {{count}}개', { count: summary.view_count }))
   }
   if (summary.color_modes.includes('bist')) tags.push('BIST')
   if (summary.has_density) tags.push('Density')
   if (summary.has_cts) tags.push('CTS')
   if (summary.module_layer_count > 0) tags.push(`Inst ${summary.module_layer_count}`)
-  else if (summary.pattern_rule_count > 0) tags.push(`패턴 ${summary.pattern_rule_count}`)
+  else if (summary.pattern_rule_count > 0) tags.push(i18n.t('패턴 {{matchedByRule}}', { matchedByRule: summary.pattern_rule_count }))
   if (tags.length === 0) tags.push('Normal')
   return tags
 }
@@ -232,8 +233,8 @@ export function rebindViewerPresetViews(
   })
 
   report.viewsApplied = rebound.length
-  if (bistFallbackCount > 0) fallbackNotes.push('BIST 정보 없음 → 매크로 종류 표시')
-  if (ctsFallbackCount > 0) fallbackNotes.push('CTS 팩 없음 → 일반 뷰로 표시')
+  if (bistFallbackCount > 0) fallbackNotes.push(i18n.t('BIST 정보 없음 → 매크로 종류 표시'))
+  if (ctsFallbackCount > 0) fallbackNotes.push(i18n.t('CTS 팩 없음 → 일반 뷰로 표시'))
 
   return { views: rebound, report, fallbackNotes }
 }
@@ -273,17 +274,17 @@ export function parseViewerPresetJsonBundle(rawText: string): ViewerPresetJsonBu
   try {
     parsed = JSON.parse(rawText)
   } catch {
-    throw new Error('올바른 JSON 형식이 아닙니다.')
+    throw new Error(i18n.t('올바른 JSON 형식이 아닙니다.'))
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('최상위 JSON 객체가 필요합니다.')
+    throw new Error(i18n.t('최상위 JSON 객체가 필요합니다.'))
   }
   const obj = parsed as Record<string, unknown>
   if (obj.schema !== VIEWER_PRESET_JSON_BUNDLE_SCHEMA) {
-    throw new Error(`지원하지 않는 뷰어 프리셋 스키마입니다: ${String(obj.schema || '(없음)')}`)
+    throw new Error(i18n.t('지원하지 않는 뷰어 프리셋 스키마입니다: {{schema}}', { schema: String(obj.schema || i18n.t('(없음)')) }))
   }
   if (!Array.isArray(obj.views) || obj.views.length === 0) {
-    throw new Error('가져올 뷰어 설정(views)이 JSON에 포함되어 있지 않습니다.')
+    throw new Error(i18n.t('가져올 뷰어 설정(views)이 JSON에 포함되어 있지 않습니다.'))
   }
 
   const views: ViewerPresetViewEntry[] = []
@@ -319,7 +320,7 @@ export function parseViewerPresetJsonBundle(rawText: string): ViewerPresetJsonBu
   }
 
   if (views.length === 0) {
-    throw new Error('유효한 뷰어 설정 항목이 없습니다.')
+    throw new Error(i18n.t('유효한 뷰어 설정 항목이 없습니다.'))
   }
 
   const presetKind: ViewerPresetKind = obj.preset_kind === 'tabset' ? 'tabset' : 'single'
@@ -332,7 +333,7 @@ export function parseViewerPresetJsonBundle(rawText: string): ViewerPresetJsonBu
   return {
     schema: VIEWER_PRESET_JSON_BUNDLE_SCHEMA,
     exported_at: typeof obj.exported_at === 'string' ? obj.exported_at : new Date().toISOString(),
-    source_label: typeof obj.source_label === 'string' && obj.source_label.trim() ? obj.source_label.trim() : 'JSON 파일',
+    source_label: typeof obj.source_label === 'string' && obj.source_label.trim() ? obj.source_label.trim() : i18n.t('JSON 파일'),
     ...(typeof obj.name === 'string' && obj.name.trim() ? { name: obj.name.trim().slice(0, 120) } : {}),
     ...(typeof obj.description === 'string' && obj.description.trim() ? { description: obj.description.trim().slice(0, 500) } : {}),
     preset_kind: presetKind,
@@ -353,28 +354,28 @@ export function formatViewerPresetApplyNotice(
   const actionLabel =
     presetKind === 'tabset'
       ? mode === 'append-tabs'
-        ? `탭 ${tabCount}개 추가`
-        : `Window 탭 ${tabCount}개 세트 적용`
+        ? i18n.t('탭 {{count}}개 추가', { count: tabCount })
+        : i18n.t('Window 탭 {{count}}개 세트 적용', { count: tabCount })
       : mode === 'new-tab' || protectedChecklistTab
-        ? '새 Window 탭으로 열기'
-        : '현재 탭에 적용'
+        ? i18n.t('새 Window 탭으로 열기')
+        : i18n.t('현재 탭에 적용')
 
   const details: string[] = []
   const matchedInst = report.matchedByRule + report.matchedByExact + report.matchedBySuffix
   if (matchedInst > 0 || report.unmatchedLayers > 0) {
-    const miss = report.unmatchedLayers > 0 ? ` · 미매칭 ${report.unmatchedLayers}` : ''
-    details.push(`Instance 매칭 ${matchedInst}${miss}`)
+    const miss = report.unmatchedLayers > 0 ? ` ${i18n.t('· 미매칭 {{unmatchedLayers}}', { unmatchedLayers: report.unmatchedLayers })}` : ''
+    details.push(i18n.t('Instance 매칭 {{matchedInst}}{{miss}}', { matchedInst, miss }))
   }
   if (report.ctsClocksMatched + report.ctsClocksMissed > 0) {
     details.push(
-      `CTS Clock ${report.ctsClocksMatched} 매칭${report.ctsClocksMissed > 0 ? ` · ${report.ctsClocksMissed} 미매칭` : ''}`,
+      i18n.t('CTS Clock {{ctsClocksMatched}} 매칭{{ctsClocksMissed}}', { ctsClocksMatched: report.ctsClocksMatched, ctsClocksMissed: report.ctsClocksMissed > 0 ? ` ${i18n.t('· {{ctsClocksMissed}} 미매칭', { ctsClocksMissed: report.ctsClocksMissed })}` : '' }),
     )
   }
   if (protectedChecklistTab) {
-    details.push('체크리스트 탭 보호')
+    details.push(i18n.t('체크리스트 탭 보호'))
   }
   for (const note of fallbackNotes) {
     details.push(note)
   }
-  return `뷰 프리셋 '${presetName}' (${actionLabel})${details.length ? ` — ${details.join(' · ')}` : ''}`
+  return i18n.t('뷰 프리셋 \'{{presetName}}\' ({{actionLabel}}){{details}}', { presetName, actionLabel, details: details.length ? ` — ${details.join(' · ')}` : '' })
 }

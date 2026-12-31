@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react'
 import { setUnsavedWork } from '@/lib/unsavedWork'
 import type { ChecklistViewConfig, MacroOverride } from '../floorplanApi'
+import i18n from '@/lib/i18n'
 
 export const REVIEW_WORK = 'floorplan-review'
 export const TOP_PLAN_WORK = 'floorplan-top-plan'
@@ -52,11 +53,11 @@ export function useUnsavedReview({
   // No cleanup: a hidden page keeps its unsaved review, and returning to another block would still replace it.
   useLayoutEffect(() => {
     setUnsavedWork(REVIEW_WORK, reviewDirty || movesDirty ? {
-      label: `${versionLabel} ${[reviewDirty && '리뷰', movesDirty && `매크로 배치(${overrides.size}개)`].filter(Boolean).join('와 ')}`,
+      label: `${versionLabel} ${[reviewDirty && i18n.t('리뷰'), movesDirty && i18n.t('매크로 배치({{count}}개)', { count: overrides.size })].filter(Boolean).join(`${i18n.t('와')} `)}`,
       scope,
       save: canWrite && reviewDirty ? save : undefined,
-      saveLabel: movesDirty ? '리뷰만 저장' : undefined,
-      note: movesDirty ? '옮긴 매크로는 리뷰에 저장되지 않습니다. 남기려면 취소한 뒤 ‘제안안 저장’으로 저장하세요.' : undefined,
+      saveLabel: movesDirty ? i18n.t('리뷰만 저장') : undefined,
+      note: movesDirty ? i18n.t('옮긴 매크로는 리뷰에 저장되지 않습니다. 남기려면 취소한 뒤 ‘제안안 저장’으로 저장하세요.') : undefined,
       discard: () => setSaved({ loadSeq, savedSeq, review, moves }),
     } : null)
   })

@@ -22,6 +22,7 @@ import type {
 import { runAfterUnsavedCheck } from '@/lib/unsavedWork'
 import { TOP_PLAN_WORK } from './useUnsavedReview'
 import type { ReuseDialogTab } from '../ChecklistReuseDialog'
+import { useTranslation } from 'react-i18next'
 
 type AtlasProject = AtlasCatalog['projects'][number]
 type AtlasBlock = AtlasProject['blocks'][number]
@@ -120,6 +121,7 @@ export function FloorplanTopbar({
   showStepProgression,
   setShowStepProgression,
 }: FloorplanTopbarProps) {
+  const { t } = useTranslation()
   // 단계(SYN → … → ECO)는 항상 펼친 pill 대신 경로 마지막 칸의 드롭다운으로 고른다.
   const stageItems = activeVersionGroup && !activeVersionGroup.isLegacy
     ? activeVersionGroup.barStages.map(spec => {
@@ -133,8 +135,8 @@ export function FloorplanTopbar({
               ? 'is-action'
               : 'is-pending'
         const tip = row
-          ? `${spec.label} (${spec.titleKo}) · 판정 ${verdict}${row.has_cts_pack ? ' · CTS 포함' : ''}${row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : ''}`
-          : `${spec.label} (${spec.titleKo}) · 미수집`
+          ? t('{{label}} ({{titleKo}}) · 판정 {{verdict}}{{hasCtsPack}}{{toolName}}', { label: spec.label, titleKo: spec.titleKo, verdict, hasCtsPack: row.has_cts_pack ? ` ${t('· CTS 포함')}` : '', toolName: row.tool_name ? ` · ${row.tool_name.toUpperCase()}` : '' })
+          : t('{{label}} ({{titleKo}}) · 미수집', { label: spec.label, titleKo: spec.titleKo })
         return { spec, row, verdictClass, tip, isActive: Boolean(row && row.id === selectedFpId) }
       })
     : []
@@ -167,15 +169,15 @@ export function FloorplanTopbar({
   }
   return (
       <header className="fp-topbar">
-          <div className="fp-topbar-selectors" role="group" aria-label="검토 대상 선택">
-            <button type="button" className="fp-home-button" aria-label="Floorplan 홈" title="Floorplan 홈 · 블록 선택 화면으로" onClick={openHome}>
+          <div className="fp-topbar-selectors" role="group" aria-label={t('검토 대상 선택')}>
+            <button type="button" className="fp-home-button" aria-label={t('Floorplan 홈')} title={t('Floorplan 홈 · 블록 선택 화면으로')} onClick={openHome}>
               <LayoutGrid size={14} aria-hidden="true" />
-              <span>홈</span>
+              <span>{t('홈')}</span>
             </button>
-            <label className="fp-select-field" title="프로젝트">
-              <span className="sr-only">프로젝트</span>
+            <label className="fp-select-field" title={t('프로젝트')}>
+              <span className="sr-only">{t('프로젝트')}</span>
               <select
-                aria-label="프로젝트"
+                aria-label={t('프로젝트')}
                 value={projectId}
                 onChange={e => {
                   const nextPid = e.target.value
@@ -183,16 +185,16 @@ export function FloorplanTopbar({
                   openScope(nextPid)
                 }}
               >
-                <option value="">프로젝트 선택</option>
+                <option value="">{t('프로젝트 선택')}</option>
                 {projects.map(p => <option key={p.id} value={p.id} disabled={!p.blocks.length}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
               </select>
             </label>
 
             <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
-            <label className="fp-select-field" title="대상 (TOP / Sub-block)">
-              <span className="sr-only">대상 (TOP / Sub-block)</span>
+            <label className="fp-select-field" title={t('대상 (TOP / Sub-block)')}>
+              <span className="sr-only">{t('대상 (TOP / Sub-block)')}</span>
               <select
-                aria-label="대상 (TOP / Sub-block)"
+                aria-label={t('대상 (TOP / Sub-block)')}
                 value={selectedBlockId}
                 onChange={e => {
                   const nextBid = e.target.value
@@ -208,10 +210,10 @@ export function FloorplanTopbar({
             </label>
 
             <ChevronRight className="fp-crumb-sep" size={14} aria-hidden="true" />
-            <label className="fp-select-field" title="버전 (NET_VER · REV · LAYOUT)">
-              <span className="sr-only">버전 (NET_VER · REV · LAYOUT)</span>
+            <label className="fp-select-field" title={t('버전 (NET_VER · REV · LAYOUT)')}>
+              <span className="sr-only">{t('버전 (NET_VER · REV · LAYOUT)')}</span>
               <select
-                aria-label="버전 (NET_VER · REV · LAYOUT)"
+                aria-label={t('버전 (NET_VER · REV · LAYOUT)')}
                 value={activeVersionGroup?.key || ''}
                 onChange={e => {
                   const grp = versionGroups.find(g => g.key === e.target.value)
@@ -227,7 +229,7 @@ export function FloorplanTopbar({
                 }}
                 disabled={!versionGroups.length}
               >
-                {!versionGroups.length && <option value="">수집된 버전 없음</option>}
+                {!versionGroups.length && <option value="">{t('수집된 버전 없음')}</option>}
                 {versionGroups.map(g => {
                   const pnrCount = DESIGN_STEPS.filter(s => Boolean(g.stepsByKey[s.key])).length
                   const ecoCount = g.extraStages.length
@@ -253,11 +255,11 @@ export function FloorplanTopbar({
                     <button
                       type="button"
                       className="fp-stage-trigger"
-                      aria-label={`ECO 및 PnR 단계 선택 (현재 ${activeStageItem?.spec.label ?? '없음'})`}
-                      title={activeStageItem ? `${activeStageItem.tip} — 클릭해 다른 단계 선택` : '단계 선택'}
+                      aria-label={t('ECO 및 PnR 단계 선택 (현재 {{label}})', { label: activeStageItem?.spec.label ?? t('없음') })}
+                      title={activeStageItem ? t('{{tip}} — 클릭해 다른 단계 선택', { tip: activeStageItem.tip }) : t('단계 선택')}
                     >
                       {activeStageItem && <span className={`fp-step-dot ${activeStageItem.verdictClass}`} aria-hidden="true" />}
-                      <span>{activeStageItem?.spec.label ?? '단계 선택'}</span>
+                      <span>{activeStageItem?.spec.label ?? t('단계 선택')}</span>
                       <ChevronDown size={14} aria-hidden="true" />
                     </button>
                   </DropdownMenu.Trigger>
@@ -270,7 +272,7 @@ export function FloorplanTopbar({
                           return (
                             <DropdownMenu.Group key={isEcoSection ? 'eco' : 'pnr'}>
                               {isEcoSection && <DropdownMenu.Separator className="fp-layer-sep" />}
-                              <DropdownMenu.Label className="fp-layer-menu-label">{isEcoSection ? 'ECO' : 'PnR 단계'}</DropdownMenu.Label>
+                              <DropdownMenu.Label className="fp-layer-menu-label">{isEcoSection ? 'ECO' : t('PnR 단계')}</DropdownMenu.Label>
                               {items.map(item => (
                                 <DropdownMenu.RadioItem
                                   key={item.spec.key}
@@ -286,7 +288,7 @@ export function FloorplanTopbar({
                                 >
                                   <span className={`fp-step-dot ${item.row ? item.verdictClass : 'is-missing'}`} aria-hidden="true" />
                                   <span className="fp-stage-option-name">{item.spec.label}</span>
-                                  <span className="fp-stage-option-sub">{item.row ? item.spec.titleKo : '미수집'}</span>
+                                  <span className="fp-stage-option-sub">{item.row ? item.spec.titleKo : t('미수집')}</span>
                                   {item.row?.has_cts_pack && <span className="fp-step-tag">CTS</span>}
                                   {item.row?.has_scan_pack && <span className="fp-step-tag">SCAN</span>}
                                   <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
@@ -303,12 +305,12 @@ export function FloorplanTopbar({
             )}
 
             {(workspace?.versions.length || 0) > 1 && (
-              <label className="fp-select-field fp-compare-field" title="비교 대상">
-                <span>비교</span>
-                <select aria-label="비교 대상" value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
-                  <option value="">비교 안 함</option>
+              <label className="fp-select-field fp-compare-field" title={t('비교 대상')}>
+                <span>{t('비교')}</span>
+                <select aria-label={t('비교 대상')} value={compareFpId} onChange={e => setCompareFpId(e.target.value)}>
+                  <option value="">{t('비교 안 함')}</option>
                   {compareOptions.sameVersion.length > 0 && (
-                    <optgroup label="같은 버전 · 다른 ECO / 단계">
+                    <optgroup label={t('같은 버전 · 다른 ECO / 단계')}>
                       {compareOptions.sameVersion.map(v => {
                         const vStage = resolveVersionStage(v)
                         const vLabel = vStage ? `${getStageSpec(v.eco_num || vStage).label} (${v.fp_ver})` : v.fp_ver
@@ -317,7 +319,7 @@ export function FloorplanTopbar({
                     </optgroup>
                   )}
                   {compareOptions.otherVersions.length > 0 && (
-                    <optgroup label="다른 버전 · ECO">
+                    <optgroup label={t('다른 버전 · ECO')}>
                       {compareOptions.otherVersions.map(v => {
                         const vStage = resolveVersionStage(v)
                         const vEcoStage = normalizeDesignStep(v.eco_num)
@@ -335,7 +337,7 @@ export function FloorplanTopbar({
           </div>
 
         {compareKpiDelta && (
-          <div className="fp-cmp-delta-strip" aria-label="비교 대상 대비 KPI 변화">
+          <div className="fp-cmp-delta-strip" aria-label={t('비교 대상 대비 KPI 변화')}>
             <span className="fp-cmp-delta-ref">vs {compareKpiDelta.cmpLabel}</span>
             {compareKpiDelta.cellDiff !== null && (
               <span className={`fp-cmp-delta-chip ${compareKpiDelta.cellDiff > 0 ? 'is-up' : compareKpiDelta.cellDiff < 0 ? 'is-down' : ''}`}>
@@ -364,18 +366,18 @@ export function FloorplanTopbar({
             )}
             {/* [TEMP_ARTIFACT_FALLBACK] */}
             {workspace?.storage_mode === 'temp_tracking_fallback' && (
-              <Badge variant="outline" title="di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중">
-                임시 DB 우회 모드
+              <Badge variant="outline" title={t('di_design_artifact 테이블 생성 전까지 di_area_power_tracking_record 임시 저장 경로로 동작 중')}>
+                {t('임시 DB 우회 모드')}
               </Badge>
             )}
             {(activeIsTop || blankTopSpec !== null) && project && areaProjectId && (
-              <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
+              <div className="fp-top-mode-toggle" role="group" aria-label={t('TOP 뷰 모드 전환')}>
                 <button
                   type="button"
                   className={`fp-top-mode-toggle-btn${showTopPlannerWorkspace ? ' is-active' : ''}`}
                   onClick={openTopPlanner}
                 >
-                  TOP 플래닝 · Bus/Util
+                  {t('TOP 플래닝 · Bus/Util')}
                 </button>
                 <button
                   type="button"
@@ -385,7 +387,7 @@ export function FloorplanTopbar({
                     setTopReviewMode('viewer')
                   }, [TOP_PLAN_WORK])}
                 >
-                  도면 · CTS · 체크리스트
+                  {t('도면 · CTS · 체크리스트')}
                 </button>
               </div>
             )}
@@ -397,13 +399,13 @@ export function FloorplanTopbar({
                 onClick={() => setShowStepProgression(v => !v)}
               >
                 <TrendingUp size={13} aria-hidden="true" />
-                <span>단계 추이 ({detail?.sibling_steps?.length})</span>
+                <span>{t('단계 추이 ({{siblingStepCount}})', { siblingStepCount: detail?.sibling_steps?.length })}</span>
               </button>
             )}
             {(showReuseItem || showTopReviewItem || showTopDesignateItem) && (
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
-                  <Button size="sm" variant="outline" className="fp-topbar-more" title="더보기 — 프리셋 · 재활용, TOP 지정 · 전용 검토" aria-label="더보기">
+                  <Button size="sm" variant="outline" className="fp-topbar-more" title={t('더보기 — 프리셋 · 재활용, TOP 지정 · 전용 검토')} aria-label={t('더보기')}>
                     <Ellipsis size={16} aria-hidden="true" />
                   </Button>
                 </DropdownMenu.Trigger>
@@ -412,33 +414,33 @@ export function FloorplanTopbar({
                     {showReuseItem && (
                       <DropdownMenu.Item
                         className="fp-layer-option"
-                        title="다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리"
+                        title={t('다른 프로젝트에서 체크리스트·뷰 설정 불러오기 또는 체크리스트·뷰어 프리셋 관리')}
                         onSelect={() => openReuseDialog('project')}
                       >
                         <FolderInput size={14} aria-hidden="true" />
-                        <span>프리셋 · 재활용</span>
+                        <span>{t('프리셋 · 재활용')}</span>
                       </DropdownMenu.Item>
                     )}
                     {showTopReviewItem && (
                       <DropdownMenu.Item
                         className="fp-layer-option"
-                        title="TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기"
+                        title={t('TOP 전용 Floorplan 플래닝 · 버스 연결 · Sub-block 리사이즈 검토 화면 열기')}
                         onSelect={openTopReview}
                       >
                         <LayoutDashboard size={14} aria-hidden="true" />
-                        <span>TOP 전용 검토</span>
+                        <span>{t('TOP 전용 검토')}</span>
                       </DropdownMenu.Item>
                     )}
                     {showTopDesignateItem && selectedBlock && (
                       <DropdownMenu.Item
                         className="fp-layer-option"
                         title={isExplicitTop
-                          ? '별도 지정된 TOP 블록을 해제하고 기본 규칙(프로젝트명 일치)으로 되돌립니다'
-                          : '현재 선택한 블록을 이 프로젝트의 TOP(Full-chip) 블록으로 지정합니다'}
+                          ? t('별도 지정된 TOP 블록을 해제하고 기본 규칙(프로젝트명 일치)으로 되돌립니다')
+                          : t('현재 선택한 블록을 이 프로젝트의 TOP(Full-chip) 블록으로 지정합니다')}
                         onSelect={() => void Promise.resolve(onSetTopBlock(isExplicitTop ? null : selectedBlock.id)).catch(() => undefined)}
                       >
                         <Crown size={14} aria-hidden="true" />
-                        <span>{isExplicitTop ? `TOP 지정 해제 (${selectedBlock.name})` : `현재 블록을 TOP으로 지정 (${selectedBlock.name})`}</span>
+                        <span>{isExplicitTop ? t('TOP 지정 해제 ({{name}})', { name: selectedBlock.name }) : t('현재 블록을 TOP으로 지정 ({{name}})', { name: selectedBlock.name })}</span>
                       </DropdownMenu.Item>
                     )}
                   </DropdownMenu.Content>
@@ -447,8 +449,8 @@ export function FloorplanTopbar({
             )}
             {/* Stays in place (disabled) in TOP planning, so the mode toggle beside it does not slide when pressed. */}
             {(detail || showTopPlannerWorkspace) && (
-              <Button size="sm" disabled={!detail || showTopPlannerWorkspace} onClick={openPublishDialog} title={showTopPlannerWorkspace ? '도면 · CTS · 체크리스트 화면에서 게시할 수 있습니다' : 'Confluence 게시 · HTML 내보내기'}>
-                <Share2 size={14} />Confluence 게시
+              <Button size="sm" disabled={!detail || showTopPlannerWorkspace} onClick={openPublishDialog} title={showTopPlannerWorkspace ? t('도면 · CTS · 체크리스트 화면에서 게시할 수 있습니다') : t('Confluence 게시 · HTML 내보내기')}>
+                <Share2 size={14} />{t('Confluence 게시')}
               </Button>
             )}
           </div>

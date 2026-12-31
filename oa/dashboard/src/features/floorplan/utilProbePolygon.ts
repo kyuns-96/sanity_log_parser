@@ -8,14 +8,15 @@ import {
 } from './topFloorplanPolygon'
 import { rectToPolygon } from './boundCommands'
 import { pointsBbox } from './stdUtilization'
+import i18n from '@/lib/i18n'
 
 export type RoiCornerKey = 'nw' | 'ne' | 'se' | 'sw'
 
 export const ROI_CORNER_LABELS: Record<RoiCornerKey, string> = {
-  nw: '좌상',
-  ne: '우상',
-  se: '우하',
-  sw: '좌하',
+  get nw() { return i18n.t('좌상') },
+  get ne() { return i18n.t('우상') },
+  get se() { return i18n.t('우하') },
+  get sw() { return i18n.t('좌하') },
 }
 
 export { countCornerVertices, isCollinearVertex, isReflexVertex }
@@ -157,12 +158,12 @@ export function removeRoiVertex(
   vertexIndex: number,
 ): { points: [number, number][] | null; reason?: string } {
   if (!isRectilinearRoiPolygon(points)) {
-    return { points: null, reason: '직교 폴리곤만 꼭짓점을 제거할 수 있습니다.' }
+    return { points: null, reason: i18n.t('직교 폴리곤만 꼭짓점을 제거할 수 있습니다.') }
   }
   const poly = ensureCcwRoi(points)
   const n = poly.length
   if (vertexIndex < 0 || vertexIndex >= n) {
-    return { points: null, reason: '유효하지 않은 꼭짓점입니다.' }
+    return { points: null, reason: i18n.t('유효하지 않은 꼭짓점입니다.') }
   }
 
   if (isCollinearVertex(poly, vertexIndex)) {
@@ -171,14 +172,14 @@ export function removeRoiVertex(
   }
 
   if (countCornerVertices(poly) <= 4) {
-    return { points: null, reason: '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.' }
+    return { points: null, reason: i18n.t('사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.') }
   }
 
   const cleanPoly = simplifyRectilinearPolygon(poly, false)
   const vPt = poly[vertexIndex]
   const ci = cleanPoly.findIndex(([x, y]) => Math.hypot(x - vPt[0], y - vPt[1]) <= EPS * 2)
   if (ci < 0 || cleanPoly.length <= 4) {
-    return { points: null, reason: '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.' }
+    return { points: null, reason: i18n.t('사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다.') }
   }
 
   const m = cleanPoly.length
@@ -201,7 +202,7 @@ export function removeRoiVertex(
   }
 
   if (!validateRectilinearPolygon(nextPts, ROI_MIN_SPAN, ROI_VAL_OPTS)) {
-    return { points: null, reason: '폴리곤이 겹쳐 이 꼭짓점을 제거할 수 없습니다.' }
+    return { points: null, reason: i18n.t('폴리곤이 겹쳐 이 꼭짓점을 제거할 수 없습니다.') }
   }
   return { points: simplifyRectilinearPolygon(nextPts, false) }
 }
@@ -213,7 +214,7 @@ export function carveRoiCornerNotch(
   preferredFrac = 0.36,
 ): { points: [number, number][] | null; reason?: string } {
   if (!isRectilinearRoiPolygon(points)) {
-    return { points: null, reason: '직교 영역만 코너 L자 깎기를 할 수 있습니다.' }
+    return { points: null, reason: i18n.t('직교 영역만 코너 L자 깎기를 할 수 있습니다.') }
   }
   const poly = simplifyRectilinearPolygon(ensureCcwRoi(points), false)
   const [x0, y0, x1, y1] = pointsBbox(poly)
@@ -223,7 +224,7 @@ export function carveRoiCornerNotch(
     corner === 'sw' ? [x0, y0] : corner === 'se' ? [x1, y0] : corner === 'ne' ? [x1, y1] : [x0, y1]
   const idx = poly.findIndex(([x, y]) => Math.hypot(x - cornerPt[0], y - cornerPt[1]) <= 0.35)
   if (idx < 0) {
-    return { points: null, reason: '이미 깎인 코너입니다.' }
+    return { points: null, reason: i18n.t('이미 깎인 코너입니다.') }
   }
 
   const n = poly.length
@@ -258,7 +259,7 @@ export function carveRoiCornerNotch(
       return { points: simplifyRectilinearPolygon(cand, false) }
     }
   }
-  return { points: null, reason: '영역이 너무 작아 이 코너를 L자로 깎을 수 없습니다.' }
+  return { points: null, reason: i18n.t('영역이 너무 작아 이 코너를 L자로 깎을 수 없습니다.') }
 }
 
 /** Resets any ROI polygon back to its 4-vertex bounding rectangle. */

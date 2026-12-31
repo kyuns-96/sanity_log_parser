@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { z } from 'zod'
 import { request, type Auth, type Upload } from '../api'
 import type { AtlasVersion } from '@/features/atlas/atlasContext'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const countField = z.union([z.string(), z.number()]).transform(Number).refine(v => Number.isSafeInteger(v) && v >= 0)
 
@@ -152,6 +154,7 @@ export function useMultiCompare(
   observed: string,
   alive: RefObject<boolean>,
 ) {
+  const { t } = useTranslation()
   const [response, setResponse] = useState<MultiCompareResponse | null>(null)
   const [designRoots, setDesignRoots] = useState<MultiCompareRow[]>([])
   const [error, setError] = useState('')
@@ -205,7 +208,7 @@ export function useMultiCompare(
       .catch(cause => {
         if (!controller.signal.aborted) {
           setResponse(null)
-          setError(cause instanceof Error ? cause.message : '여러 버전 비교 데이터를 조회하지 못했습니다.')
+          setError(cause instanceof Error ? cause.message : i18n.t('여러 버전 비교 데이터를 조회하지 못했습니다.'))
         }
       })
       .finally(() => {
@@ -245,7 +248,7 @@ export function useMultiCompare(
         update(state => ({
           ...state,
           loading: false,
-          error: cause instanceof Error ? cause.message : '하위 instance를 조회하지 못했습니다.',
+          error: cause instanceof Error ? cause.message : t('하위 instance를 조회하지 못했습니다.'),
         }))
       }
     }

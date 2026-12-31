@@ -1,4 +1,4 @@
-import { UNSAVED_SWITCH_NOTICE } from '@/lib/unsavedWork'
+import { unsavedSwitchNotice } from '@/lib/unsavedWork'
 import { applyMacroOrientOp, orientBoxInPlace, type MacroOrientOp, type Orient } from './floorplanApi'
 import {
   computeSubblockUtil,
@@ -47,6 +47,7 @@ import {
 import { compileWildcardMatcher } from './command/engineTypesAndMatchers'
 import type { TopVisioApplyMode, TopVisioExportOptions } from './topVisio'
 import type { DrawingCommand } from './topDrawing'
+import i18n from '@/lib/i18n'
 
 export interface TopCommandHost {
   getPlan: () => TopFloorplanPlan | null
@@ -330,7 +331,7 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
   const resolvedBuses = host.getResolvedBuses()
 
   if (!plan) {
-    return { type: query.type, summary: '활성 TOP 계획이 없습니다.', data: {} }
+    return { type: query.type, summary: i18n.t('활성 TOP 계획이 없습니다.'), data: {} }
   }
 
   switch (query.type) {
@@ -378,18 +379,18 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
 
       const parts: string[] = [
         `Die ${Math.round(plan.die_width_um)}×${Math.round(plan.die_height_um)}µm`,
-        `배치율 ${summary.packingRatioPct.toFixed(1)}%`,
-        `겹침 ${collisions.overlaps.length}쌍`,
-        `경계이탈 ${collisions.outOfBounds.length}개`,
-        `고밀도 ${overUtilBlocks.length}개`,
-        `매크로초과 ${macroOverflowBlocks.length}개`,
-        `버스우회 ${detourBuses.length}건`,
+        i18n.t('배치율 {{packingRatioPct}}%', { packingRatioPct: summary.packingRatioPct.toFixed(1) }),
+        i18n.t('겹침 {{overlapCount}}쌍', { overlapCount: collisions.overlaps.length }),
+        i18n.t('경계이탈 {{count}}개', { count: collisions.outOfBounds.length }),
+        i18n.t('고밀도 {{count}}개', { count: overUtilBlocks.length }),
+        i18n.t('매크로초과 {{count}}개', { count: macroOverflowBlocks.length }),
+        i18n.t('버스우회 {{count}}건', { count: detourBuses.length }),
       ]
       return {
         type: query.type,
         summary: issueCount === 0
-          ? `진단 통과(이상 없음): ${parts.join(' · ')}`
-          : `진단 완료(점검 ${issueCount}건): ${parts.join(' · ')}`,
+          ? i18n.t('진단 통과(이상 없음): {{parts}}', { parts: parts.join(' · ') })
+          : i18n.t('진단 완료(점검 {{count}}건): {{parts}}', { count: issueCount, parts: parts.join(' · ') }),
         data: {
           die_um: [round1(plan.die_width_um), round1(plan.die_height_um)],
           packing_ratio_pct: round1(summary.packingRatioPct),
@@ -443,7 +444,7 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
         .filter(item => !query.onlyIssues || item.has_issue)
       return {
         type: query.type,
-        summary: `Sub-block ${items.length}개 조회${query.onlyIssues ? ' (이상 항목만)' : ''}`,
+        summary: i18n.t('Sub-block {{count}}개 조회{{onlyIssues}}', { count: items.length, onlyIssues: query.onlyIssues ? ` ${i18n.t('(이상 항목만)')}` : '' }),
         data: { count: items.length, blocks: items.slice(0, 30) },
       }
     }
@@ -473,7 +474,7 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
         }))
       return {
         type: query.type,
-        summary: `버스 연결 ${items.length}건 조회${query.onlyDetour ? ' (우회만)' : ''}`,
+        summary: i18n.t('버스 연결 {{count}}건 조회{{onlyDetour}}', { count: items.length, onlyDetour: query.onlyDetour ? ` ${i18n.t('(우회만)')}` : '' }),
         data: { count: items.length, buses: items },
       }
     }
@@ -501,7 +502,7 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
         }))
       return {
         type: query.type,
-        summary: `카탈로그 블록 ${blocks.length}개 · 저장 계획 ${catalog?.top_plans.length ?? 0}개`,
+        summary: i18n.t('카탈로그 블록 {{blockCount}}개 · 저장 계획 {{topPlanCount}}개', { blockCount: blocks.length, topPlanCount: catalog?.top_plans.length ?? 0 }),
         data: {
           blocks,
           saved_plans: (catalog?.top_plans || []).map(tp => ({ id: tp.id || '', title: tp.title })),
@@ -515,8 +516,8 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
       return {
         type: query.type,
         summary: cands.length
-          ? `TOP 자동 파티셔닝 후보 ${cands.length}개 생성됨`
-          : '아직 실행된 TOP 자동 파티셔닝 후보안이 없습니다.',
+          ? i18n.t('TOP 자동 파티셔닝 후보 {{count}}개 생성됨', { count: cands.length })
+          : i18n.t('아직 실행된 TOP 자동 파티셔닝 후보안이 없습니다.'),
         data: {
           count: cands.length,
           candidates: cands.map(c => ({
@@ -545,22 +546,22 @@ export function guardTopCapabilities(host: TopCommandHost, envelope: TopAiPlanEn
     if (!ui.canWrite && (act.type === 'top.save_plan' || act.type === 'top.delete_plan')) {
       return {
         mode: 'unsupported',
-        reply: '현재 계정은 읽기 전용 권한이므로 TOP 계획을 DB에 저장하거나 삭제할 수 없습니다.',
+        reply: i18n.t('현재 계정은 읽기 전용 권한이므로 TOP 계획을 DB에 저장하거나 삭제할 수 없습니다.'),
         unsupported: {
           reason_code: 'permission_denied',
-          missing_requirement: '현재 프로젝트의 쓰기 권한(can_write)이 없습니다.',
-          alternatives: [{ label: '현재 TOP 계획 진단', prompt: '현재 TOP 계획 전체 진단해줘' }],
+          missing_requirement: i18n.t('현재 프로젝트의 쓰기 권한(can_write)이 없습니다.'),
+          alternatives: [{ label: i18n.t('현재 TOP 계획 진단'), prompt: '현재 TOP 계획 전체 진단해줘' }],
         },
       }
     }
     if (!ui.hasBaseDef && act.type === 'top.reset_from_base_def') {
       return {
         mode: 'unsupported',
-        reply: '기준 TOP DEF 버전이 로드되지 않아 DEF 기준 초기화를 실행할 수 없습니다.',
+        reply: i18n.t('기준 TOP DEF 버전이 로드되지 않아 DEF 기준 초기화를 실행할 수 없습니다.'),
         unsupported: {
           reason_code: 'data_not_loaded',
-          missing_requirement: '현재 워크스페이스에 기준 TOP DEF가 없습니다.',
-          alternatives: [{ label: '백지 TOP 생성', prompt: '3000x2400 백지 TOP 계획 새로 만들어줘' }],
+          missing_requirement: i18n.t('현재 워크스페이스에 기준 TOP DEF가 없습니다.'),
+          alternatives: [{ label: i18n.t('백지 TOP 생성'), prompt: '3000x2400 백지 TOP 계획 새로 만들어줘' }],
         },
       }
     }
@@ -611,7 +612,7 @@ export async function executeTopActions(
       switch (action.type) {
         case 'top.select_block': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
@@ -619,7 +620,7 @@ export async function executeTopActions(
             skipped.push({
               type: action.type,
               label,
-              detail: res.matches.length === 0 ? `'${action.inst}' 블록을 찾지 못했습니다.` : `후보가 여러 개입니다: ${res.matches.map(m => m.inst_name).join(', ')}`,
+              detail: res.matches.length === 0 ? i18n.t('\'{{inst}}\' 블록을 찾지 못했습니다.', { inst: action.inst }) : i18n.t('후보가 여러 개입니다: {{matches}}', { matches: res.matches.map(m => m.inst_name).join(', ') }),
             })
             break
           }
@@ -633,7 +634,7 @@ export async function executeTopActions(
 
         case 'top.select_blocks': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           let resolved: string[] = []
@@ -653,7 +654,7 @@ export async function executeTopActions(
           }
           if (host.setSelectedInsts) host.setSelectedInsts(resolved)
           else host.setSelectedInst(resolved[0] || '')
-          applied.push({ type: action.type, label, detail: `${resolved.length}개 선택` })
+          applied.push({ type: action.type, label, detail: i18n.t('{{count}}개 선택', { count: resolved.length }) })
           break
         }
 
@@ -677,7 +678,7 @@ export async function executeTopActions(
         case 'top.measure':
           if (action.op === 'clear') {
             host.clearRulers?.()
-            applied.push({ type: action.type, label, detail: '모든 자 지움' })
+            applied.push({ type: action.type, label, detail: i18n.t('모든 자 지움') })
           } else if (
             action.x1 !== undefined && action.y1 !== undefined
             && action.x2 !== undefined && action.y2 !== undefined
@@ -686,7 +687,7 @@ export async function executeTopActions(
             host.setTopView?.({ tool: 'ruler' })
             applied.push({ type: action.type, label })
           } else {
-            skipped.push({ type: action.type, label, detail: '좌표가 부족합니다.' })
+            skipped.push({ type: action.type, label, detail: i18n.t('좌표가 부족합니다.') })
           }
           break
 
@@ -713,12 +714,12 @@ export async function executeTopActions(
               || (titleMatch ? titleMatch(tp.title) : false),
           )
           if (!found?.id) {
-            skipped.push({ type: action.type, label, detail: '일치하는 저장 계획을 찾지 못했습니다.' })
+            skipped.push({ type: action.type, label, detail: i18n.t('일치하는 저장 계획을 찾지 못했습니다.') })
             break
           }
           flushWorkingPlan()
           if (!host.selectSavedPlan(found.id)) {
-            skipped.push({ type: action.type, label, detail: UNSAVED_SWITCH_NOTICE })
+            skipped.push({ type: action.type, label, detail: unsavedSwitchNotice() })
             break
           }
           workingPlan = { ...found, subblocks: [...found.subblocks], bus_links: [...found.bus_links] }
@@ -728,7 +729,7 @@ export async function executeTopActions(
 
         case 'top.export_visio': {
           if (!host.exportVisio) {
-            skipped.push({ type: action.type, label, detail: 'Visio 내보내기 핸들러 미연결' })
+            skipped.push({ type: action.type, label, detail: i18n.t('Visio 내보내기 핸들러 미연결') })
             break
           }
           flushWorkingPlan()
@@ -750,7 +751,7 @@ export async function executeTopActions(
 
         case 'top.open_visio_import': {
           if (!host.openVisioImport) {
-            skipped.push({ type: action.type, label, detail: 'Visio 가져오기 핸들러 미연결' })
+            skipped.push({ type: action.type, label, detail: i18n.t('Visio 가져오기 핸들러 미연결') })
             break
           }
           host.openVisioImport(action.applyMode)
@@ -760,7 +761,7 @@ export async function executeTopActions(
 
         case 'top.drawing': {
           if (!host.runDrawing) {
-            skipped.push({ type: action.type, label, detail: '도면 정리 화면 미연결' })
+            skipped.push({ type: action.type, label, detail: i18n.t('도면 정리 화면 미연결') })
             break
           }
           flushWorkingPlan()
@@ -775,7 +776,7 @@ export async function executeTopActions(
 
         case 'top.auto_partition': {
           if (!host.runAutoPartition) {
-            skipped.push({ type: action.type, label, detail: 'TOP 자동 파티셔닝 핸들러 미연결' })
+            skipped.push({ type: action.type, label, detail: i18n.t('TOP 자동 파티셔닝 핸들러 미연결') })
             break
           }
           flushWorkingPlan()
@@ -798,7 +799,7 @@ export async function executeTopActions(
 
         case 'top.select_partition_candidate': {
           if (!host.selectPartitionCandidate) {
-            skipped.push({ type: action.type, label, detail: 'TOP 파티셔닝 후보 선택기 미연결' })
+            skipped.push({ type: action.type, label, detail: i18n.t('TOP 파티셔닝 후보 선택기 미연결') })
             break
           }
           const r = host.selectPartitionCandidate({
@@ -818,7 +819,7 @@ export async function executeTopActions(
 
         case 'top.set_die': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           workingPlan = {
@@ -832,7 +833,7 @@ export async function executeTopActions(
           applied.push({
             type: action.type,
             label,
-            detail: `${Math.round(workingPlan.die_width_um)}×${Math.round(workingPlan.die_height_um)}µm (목표 Util ${workingPlan.target_util_pct}%)`,
+            detail: i18n.t('{{dieWidthUm}}×{{dieHeightUm}}µm (목표 Util {{targetUtilPct}}%)', { dieWidthUm: Math.round(workingPlan.die_width_um), dieHeightUm: Math.round(workingPlan.die_height_um), targetUtilPct: workingPlan.target_util_pct }),
           })
           break
         }
@@ -848,7 +849,7 @@ export async function executeTopActions(
 
         case 'top.reset_from_base_def': {
           if (!host.getUiState().hasBaseDef) {
-            skipped.push({ type: action.type, label, detail: '기준 TOP DEF가 없습니다.' })
+            skipped.push({ type: action.type, label, detail: i18n.t('기준 TOP DEF가 없습니다.') })
             break
           }
           flushWorkingPlan()
@@ -861,7 +862,7 @@ export async function executeTopActions(
 
         case 'top.add_blackbox': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           let inst = action.inst
@@ -908,16 +909,16 @@ export async function executeTopActions(
 
         case 'top.remove_block': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           if (res.exact.locked) {
-            skipped.push({ type: action.type, label, detail: `${res.exact.inst_name}은(는) 잠금 상태입니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 잠금 상태입니다.', { instName: res.exact.inst_name }) })
             break
           }
           const targetInst = res.exact.inst_name
@@ -927,23 +928,23 @@ export async function executeTopActions(
             bus_links: workingPlan.bus_links.filter(l => l.src_inst !== targetInst && l.dst_inst !== targetInst),
           }
           workingDirty = true
-          applied.push({ type: action.type, label, detail: `${targetInst} 삭제` })
+          applied.push({ type: action.type, label, detail: i18n.t('{{label}} 삭제', { label: targetInst }) })
           break
         }
 
         case 'top.move_block': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
           if (sb.locked) {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 잠금 상태입니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 잠금 상태입니다.', { instName: sb.inst_name }) })
             break
           }
           const nextLlx = round1(action.llx !== undefined ? action.llx : sb.llx + (action.dx ?? 0))
@@ -966,17 +967,17 @@ export async function executeTopActions(
 
         case 'top.resize_block': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
           if (sb.locked || sb.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 잠금이거나 크기 고정 블록입니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 잠금이거나 크기 고정 블록입니다.', { instName: sb.inst_name }) })
             break
           }
           const nextW = round1(action.widthUm ?? (action.scaleX ? sb.width * action.scaleX : sb.width))
@@ -994,24 +995,24 @@ export async function executeTopActions(
           applied.push({
             type: action.type,
             label,
-            detail: `${sb.inst_name}: ${Math.round(updatedSb.width)}×${Math.round(updatedSb.height)}µm${guarded.clamped ? ` (매크로 보호 클램프)` : ''}`,
+            detail: `${sb.inst_name}: ${Math.round(updatedSb.width)}×${Math.round(updatedSb.height)}µm${guarded.clamped ? ` ${i18n.t('(매크로 보호 클램프)')}` : ''}`,
           })
           break
         }
 
         case 'top.autofit_block': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
           if (sb.locked || sb.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 잠금이거나 크기 고정 블록입니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 잠금이거나 크기 고정 블록입니다.', { instName: sb.inst_name }) })
             break
           }
           const targetUtil = action.targetUtilPct ?? sb.target_util_pct ?? workingPlan.target_util_pct ?? 70
@@ -1021,7 +1022,7 @@ export async function executeTopActions(
             minHeight: mLayout?.minRequiredHeight,
           })
           if (!fit) {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}의 예상 면적(std/macro)이 0이어서 자동 맞춤할 수 없습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}의 예상 면적(std/macro)이 0이어서 자동 맞춤할 수 없습니다.', { instName: sb.inst_name }) })
             break
           }
           const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
@@ -1037,24 +1038,24 @@ export async function executeTopActions(
           applied.push({
             type: action.type,
             label,
-            detail: `${sb.inst_name} → ${Math.round(updatedSb.width)}×${Math.round(updatedSb.height)}µm (목표 ${targetUtil}%${guarded.clamped ? ', 매크로 한계 클램프' : ''})`,
+            detail: i18n.t('{{instName}} → {{width}}×{{height}}µm (목표 {{targetUtil}}%{{clamped}})', { instName: sb.inst_name, width: Math.round(updatedSb.width), height: Math.round(updatedSb.height), targetUtil, clamped: guarded.clamped ? i18n.t(', 매크로 한계 클램프') : '' }),
           })
           break
         }
 
         case 'top.orient_block': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
           if (sb.locked) {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 잠금 상태입니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 잠금 상태입니다.', { instName: sb.inst_name }) })
             break
           }
           const nextOrient = applyOrientOp(sb.orient, action.op, action.orient)
@@ -1075,12 +1076,12 @@ export async function executeTopActions(
 
         case 'top.toggle_lock': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
@@ -1090,23 +1091,23 @@ export async function executeTopActions(
             subblocks: workingPlan.subblocks.map(s => (s.inst_name === sb.inst_name ? { ...s, locked: nextLocked } : s)),
           }
           workingDirty = true
-          applied.push({ type: action.type, label, detail: `${sb.inst_name} ${nextLocked ? '잠금' : '잠금 해제'}` })
+          applied.push({ type: action.type, label, detail: `${sb.inst_name} ${nextLocked ? i18n.t('잠금') : i18n.t('잠금 해제')}` })
           break
         }
 
         case 'top.carve_l_notch': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
           if (sb.locked || sb.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 잠금이거나 크기 고정 블록입니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 잠금이거나 크기 고정 블록입니다.', { instName: sb.inst_name }) })
             break
           }
           if (action.resetToRect) {
@@ -1117,7 +1118,7 @@ export async function executeTopActions(
             }
             workingDirty = true
             host.setSelectedInst(sb.inst_name)
-            applied.push({ type: action.type, label, detail: `${sb.inst_name} 직사각형 복원` })
+            applied.push({ type: action.type, label, detail: i18n.t('{{instName}} 직사각형 복원', { instName: sb.inst_name }) })
             break
           }
           const worldCorner: CornerKey = action.corner || 'ne'
@@ -1125,7 +1126,7 @@ export async function executeTopActions(
           const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
           const carved = carveCornerNotchWithMacroClamp(sb, localCorner, bundle, 10, action.fraction ?? 0.36)
           if (!carved.subblock) {
-            skipped.push({ type: action.type, label, detail: carved.reason || 'L자 깎기 불가' })
+            skipped.push({ type: action.type, label, detail: carved.reason || i18n.t('L자 깎기 불가') })
             break
           }
           workingPlan = {
@@ -1137,14 +1138,14 @@ export async function executeTopActions(
           applied.push({
             type: action.type,
             label,
-            detail: `${sb.inst_name} ${worldCorner.toUpperCase()} 코너 L자 깎기 완료`,
+            detail: i18n.t('{{instName}} {{worldCorner}} 코너 L자 깎기 완료', { instName: sb.inst_name, worldCorner: worldCorner.toUpperCase() }),
           })
           break
         }
 
         case 'top.swap_real_db': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const blocks = (catalog?.blocks || []).filter(b => !b.is_top && b.fp_versions.length > 0)
@@ -1152,7 +1153,7 @@ export async function executeTopActions(
           if (isAllTargets) {
             const candidates = workingPlan.subblocks.filter(s => s.kind === 'subblock' && !s.locked)
             if (candidates.length === 0) {
-              skipped.push({ type: action.type, label, detail: '실제 DB로 교체 가능한 잠금 해제 Sub-block이 없습니다.' })
+              skipped.push({ type: action.type, label, detail: i18n.t('실제 DB로 교체 가능한 잠금 해제 Sub-block이 없습니다.') })
               break
             }
             const verMatch = action.fpVer ? compileWildcardMatcher(action.fpVer) : null
@@ -1175,7 +1176,7 @@ export async function executeTopActions(
               }
             }
             if (pairs.length === 0) {
-              skipped.push({ type: action.type, label, detail: '카탈로그에 실제 Floorplan DB가 있는 Sub-block을 찾지 못했습니다.' })
+              skipped.push({ type: action.type, label, detail: i18n.t('카탈로그에 실제 Floorplan DB가 있는 Sub-block을 찾지 못했습니다.') })
               break
             }
             flushWorkingPlan()
@@ -1189,18 +1190,18 @@ export async function executeTopActions(
             applied.push({
               type: action.type,
               label,
-              detail: `${pairs.length}개 Sub-block 실제 DB 연결 (${pairs.map(p => `${p.instName}←${p.blockName}`).join(', ')})`,
+              detail: i18n.t('{{count}}개 Sub-block 실제 DB 연결 ({{pairs}})', { count: pairs.length, pairs: pairs.map(p => `${p.instName}←${p.blockName}`).join(', ') }),
             })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const sb = res.exact
           if (sb.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${sb.inst_name}은(는) 고정 Macro라 실제 DB 교체 대상이 아닙니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{instName}}은(는) 고정 Macro라 실제 DB 교체 대상이 아닙니다.', { instName: sb.inst_name }) })
             break
           }
           const searchKey = action.blockName || sb.bound_block_name || sb.master || sb.inst_name.replace(/^u_/i, '')
@@ -1212,7 +1213,7 @@ export async function executeTopActions(
             matchedBlock = blocks.find(b => b.fp_versions.some(v => v.id === action.fpVersionId))
           }
           if (!matchedBlock) {
-            skipped.push({ type: action.type, label, detail: `카탈로그에서 '${searchKey}' 실제 Floorplan DB를 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('카탈로그에서 \'{{searchKey}}\' 실제 Floorplan DB를 찾지 못했습니다.', { searchKey }) })
             break
           }
           const fpVerMatch = action.fpVer ? compileWildcardMatcher(action.fpVer) : null
@@ -1222,7 +1223,7 @@ export async function executeTopActions(
               ? matchedBlock.fp_versions.find(v => fpVerMatch(v.fp_ver))
               : matchedBlock.fp_versions[0]
           if (!matchedVer) {
-            skipped.push({ type: action.type, label, detail: `${matchedBlock.block_name}에서 일치하는 버전을 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{blockName}}에서 일치하는 버전을 찾지 못했습니다.', { blockName: matchedBlock.block_name }) })
             break
           }
           flushWorkingPlan()
@@ -1237,14 +1238,14 @@ export async function executeTopActions(
 
         case 'top.switch_to_blackbox': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const isAllTargets = action.inst === '*' || /^(all|전체|모두|전부)$/i.test(action.inst)
           if (isAllTargets) {
             const targets = workingPlan.subblocks.filter(s => s.kind === 'subblock' && !s.locked)
             if (targets.length === 0) {
-              skipped.push({ type: action.type, label, detail: 'Black-box로 전환할 잠금 해제 Sub-block이 없습니다.' })
+              skipped.push({ type: action.type, label, detail: i18n.t('Black-box로 전환할 잠금 해제 Sub-block이 없습니다.') })
               break
             }
             const targetSet = new Set(targets.map(s => s.inst_name))
@@ -1265,17 +1266,17 @@ export async function executeTopActions(
               ),
             }
             workingDirty = true
-            applied.push({ type: action.type, label, detail: `${targets.length}개 Sub-block → Black-box` })
+            applied.push({ type: action.type, label, detail: i18n.t('{{count}}개 Sub-block → Black-box', { count: targets.length }) })
             break
           }
           const res = resolveSubblock(workingPlan, action.inst)
           if (!res.exact) {
-            skipped.push({ type: action.type, label, detail: `'${action.inst}' 블록을 정확히 찾지 못했습니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('\'{{inst}}\' 블록을 정확히 찾지 못했습니다.', { inst: action.inst }) })
             break
           }
           const targetInst = res.exact.inst_name
           if (res.exact.kind !== 'subblock') {
-            skipped.push({ type: action.type, label, detail: `${targetInst}은(는) 고정 Macro라 Black-box 대상이 아닙니다.` })
+            skipped.push({ type: action.type, label, detail: i18n.t('{{targetInst}}은(는) 고정 Macro라 Black-box 대상이 아닙니다.', { targetInst }) })
             break
           }
           workingPlan = {
@@ -1301,13 +1302,13 @@ export async function executeTopActions(
 
         case 'top.add_bus_link': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const src = resolveSubblock(workingPlan, action.srcInst).exact
           const dst = resolveSubblock(workingPlan, action.dstInst).exact
           if (!src || !dst) {
-            skipped.push({ type: action.type, label, detail: '출발/도착 블록을 정확히 찾지 못했습니다.' })
+            skipped.push({ type: action.type, label, detail: i18n.t('출발/도착 블록을 정확히 찾지 못했습니다.') })
             break
           }
           const link: TopBusLink = {
@@ -1332,7 +1333,7 @@ export async function executeTopActions(
 
         case 'top.align_blocks': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const picked: TopSubblockEntry[] = []
@@ -1351,7 +1352,7 @@ export async function executeTopActions(
             }
           }
           if (picked.length < 2) {
-            skipped.push({ type: action.type, label, detail: '정렬할 잠금 해제 블록이 2개 미만입니다.' })
+            skipped.push({ type: action.type, label, detail: i18n.t('정렬할 잠금 해제 블록이 2개 미만입니다.') })
             break
           }
           const bboxes = picked.map(sb => ({ sb, box: subblockWorldBbox(sb) }))
@@ -1384,13 +1385,13 @@ export async function executeTopActions(
             }),
           }
           workingDirty = true
-          applied.push({ type: action.type, label, detail: `${picked.length}개 블록 ${action.edge} 정렬` })
+          applied.push({ type: action.type, label, detail: i18n.t('{{count}}개 블록 {{edge}} 정렬', { count: picked.length, edge: action.edge }) })
           break
         }
 
         case 'top.stack_blocks': {
           if (!workingPlan) {
-            skipped.push({ type: action.type, label, detail: '활성 TOP 계획 없음' })
+            skipped.push({ type: action.type, label, detail: i18n.t('활성 TOP 계획 없음') })
             break
           }
           const picked: TopSubblockEntry[] = []
@@ -1409,7 +1410,7 @@ export async function executeTopActions(
             }
           }
           if (picked.length < 2) {
-            skipped.push({ type: action.type, label, detail: '쌓을 잠금 해제 블록이 2개 미만입니다.' })
+            skipped.push({ type: action.type, label, detail: i18n.t('쌓을 잠금 해제 블록이 2개 미만입니다.') })
             break
           }
           const gap = action.gapUm ?? 20
@@ -1440,7 +1441,7 @@ export async function executeTopActions(
           applied.push({
             type: action.type,
             label,
-            detail: `${ordered.length}개 블록 ${action.axis.toUpperCase()}축 ${gap}µm 간격 배치`,
+            detail: i18n.t('{{count}}개 블록 {{axis}}축 {{gap}}µm 간격 배치', { count: ordered.length, axis: action.axis.toUpperCase(), gap }),
           })
           break
         }
@@ -1449,7 +1450,7 @@ export async function executeTopActions(
       skipped.push({
         type: action.type,
         label,
-        detail: err instanceof Error ? err.message : '실행 중 오류',
+        detail: err instanceof Error ? err.message : i18n.t('실행 중 오류'),
       })
     }
   }
@@ -1464,16 +1465,16 @@ export async function executeConfirmedTopTier2Action(
 ): Promise<{ ok: boolean; detail: string }> {
   if (action.type === 'top.save_plan') {
     if (!host.getUiState().canWrite) {
-      return { ok: false, detail: '읽기 전용 권한에서는 TOP 계획을 저장할 수 없습니다.' }
+      return { ok: false, detail: i18n.t('읽기 전용 권한에서는 TOP 계획을 저장할 수 없습니다.') }
     }
     if (!(await host.savePlan({ title: action.title, note: action.note }))) {
-      return { ok: false, detail: 'TOP 계획을 저장하지 못했습니다.' }
+      return { ok: false, detail: i18n.t('TOP 계획을 저장하지 못했습니다.') }
     }
-    return { ok: true, detail: `TOP 계획 "${action.title || host.getPlan()?.title || 'TOP Plan'}" 저장 완료` }
+    return { ok: true, detail: i18n.t('TOP 계획 "{{title}}" 저장 완료', { title: action.title || host.getPlan()?.title || 'TOP Plan' }) }
   }
   if (action.type === 'top.delete_plan') {
     if (!host.getUiState().canWrite) {
-      return { ok: false, detail: '읽기 전용 권한에서는 TOP 계획을 삭제할 수 없습니다.' }
+      return { ok: false, detail: i18n.t('읽기 전용 권한에서는 TOP 계획을 삭제할 수 없습니다.') }
     }
     const catalog = host.getCatalog()
     const currentPlan = host.getPlan()
@@ -1486,12 +1487,12 @@ export async function executeConfirmedTopTier2Action(
           ? catalog?.top_plans.find(tp => tp.id === currentPlan.id)
           : undefined
     if (!target?.id) {
-      return { ok: false, detail: '삭제할 저장된 TOP 계획을 찾지 못했습니다.' }
+      return { ok: false, detail: i18n.t('삭제할 저장된 TOP 계획을 찾지 못했습니다.') }
     }
     await host.deletePlan(target.id)
-    return { ok: true, detail: `저장된 TOP 계획 "${target.title}" 삭제 완료` }
+    return { ok: true, detail: i18n.t('저장된 TOP 계획 "{{title}}" 삭제 완료', { title: target.title }) }
   }
-  return { ok: false, detail: 'Tier 2 확인 대상 액션이 아닙니다.' }
+  return { ok: false, detail: i18n.t('Tier 2 확인 대상 액션이 아닙니다.') }
 }
 
 // ---------------------------------------------------------------------------
@@ -1571,9 +1572,9 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       const parsed = JSON.parse(text) as unknown
       const v = validateTopPlanEnvelope(parsed)
       if (v.ok) return v.envelope
-      return { mode: 'reply', reply: `JSON 명령 검증 실패: ${v.error}` }
+      return { mode: 'reply', reply: i18n.t('JSON 명령 검증 실패: {{error}}', { error: v.error }) }
     } catch {
-      return { mode: 'reply', reply: 'JSON 파싱에 실패했습니다.' }
+      return { mode: 'reply', reply: i18n.t('JSON 파싱에 실패했습니다.') }
     }
   }
 
@@ -1585,41 +1586,41 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     return {
       mode: 'reply',
       reply: [
-        'TOP Planning AI 주요 명령 예시:',
-        '• 진단: "전체 진단해줘" / "버스 우회 확인해줘"',
-        '• 블록 편집: "GPU 우상단 L자 깎아줘", "CPU target util 65%로 자동 맞춤", "블랙박스 \'u_ai_npu\' 600x500 추가해줘", "u_ai_npu 오른쪽으로 100um 이동"',
-        '• 버스/필터: "AXI 버스만 보여줘", "모든 버스 보여줘", "포트 자동 매칭 돌려줘"',
-        '• 정렬/배치: "u_cpu, u_gpu 왼쪽 정렬", "전체 블록 가로로 30um 간격 쌓아줘"',
-        '• Visio 도면 정리: "도면 정리 열어줘", "추정 모두 확정", "SRAM은 macro로", "pad는 숨겨", "Die 5100 x 4500", "계획에 적용"',
-        '• 저장/이력: "현재 계획 저장해줘" (확인 후 저장), "/undo", "/redo", "/context"',
+        i18n.t('TOP Planning AI 주요 명령 예시:'),
+        i18n.t('• 진단: "전체 진단해줘" / "버스 우회 확인해줘"'),
+        i18n.t('• 블록 편집: "GPU 우상단 L자 깎아줘", "CPU target util 65%로 자동 맞춤", "블랙박스 \'u_ai_npu\' 600x500 추가해줘", "u_ai_npu 오른쪽으로 100um 이동"'),
+        i18n.t('• 버스/필터: "AXI 버스만 보여줘", "모든 버스 보여줘", "포트 자동 매칭 돌려줘"'),
+        i18n.t('• 정렬/배치: "u_cpu, u_gpu 왼쪽 정렬", "전체 블록 가로로 30um 간격 쌓아줘"'),
+        i18n.t('• Visio 도면 정리: "도면 정리 열어줘", "추정 모두 확정", "SRAM은 macro로", "pad는 숨겨", "Die 5100 x 4500", "계획에 적용"'),
+        i18n.t('• 저장/이력: "현재 계획 저장해줘" (확인 후 저장), "/undo", "/redo", "/context"'),
       ].join('\n'),
     }
   }
 
   if (text === '/undo' || /^(실행\s*취소|되돌려|언두|undo)$/i.test(text)) {
-    if (!ui.canUndo) return { mode: 'reply', reply: '되돌릴 TOP 편집 이력이 없습니다.' }
+    if (!ui.canUndo) return { mode: 'reply', reply: i18n.t('되돌릴 TOP 편집 이력이 없습니다.') }
     host.undo()
-    return { mode: 'reply', reply: '직전 TOP Floorplan 변경을 실행 취소(Undo)했습니다.' }
+    return { mode: 'reply', reply: i18n.t('직전 TOP Floorplan 변경을 실행 취소(Undo)했습니다.') }
   }
 
   if (text === '/redo' || /^(다시\s*실행|리두|redo)$/i.test(text)) {
-    if (!ui.canRedo) return { mode: 'reply', reply: '다시 실행할(Redo) 이력이 없습니다.' }
+    if (!ui.canRedo) return { mode: 'reply', reply: i18n.t('다시 실행할(Redo) 이력이 없습니다.') }
     host.redo()
-    return { mode: 'reply', reply: '취소했던 TOP Floorplan 변경을 다시 실행(Redo)했습니다.' }
+    return { mode: 'reply', reply: i18n.t('취소했던 TOP Floorplan 변경을 다시 실행(Redo)했습니다.') }
   }
 
   if (text === '/context') {
     const digest = buildTopContextDigest(host)
     return {
       mode: 'reply',
-      reply: `현재 TOP Context Digest (${JSON.stringify(digest).length}B):\n${JSON.stringify(digest.summary, null, 2)}`,
+      reply: i18n.t('현재 TOP Context Digest ({{stringifyCount}}B):\n{{stringify}}', { stringifyCount: JSON.stringify(digest).length, stringify: JSON.stringify(digest.summary, null, 2) }),
     }
   }
 
   if (text === '/diagnose') {
     return {
       mode: 'query',
-      reply: '현재 TOP Floorplan 계획의 겹침·Util·매크로·버스 우회 상태를 종합 진단합니다.',
+      reply: i18n.t('현재 TOP Floorplan 계획의 겹침·Util·매크로·버스 우회 상태를 종합 진단합니다.'),
       queries: [{ type: 'query.top_diagnose' }],
     }
   }
@@ -1630,13 +1631,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   ) {
     return {
       mode: 'unsupported',
-      reply: '실제 P&R/라우팅/STA/IR 해석이나 네트리스트·DEF 수정은 외부 EDA 도구(Fusion Compiler/Innovus) 작업이므로 TOP Planning 뷰어에서 실행할 수 없습니다.',
+      reply: i18n.t('실제 P&R/라우팅/STA/IR 해석이나 네트리스트·DEF 수정은 외부 EDA 도구(Fusion Compiler/Innovus) 작업이므로 TOP Planning 뷰어에서 실행할 수 없습니다.'),
       unsupported: {
         reason_code: 'external_tool_required',
-        missing_requirement: 'TOP Planning AI는 What-if 블록 배치·크기/L자 편집·Util/버스 진단만 지원합니다.',
+        missing_requirement: i18n.t('TOP Planning AI는 What-if 블록 배치·크기/L자 편집·Util/버스 진단만 지원합니다.'),
         alternatives: [
-          { label: '현재 TOP 계획 전체 진단', prompt: '현재 TOP 계획 전체 진단해줘' },
-          { label: '포트 자동 매칭 실행', prompt: '포트 자동 매칭 돌려줘' },
+          { label: i18n.t('현재 TOP 계획 전체 진단'), prompt: '현재 TOP 계획 전체 진단해줘' },
+          { label: i18n.t('포트 자동 매칭 실행'), prompt: '포트 자동 매칭 돌려줘' },
         ],
       },
     }
@@ -1647,13 +1648,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (/우회|detour/i.test(text) && !/전체|종합/i.test(text)) {
       return {
         mode: 'query',
-        reply: '우회(Detour) 상태인 TOP 버스 연결을 조회합니다.',
+        reply: i18n.t('우회(Detour) 상태인 TOP 버스 연결을 조회합니다.'),
         queries: [{ type: 'query.top_buses', onlyDetour: true }],
       }
     }
     return {
       mode: 'query',
-      reply: '현재 TOP 계획의 겹침·경계 이탈·고밀도·매크로 초과·버스 우회를 종합 진단합니다.',
+      reply: i18n.t('현재 TOP 계획의 겹침·경계 이탈·고밀도·매크로 초과·버스 우회를 종합 진단합니다.'),
       queries: [{ type: 'query.top_diagnose' }],
     }
   }
@@ -1668,8 +1669,8 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       return {
         mode: 'execute',
         reply: mergeMode
-          ? 'Visio(.vsdx) 가져오기 창을 현재 계획 병합 모드로 엽니다.'
-          : 'Visio(.vsdx) 가져오기 창을 엽니다.',
+          ? i18n.t('Visio(.vsdx) 가져오기 창을 현재 계획 병합 모드로 엽니다.')
+          : i18n.t('Visio(.vsdx) 가져오기 창을 엽니다.'),
         actions: [{ type: 'top.open_visio_import', applyMode: mergeMode ? 'merge' : 'replace' }],
       }
     }
@@ -1686,8 +1687,8 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     return {
       mode: 'execute',
       reply: openDialog
-        ? 'Visio(.vsdx) 내보내기 옵션 창을 엽니다.'
-        : '현재 TOP Floorplan 계획을 Visio(.vsdx) 파일로 내보냅니다.',
+        ? i18n.t('Visio(.vsdx) 내보내기 옵션 창을 엽니다.')
+        : i18n.t('현재 TOP Floorplan 계획을 Visio(.vsdx) 파일로 내보냅니다.'),
       actions: [{
         type: 'top.export_visio',
         ...(openDialog ? { openDialog: true } : {}),
@@ -1703,18 +1704,18 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!ui.canWrite) {
       return {
         mode: 'unsupported',
-        reply: '현재 계정은 읽기 전용 권한이므로 TOP 계획을 저장할 수 없습니다.',
+        reply: i18n.t('현재 계정은 읽기 전용 권한이므로 TOP 계획을 저장할 수 없습니다.'),
         unsupported: {
           reason_code: 'permission_denied',
-          missing_requirement: '프로젝트 쓰기 권한(can_write)이 필요합니다.',
-          alternatives: [{ label: '현재 TOP 계획 진단', prompt: '전체 진단해줘' }],
+          missing_requirement: i18n.t('프로젝트 쓰기 권한(can_write)이 필요합니다.'),
+          alternatives: [{ label: i18n.t('현재 TOP 계획 진단'), prompt: '전체 진단해줘' }],
         },
       }
     }
     const titleMatch = text.match(/['"]([^'"]{2,80})['"]/)
     return {
       mode: 'execute',
-      reply: '현재 TOP Floorplan 계획을 DB에 저장하기 전 확인을 요청합니다.',
+      reply: i18n.t('현재 TOP Floorplan 계획을 DB에 저장하기 전 확인을 요청합니다.'),
       actions: [{ type: 'top.save_plan', title: titleMatch?.[1] }],
     }
   }
@@ -1723,10 +1724,10 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!ui.canWrite) {
       return {
         mode: 'unsupported',
-        reply: '현재 계정은 읽기 전용 권한이므로 저장된 TOP 계획을 삭제할 수 없습니다.',
+        reply: i18n.t('현재 계정은 읽기 전용 권한이므로 저장된 TOP 계획을 삭제할 수 없습니다.'),
         unsupported: {
           reason_code: 'permission_denied',
-          missing_requirement: '프로젝트 쓰기 권한(can_write)이 필요합니다.',
+          missing_requirement: i18n.t('프로젝트 쓰기 권한(can_write)이 필요합니다.'),
           alternatives: [],
         },
       }
@@ -1734,7 +1735,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const titleMatch = text.match(/['"]([^'"]{2,80})['"]/)
     return {
       mode: 'execute',
-      reply: '저장된 TOP 계획을 삭제하기 전 확인을 요청합니다.',
+      reply: i18n.t('저장된 TOP 계획을 삭제하기 전 확인을 요청합니다.'),
       actions: [{ type: 'top.delete_plan', planTitle: titleMatch?.[1] }],
     }
   }
@@ -1744,17 +1745,17 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!ui.hasBaseDef) {
       return {
         mode: 'unsupported',
-        reply: '기준 TOP DEF가 로드되지 않아 DEF 기준 초기화를 실행할 수 없습니다.',
+        reply: i18n.t('기준 TOP DEF가 로드되지 않아 DEF 기준 초기화를 실행할 수 없습니다.'),
         unsupported: {
           reason_code: 'data_not_loaded',
-          missing_requirement: '기준 TOP DEF(baseScene)가 없습니다.',
-          alternatives: [{ label: '3000×2400 백지 계획', prompt: '3000x2400 백지 TOP 계획 만들어줘' }],
+          missing_requirement: i18n.t('기준 TOP DEF(baseScene)가 없습니다.'),
+          alternatives: [{ label: i18n.t('3000×2400 백지 계획'), prompt: '3000x2400 백지 TOP 계획 만들어줘' }],
         },
       }
     }
     return {
       mode: 'execute',
-      reply: '기준 TOP DEF 레이아웃과 버스 연결로 초기화합니다.',
+      reply: i18n.t('기준 TOP DEF 레이아웃과 버스 연결로 초기화합니다.'),
       actions: [{ type: 'top.reset_from_base_def' }],
     }
   }
@@ -1766,7 +1767,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const h = dim ? Number(dim[2]) : 2400
     return {
       mode: 'execute',
-      reply: `새 백지 TOP 계획 (${w}×${h}µm)을 생성합니다.`,
+      reply: i18n.t('새 백지 TOP 계획 ({{value}}×{{value2}}µm)을 생성합니다.', { value: w, value2: h }),
       actions: [{ type: 'top.create_blank_plan', widthUm: w, heightUm: h, populate: !/비어|빈\s*상태|empty/i.test(text) }],
     }
   }
@@ -1778,7 +1779,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (dim || utilM) {
       return {
         mode: 'execute',
-        reply: 'Die 설정을 업데이트합니다.',
+        reply: i18n.t('Die 설정을 업데이트합니다.'),
         actions: [{
           type: 'top.set_die',
           widthUm: dim ? Number(dim[1]) : undefined,
@@ -1793,7 +1794,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   if (/(모든|전체|all)\s*버스|버스\s*필터\s*(해제|끄|초기화|전체)/i.test(text)) {
     return {
       mode: 'execute',
-      reply: '버스 프로토콜 필터를 전체(ALL)로 설정했습니다.',
+      reply: i18n.t('버스 프로토콜 필터를 전체(ALL)로 설정했습니다.'),
       actions: [{ type: 'top.set_protocol_filter', protocol: 'ALL' }],
     }
   }
@@ -1801,7 +1802,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (new RegExp(`\\b${proto}\\b`, 'i').test(text) && /(만\s*(보여|표시|필터)|필터|버스만|only)/i.test(text)) {
       return {
         mode: 'execute',
-        reply: `${proto} 버스만 표시하도록 필터를 적용했습니다.`,
+        reply: i18n.t('{{proto}} 버스만 표시하도록 필터를 적용했습니다.', { proto }),
         actions: [{ type: 'top.set_protocol_filter', protocol: proto }],
       }
     }
@@ -1812,7 +1813,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const off = /끄|해제|off|아니/i.test(text)
     return {
       mode: 'execute',
-      reply: `선택 블록 연결 버스만 보기 모드를 ${off ? '껐습니다' : '켰습니다'}.`,
+      reply: i18n.t('선택 블록 연결 버스만 보기 모드를 {{off}}.', { off: off ? i18n.t('껐습니다') : i18n.t('켰습니다') }),
       actions: [{ type: 'top.set_focus_connected', enabled: !off }],
     }
   }
@@ -1829,7 +1830,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
         : isHideWord
     return {
       mode: 'execute',
-      reply: leaf ? '인스턴스 이름을 마지막 셀 이름만 표시합니다.' : '인스턴스 이름을 전체 계층 경로로 표시합니다.',
+      reply: leaf ? i18n.t('인스턴스 이름을 마지막 셀 이름만 표시합니다.') : i18n.t('인스턴스 이름을 전체 계층 경로로 표시합니다.'),
       actions: [{ type: 'top.set_view', layers: { leafNames: leaf } }],
     }
   }
@@ -1838,7 +1839,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const off = /끄|꺼|숨|해제|빼|off|hide/i.test(text)
     return {
       mode: 'execute',
-      reply: `Hard IP · Macro 이름을 ${off ? '숨겼습니다' : '표시합니다'}.`,
+      reply: i18n.t('Hard IP · Macro 이름을 {{off}}.', { off: off ? i18n.t('숨겼습니다') : i18n.t('표시합니다') }),
       actions: [{ type: 'top.set_view', layers: { macroLabels: !off } }],
     }
   }
@@ -1847,7 +1848,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   if (/^(화면\s*맞춤|전체\s*보기|fit(\s*view)?)$/i.test(text.trim())) {
     return {
       mode: 'execute',
-      reply: 'TOP 도면을 화면에 맞췄습니다.',
+      reply: i18n.t('TOP 도면을 화면에 맞췄습니다.'),
       actions: [{ type: 'top.set_view', fit: true }],
     }
   }
@@ -1855,49 +1856,49 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const off = /종료|해제|끄|닫|off|exit/i.test(text)
     return {
       mode: 'execute',
-      reply: off ? 'TOP 캔버스 전체화면을 종료합니다.' : 'TOP 캔버스를 전체화면으로 전환합니다.',
+      reply: off ? i18n.t('TOP 캔버스 전체화면을 종료합니다.') : i18n.t('TOP 캔버스를 전체화면으로 전환합니다.'),
       actions: [{ type: 'top.set_view', fullscreen: !off }],
     }
   }
   if (/(자|룰러|ruler).*(지우|삭제|초기화|clear)/i.test(text)) {
     return {
       mode: 'execute',
-      reply: 'TOP 도면의 모든 거리 자를 지웠습니다.',
+      reply: i18n.t('TOP 도면의 모든 거리 자를 지웠습니다.'),
       actions: [{ type: 'top.measure', op: 'clear' }],
     }
   }
   if (/^(자|룰러|ruler)(\s*모드|\s*도구|\s*켜)?$/i.test(text.trim())) {
     return {
       mode: 'execute',
-      reply: '거리 측정 자 도구로 전환했습니다.',
+      reply: i18n.t('거리 측정 자 도구로 전환했습니다.'),
       actions: [{ type: 'top.set_view', tool: 'ruler' }],
     }
   }
   if (/^(선택|inspect)(\s*모드|\s*도구)?$|^(배치|폴리곤|편집|버스|자)\s*(모드\s*)?(종료|나가기|해제|끄기|끄|exit)$/i.test(text.trim())) {
     return {
       mode: 'execute',
-      reply: '선택 전용 모드(블록 이동 잠금)로 전환했습니다.',
+      reply: i18n.t('선택 전용 모드(블록 이동 잠금)로 전환했습니다.'),
       actions: [{ type: 'top.set_view', tool: 'inspect' }],
     }
   }
   if (/^(배치|place)(\s*모드|\s*도구)?(\s*(들어가|진입|켜|열어|전환).*)?$/i.test(text.trim())) {
     return {
       mode: 'execute',
-      reply: 'Sub-block 배치 모드로 전환했습니다.',
+      reply: i18n.t('Sub-block 배치 모드로 전환했습니다.'),
       actions: [{ type: 'top.set_view', tool: 'place' }],
     }
   }
   if (/^(폴리곤|polygon)(\s*모드|\s*도구|\s*편집)?(\s*(들어가|진입|켜|열어|전환).*)?$/i.test(text.trim())) {
     return {
       mode: 'execute',
-      reply: '직교 폴리곤 편집 모드로 전환했습니다.',
+      reply: i18n.t('직교 폴리곤 편집 모드로 전환했습니다.'),
       actions: [{ type: 'top.set_view', tool: 'polygon' }],
     }
   }
   if (/^(버스|bus)\s*(모드|도구|집중)(\s*(들어가|진입|켜|전환).*)?$/i.test(text.trim())) {
     return {
       mode: 'execute',
-      reply: '버스 집중 검토 모드로 전환했습니다.',
+      reply: i18n.t('버스 집중 검토 모드로 전환했습니다.'),
       actions: [{ type: 'top.set_view', tool: 'bus' }],
     }
   }
@@ -1905,35 +1906,35 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const off = /끄|해제|off/i.test(text)
     return {
       mode: 'execute',
-      reply: `자석 스냅을 ${off ? '껐습니다' : '켰습니다'}.`,
+      reply: i18n.t('자석 스냅을 {{off}}.', { off: off ? i18n.t('껐습니다') : i18n.t('켰습니다') }),
       actions: [{ type: 'top.set_view', snapEnabled: !off }],
     }
   }
   if (/(전체|모든)\s*블록\s*선택|블록\s*전체\s*선택/i.test(text)) {
     return {
       mode: 'execute',
-      reply: '전체 블록을 선택했습니다.',
+      reply: i18n.t('전체 블록을 선택했습니다.'),
       actions: [{ type: 'top.select_blocks', filter: 'all' }],
     }
   }
   if (/선택\s*(해제|초기화|취소)/i.test(text)) {
     return {
       mode: 'execute',
-      reply: '블록 선택을 해제했습니다.',
+      reply: i18n.t('블록 선택을 해제했습니다.'),
       actions: [{ type: 'top.select_blocks', filter: 'clear' }],
     }
   }
   if (/(real\s*db|실제\s*db)\s*블록.*선택/i.test(text)) {
     return {
       mode: 'execute',
-      reply: 'Real DB 블록만 선택했습니다.',
+      reply: i18n.t('Real DB 블록만 선택했습니다.'),
       actions: [{ type: 'top.select_blocks', filter: 'real_db' }],
     }
   }
   if (/(black[\s-]?box|블랙박스)\s*블록.*선택/i.test(text)) {
     return {
       mode: 'execute',
-      reply: 'Black-box 블록만 선택했습니다.',
+      reply: i18n.t('Black-box 블록만 선택했습니다.'),
       actions: [{ type: 'top.select_blocks', filter: 'blackbox' }],
     }
   }
@@ -1942,7 +1943,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   if (/(포트|버스).*(자동\s*매칭|매칭|auto\s*match)|auto\s*match/i.test(text)) {
     return {
       mode: 'unsupported',
-      reply: '포트명 자동 매칭은 제공하지 않습니다. TOP 버스 연결은 VWP 사내 버스 resolver가 기준 DEF 업로드 시 생성하며, 필요하면 버스를 직접 추가하거나 CSV로 가져오세요.',
+      reply: i18n.t('포트명 자동 매칭은 제공하지 않습니다. TOP 버스 연결은 VWP 사내 버스 resolver가 기준 DEF 업로드 시 생성하며, 필요하면 버스를 직접 추가하거나 CSV로 가져오세요.'),
     }
   }
 
@@ -1959,7 +1960,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       const busName = nameM?.[1] || `${proto.toLowerCase()}_${matchedBlocks[0].inst_name.replace(/^u_/, '')}_to_${matchedBlocks[1].inst_name.replace(/^u_/, '')}`
       return {
         mode: 'execute',
-        reply: `${matchedBlocks[0].inst_name} ↔ ${matchedBlocks[1].inst_name} ${proto} 버스 연결을 추가합니다.`,
+        reply: i18n.t('{{instName}} ↔ {{instName2}} {{proto}} 버스 연결을 추가합니다.', { instName: matchedBlocks[0].inst_name, instName2: matchedBlocks[1].inst_name, proto }),
         actions: [{
           type: 'top.add_bus_link',
           srcInst: matchedBlocks[0].inst_name,
@@ -1984,13 +1985,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!instName || !dim) {
       return {
         mode: 'clarify',
-        reply: '추가할 블랙박스 이름과 크기(W×H µm)를 알려주세요.',
+        reply: i18n.t('추가할 블랙박스 이름과 크기(W×H µm)를 알려주세요.'),
         clarification: {
-          question: '새 블랙박스의 이름과 크기(예: 600×500µm)를 선택하거나 입력해 주세요.',
+          question: i18n.t('새 블랙박스의 이름과 크기(예: 600×500µm)를 선택하거나 입력해 주세요.'),
           reason: 'missing_parameter',
           options: [
-            { label: "u_new_blk (600×500µm)", value: /* i18n-ignore */ "블랙박스 'u_new_blk' 600x500 추가해줘" },
-            { label: "u_npu (800×600µm)", value: /* i18n-ignore */ "블랙박스 'u_npu' 800x600 추가해줘" },
+            { label: "u_new_blk (600×500µm)", value: "블랙박스 'u_new_blk' 600x500 추가해줘" },
+            { label: "u_npu (800×600µm)", value: "블랙박스 'u_npu' 800x600 추가해줘" },
           ],
           allow_free_text: true,
         },
@@ -1998,7 +1999,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
     return {
       mode: 'execute',
-      reply: `블랙박스 '${instName}' (${dim[1]}×${dim[2]}µm)를 추가합니다.`,
+      reply: i18n.t('블랙박스 \'{{instName}}\' ({{dim}}×{{dim2}}µm)를 추가합니다.', { instName, dim: dim[1], dim2: dim[2] }),
       actions: [{
         type: 'top.add_blackbox',
         inst: instName,
@@ -2010,10 +2011,10 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
 
   // Inspector tab switch
   if (/(버스|bus)\s*탭/i.test(text)) {
-    return { mode: 'execute', reply: '인스펙터를 버스 탭으로 전환했습니다.', actions: [{ type: 'top.set_inspector_tab', tab: 'buses' }] }
+    return { mode: 'execute', reply: i18n.t('인스펙터를 버스 탭으로 전환했습니다.'), actions: [{ type: 'top.set_inspector_tab', tab: 'buses' }] }
   }
   if (/(요약|계획|플랜|summary|plan)\s*탭/i.test(text)) {
-    return { mode: 'execute', reply: '인스펙터를 요약/계획 탭으로 전환했습니다.', actions: [{ type: 'top.set_inspector_tab', tab: 'summary' }] }
+    return { mode: 'execute', reply: i18n.t('인스펙터를 요약/계획 탭으로 전환했습니다.'), actions: [{ type: 'top.set_inspector_tab', tab: 'summary' }] }
   }
 
   // Align / Stack blocks
@@ -2034,12 +2035,12 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (targets.length === 0 || (targets.length === 1 && targets[0] !== '*')) {
       return {
         mode: 'clarify',
-        reply: '정렬할 대상 블록이 2개 이상 필요합니다.',
+        reply: i18n.t('정렬할 대상 블록이 2개 이상 필요합니다.'),
         clarification: {
-          question: '어떤 블록들을 정렬할까요?',
+          question: i18n.t('어떤 블록들을 정렬할까요?'),
           reason: 'ambiguous_target',
           options: [
-            { label: `전체 잠금 해제 블록 ${edge} 정렬`, value: /* i18n-ignore */ `전체 블록 ${edge} 정렬해줘` },
+            { label: i18n.t('전체 잠금 해제 블록 {{edge}} 정렬', { edge }), value: `전체 블록 ${edge} 정렬해줘` },
           ],
           allow_free_text: true,
         },
@@ -2047,7 +2048,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
     return {
       mode: 'execute',
-      reply: `블록을 ${edge} 기준으로 정렬합니다.`,
+      reply: i18n.t('블록을 {{edge}} 기준으로 정렬합니다.', { edge }),
       actions: [{ type: 'top.align_blocks', targets, edge }],
     }
   }
@@ -2065,12 +2066,12 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (targets.length === 0 || (targets.length === 1 && targets[0] !== '*')) {
       return {
         mode: 'clarify',
-        reply: '쌓을 대상 블록을 2개 이상 지정해 주세요.',
+        reply: i18n.t('쌓을 대상 블록을 2개 이상 지정해 주세요.'),
         clarification: {
-          question: '어떤 블록들을 쌓을까요?',
+          question: i18n.t('어떤 블록들을 쌓을까요?'),
           reason: 'ambiguous_target',
           options: [
-            { label: `전체 블록 ${axis === 'x' ? '가로' : '세로'} ${gapUm}µm 간격 쌓기`, value: /* i18n-ignore */ `전체 블록 ${axis === 'x' ? '가로' : '세로'}로 ${gapUm}um 간격으로 쌓아줘` },
+            { label: i18n.t('전체 블록 {{axis}} {{gapUm}}µm 간격 쌓기', { axis: axis === 'x' ? i18n.t('가로') : i18n.t('세로'), gapUm }), value: `전체 블록 ${axis === 'x' ? '가로' : '세로'}로 ${gapUm}um 간격으로 쌓아줘` },
           ],
           allow_free_text: true,
         },
@@ -2078,7 +2079,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
     return {
       mode: 'execute',
-      reply: `블록을 ${axis.toUpperCase()}축 ${gapUm}µm 간격으로 쌓습니다.`,
+      reply: i18n.t('블록을 {{axis}}축 {{gapUm}}µm 간격으로 쌓습니다.', { axis: axis.toUpperCase(), gapUm }),
       actions: [{ type: 'top.stack_blocks', targets, axis, gapUm }],
     }
   }
@@ -2093,14 +2094,14 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const resetToRect = /사각형|직사각형|복원|원래대로|rect/i.test(text)
     if (!targetSb) {
       const opts = (plan?.subblocks || []).slice(0, 5).map(s => ({
-        label: `${s.inst_name} ${resetToRect ? '사각형 복원' : '우상단 L자 깎기'}`,
-        value: resetToRect ? `${s.inst_name} 사각형으로 복원해줘` : `${s.inst_name} 우상단 L자 깎아줘`,
+        label: `${s.inst_name} ${resetToRect ? i18n.t('사각형 복원') : i18n.t('우상단 L자 깎기')}`,
+        value: resetToRect ? i18n.t('{{instName}} 사각형으로 복원해줘', { instName: s.inst_name }) : i18n.t('{{instName}} 우상단 L자 깎아줘', { instName: s.inst_name }),
       }))
       return {
         mode: 'clarify',
-        reply: 'L자 깎기(또는 사각형 복원)할 블록을 지정해 주세요.',
+        reply: i18n.t('L자 깎기(또는 사각형 복원)할 블록을 지정해 주세요.'),
         clarification: {
-          question: '어느 Sub-block을 편집할까요?',
+          question: i18n.t('어느 Sub-block을 편집할까요?'),
           reason: 'ambiguous_target',
           options: opts,
           allow_free_text: true,
@@ -2111,8 +2112,8 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     return {
       mode: 'execute',
       reply: resetToRect
-        ? `${targetSb.inst_name}을(를) 직사각형으로 복원합니다.`
-        : `${targetSb.inst_name}의 ${corner.toUpperCase()} 코너를 내부 매크로 보호 상태로 L자 깎기합니다.`,
+        ? i18n.t('{{instName}}을(를) 직사각형으로 복원합니다.', { instName: targetSb.inst_name })
+        : i18n.t('{{instName}}의 {{corner}} 코너를 내부 매크로 보호 상태로 L자 깎기합니다.', { instName: targetSb.inst_name, corner: corner.toUpperCase() }),
       actions: [{
         type: 'top.carve_l_notch',
         inst: targetSb.inst_name,
@@ -2130,13 +2131,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
       const pct = utilM ? Number(utilM[1]) : (plan?.target_util_pct || 70)
       return {
         mode: 'clarify',
-        reply: `목표 Util(${pct}%)로 자동 맞춤할 블록을 지정해 주세요.`,
+        reply: i18n.t('목표 Util({{pct}}%)로 자동 맞춤할 블록을 지정해 주세요.', { pct }),
         clarification: {
-          question: '어느 블록의 크기를 자동 맞춤할까요?',
+          question: i18n.t('어느 블록의 크기를 자동 맞춤할까요?'),
           reason: 'ambiguous_target',
           options: (plan?.subblocks || []).slice(0, 5).map(s => ({
-            label: `${s.inst_name} (${pct}% 자동 맞춤)`,
-            value: /* i18n-ignore */ `${s.inst_name} target util ${pct}%로 자동 맞춤해줘`,
+            label: i18n.t('{{instName}} ({{pct}}% 자동 맞춤)', { instName: s.inst_name, pct }),
+            value: `${s.inst_name} target util ${pct}%로 자동 맞춤해줘`,
           })),
           allow_free_text: true,
         },
@@ -2144,7 +2145,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name}을(를) 목표 Util${utilM ? ` ${utilM[1]}%` : ''}에 맞게 매크로 한계 내에서 자동 맞춤합니다.`,
+      reply: i18n.t('{{instName}}을(를) 목표 Util{{utilM}}에 맞게 매크로 한계 내에서 자동 맞춤합니다.', { instName: targetSb.inst_name, utilM: utilM ? ` ${utilM[1]}%` : '' }),
       actions: [{
         type: 'top.autofit_block',
         inst: targetSb.inst_name,
@@ -2159,22 +2160,22 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!targetSb && /(전체|모든|전부|all|\*)/i.test(text)) {
       return {
         mode: 'execute',
-        reply: '실제 Floorplan DB가 존재하는 모든 Sub-block을 실제 DB로 연결합니다.',
+        reply: i18n.t('실제 Floorplan DB가 존재하는 모든 Sub-block을 실제 DB로 연결합니다.'),
         actions: [{ type: 'top.swap_real_db', inst: '*' }],
       }
     }
     if (!targetSb) {
       return {
         mode: 'clarify',
-        reply: '실제 Floorplan DB로 교체할 블록을 선택해 주세요.',
+        reply: i18n.t('실제 Floorplan DB로 교체할 블록을 선택해 주세요.'),
         clarification: {
-          question: '어느 블록을 실제 DB로 교체할까요?',
+          question: i18n.t('어느 블록을 실제 DB로 교체할까요?'),
           reason: 'ambiguous_target',
           options: [
-            { label: '실제 DB 있는 전체 Sub-block 일괄 교체', value: /* i18n-ignore */ '전체 블록 실제 DB로 교체해줘' },
+            { label: i18n.t('실제 DB 있는 전체 Sub-block 일괄 교체'), value: '전체 블록 실제 DB로 교체해줘' },
             ...(plan?.subblocks || []).filter(s => s.kind === 'subblock').slice(0, 4).map(s => ({
-              label: `${s.inst_name} 실제 DB 교체`,
-              value: /* i18n-ignore */ `${s.inst_name} 실제 DB로 교체해줘`,
+              label: i18n.t('{{instName}} 실제 DB 교체', { instName: s.inst_name }),
+              value: `${s.inst_name} 실제 DB로 교체해줘`,
             })),
           ],
           allow_free_text: true,
@@ -2183,7 +2184,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name}을(를) 카탈로그의 실제 Floorplan DB로 교체합니다.`,
+      reply: i18n.t('{{instName}}을(를) 카탈로그의 실제 Floorplan DB로 교체합니다.', { instName: targetSb.inst_name }),
       actions: [{ type: 'top.swap_real_db', inst: targetSb.inst_name }],
     }
   }
@@ -2192,14 +2193,14 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!targetSb && /(전체|모든|전부|all|\*)/i.test(text)) {
       return {
         mode: 'execute',
-        reply: '모든 Sub-block을 Black-box 모드로 전환합니다.',
+        reply: i18n.t('모든 Sub-block을 Black-box 모드로 전환합니다.'),
         actions: [{ type: 'top.switch_to_blackbox', inst: '*' }],
       }
     }
     if (targetSb) {
       return {
         mode: 'execute',
-        reply: `${targetSb.inst_name}을(를) Black-box 모드로 전환합니다.`,
+        reply: i18n.t('{{instName}}을(를) Black-box 모드로 전환합니다.', { instName: targetSb.inst_name }),
         actions: [{ type: 'top.switch_to_blackbox', inst: targetSb.inst_name }],
       }
     }
@@ -2209,7 +2210,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   if (/(삭제|제거|지워|remove|delete)/i.test(text) && targetSb) {
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name} 블록을 계획에서 제거합니다.`,
+      reply: i18n.t('{{instName}} 블록을 계획에서 제거합니다.', { instName: targetSb.inst_name }),
       actions: [{ type: 'top.remove_block', inst: targetSb.inst_name }],
     }
   }
@@ -2219,7 +2220,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     const unlock = /(해제|풀어|unlock|끄)/i.test(text)
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name}을(를) ${unlock ? '잠금 해제' : '잠금'}합니다.`,
+      reply: i18n.t('{{instName}}을(를) {{unlock}}합니다.', { instName: targetSb.inst_name, unlock: unlock ? i18n.t('잠금 해제') : i18n.t('잠금') }),
       actions: [{ type: 'top.toggle_lock', inst: targetSb.inst_name, locked: !unlock }],
     }
   }
@@ -2229,13 +2230,13 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!targetSb) {
       return {
         mode: 'clarify',
-        reply: '방향을 변경할 블록을 알려주세요.',
+        reply: i18n.t('방향을 변경할 블록을 알려주세요.'),
         clarification: {
-          question: '어느 블록을 회전/반전할까요?',
+          question: i18n.t('어느 블록을 회전/반전할까요?'),
           reason: 'ambiguous_target',
           options: (plan?.subblocks || []).slice(0, 5).map(s => ({
-            label: `${s.inst_name} 90° 회전`,
-            value: /* i18n-ignore */ `${s.inst_name} 90도 회전해줘`,
+            label: i18n.t('{{instName}} 90° 회전', { instName: s.inst_name }),
+            value: `${s.inst_name} 90도 회전해줘`,
           })),
           allow_free_text: true,
         },
@@ -2252,7 +2253,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
             : 'rotate_90'
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name}의 방향을 변경(${op})합니다.`,
+      reply: i18n.t('{{instName}}의 방향을 변경({{value}})합니다.', { instName: targetSb.inst_name, value: op }),
       actions: [{ type: 'top.orient_block', inst: targetSb.inst_name, op }],
     }
   }
@@ -2265,20 +2266,20 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!targetSb || (!absM && (!distM || !hasDir))) {
       const opts = targetSb
         ? [
-            { label: `${targetSb.inst_name} 오른쪽 +100µm`, value: /* i18n-ignore */ `${targetSb.inst_name} 오른쪽으로 100um 이동해줘` },
-            { label: `${targetSb.inst_name} 위로 +100µm`, value: /* i18n-ignore */ `${targetSb.inst_name} 위로 100um 이동해줘` },
+            { label: i18n.t('{{instName}} 오른쪽 +100µm', { instName: targetSb.inst_name }), value: `${targetSb.inst_name} 오른쪽으로 100um 이동해줘` },
+            { label: i18n.t('{{instName}} 위로 +100µm', { instName: targetSb.inst_name }), value: `${targetSb.inst_name} 위로 100um 이동해줘` },
           ]
         : (plan?.subblocks || []).slice(0, 4).map(s => ({
-            label: `${s.inst_name} 오른쪽 +100µm`,
-            value: /* i18n-ignore */ `${s.inst_name} 오른쪽으로 100um 이동해줘`,
+            label: i18n.t('{{instName}} 오른쪽 +100µm', { instName: s.inst_name }),
+            value: `${s.inst_name} 오른쪽으로 100um 이동해줘`,
           }))
       return {
         mode: 'clarify',
-        reply: '이동할 블록 이름과 방향·거리(또는 목표 좌표)를 알려주세요.',
+        reply: i18n.t('이동할 블록 이름과 방향·거리(또는 목표 좌표)를 알려주세요.'),
         clarification: {
           question: targetSb
-            ? `${targetSb.inst_name}을(를) 어느 방향으로 얼마만큼 이동할까요?`
-            : '어느 블록을 어디로 이동할까요?',
+            ? i18n.t('{{instName}}을(를) 어느 방향으로 얼마만큼 이동할까요?', { instName: targetSb.inst_name })
+            : i18n.t('어느 블록을 어디로 이동할까요?'),
           reason: targetSb ? 'missing_parameter' : 'ambiguous_target',
           options: opts,
           allow_free_text: true,
@@ -2288,7 +2289,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (absM) {
       return {
         mode: 'execute',
-        reply: `${targetSb.inst_name}을(를) (${absM[1]}, ${absM[2]}) 좌표로 이동합니다.`,
+        reply: i18n.t('{{instName}}을(를) ({{absM}}, {{absM2}}) 좌표로 이동합니다.', { instName: targetSb.inst_name, absM: absM[1], absM2: absM[2] }),
         actions: [{ type: 'top.move_block', inst: targetSb.inst_name, llx: Number(absM[1]), lly: Number(absM[2]) }],
       }
     }
@@ -2301,7 +2302,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     else if (/아래|하단|남쪽|down/i.test(text)) dy = -dist
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name}을(를) (${dx >= 0 ? `+${dx}` : dx}, ${dy >= 0 ? `+${dy}` : dy})µm 이동합니다.`,
+      reply: i18n.t('{{instName}}을(를) ({{value}}, {{value2}})µm 이동합니다.', { instName: targetSb.inst_name, value: dx >= 0 ? `+${dx}` : dx, value2: dy >= 0 ? `+${dy}` : dy }),
       actions: [{ type: 'top.move_block', inst: targetSb.inst_name, dx, dy }],
     }
   }
@@ -2313,15 +2314,15 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (!targetSb || (!dim && !scaleM)) {
       return {
         mode: 'clarify',
-        reply: '크기를 변경할 블록과 목표 치수(예: 800x600) 또는 배율을 알려주세요.',
+        reply: i18n.t('크기를 변경할 블록과 목표 치수(예: 800x600) 또는 배율을 알려주세요.'),
         clarification: {
           question: targetSb
-            ? `${targetSb.inst_name}의 목표 크기(W×H µm)를 알려주세요.`
-            : '어느 블록의 크기를 변경할까요?',
+            ? i18n.t('{{instName}}의 목표 크기(W×H µm)를 알려주세요.', { instName: targetSb.inst_name })
+            : i18n.t('어느 블록의 크기를 변경할까요?'),
           reason: targetSb ? 'missing_parameter' : 'ambiguous_target',
           options: (plan?.subblocks || []).slice(0, 4).map(s => ({
-            label: `${s.inst_name} 1.1배 확대`,
-            value: /* i18n-ignore */ `${s.inst_name} 1.1배 키워줘`,
+            label: i18n.t('{{instName}} 1.1배 확대', { instName: s.inst_name }),
+            value: `${s.inst_name} 1.1배 키워줘`,
           })),
           allow_free_text: true,
         },
@@ -2330,14 +2331,14 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     if (dim) {
       return {
         mode: 'execute',
-        reply: `${targetSb.inst_name} 크기를 ${dim[1]}×${dim[2]}µm로 조정합니다(내부 매크로 자동 보호).`,
+        reply: i18n.t('{{instName}} 크기를 {{dim}}×{{dim2}}µm로 조정합니다(내부 매크로 자동 보호).', { instName: targetSb.inst_name, dim: dim[1], dim2: dim[2] }),
         actions: [{ type: 'top.resize_block', inst: targetSb.inst_name, widthUm: Number(dim[1]), heightUm: Number(dim[2]) }],
       }
     }
     const factor = Number(scaleM![1])
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name} 크기를 ${factor}배로 조정합니다.`,
+      reply: i18n.t('{{instName}} 크기를 {{factor}}배로 조정합니다.', { instName: targetSb.inst_name, factor }),
       actions: [{ type: 'top.resize_block', inst: targetSb.inst_name, scaleX: factor, scaleY: factor }],
     }
   }
@@ -2346,7 +2347,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   if (targetSb && /(선택|보여|찾아|포커스|이동해서|select|focus|show)/i.test(text)) {
     return {
       mode: 'execute',
-      reply: `${targetSb.inst_name} 블록을 선택하고 포커스합니다.`,
+      reply: i18n.t('{{instName}} 블록을 선택하고 포커스합니다.', { instName: targetSb.inst_name }),
       actions: [{ type: 'top.select_block', inst: targetSb.inst_name }],
     }
   }
@@ -2354,14 +2355,14 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   // Fallback: ask clarification with concrete TOP quick actions
   return {
     mode: 'clarify',
-    reply: '요청을 정확히 실행하기 위해 원하는 TOP 작업을 선택하거나 구체적으로 알려주세요.',
+    reply: i18n.t('요청을 정확히 실행하기 위해 원하는 TOP 작업을 선택하거나 구체적으로 알려주세요.'),
     clarification: {
-      question: '어떤 TOP Planning 작업을 실행할까요?',
+      question: i18n.t('어떤 TOP Planning 작업을 실행할까요?'),
       reason: 'ambiguous_target',
       options: [
-        { label: '현재 TOP 계획 전체 진단', value: /* i18n-ignore */ '전체 진단해줘' },
-        { label: '포트 자동 매칭 실행', value: /* i18n-ignore */ '포트 자동 매칭 돌려줘' },
-        { label: 'AXI 버스만 보기', value: /* i18n-ignore */ 'AXI 버스만 보여줘' },
+        { label: i18n.t('현재 TOP 계획 전체 진단'), value: '전체 진단해줘' },
+        { label: i18n.t('포트 자동 매칭 실행'), value: '포트 자동 매칭 돌려줘' },
+        { label: i18n.t('AXI 버스만 보기'), value: 'AXI 버스만 보여줘' },
       ],
       allow_free_text: true,
     },

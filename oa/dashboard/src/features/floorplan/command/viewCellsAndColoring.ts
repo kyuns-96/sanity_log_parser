@@ -27,6 +27,7 @@ import {
   resolveTargetPanes,
   type FloorplanCommandHost,
 } from './engineTypesAndMatchers'
+import i18n from '@/lib/i18n'
 
 export type ViewCellsAndColoringActionType =
   | 'cells.set_filter'
@@ -66,20 +67,20 @@ export async function executeViewCellsAndColoringAction(
           cnt++
         }
       }
-      record(cnt > 0, `셀 종류 필터 → ${action.kind.toUpperCase()}`)
+      record(cnt > 0, i18n.t('셀 종류 필터 → {{kind}}', { kind: action.kind.toUpperCase() }))
       return
     }
 
     case 'cells.select': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.canvasHandle) {
-        record(false, '대상 캔버스 없음')
+        record(false, i18n.t('대상 캔버스 없음'))
         return
       }
       if (action.mode === 'clear') {
         pane.setSelectedModules?.([])
         const res = pane.canvasHandle.controlCellsSelection({ mode: 'clear', selectMode: action.selectMode })
-        record(res.ok, '셀·모듈 선택 해제')
+        record(res.ok, i18n.t('셀·모듈 선택 해제'))
         return
       }
       const isModuleScope = action.scope === 'module' || Boolean(action.modules?.length || action.allTopModules)
@@ -117,7 +118,7 @@ export async function executeViewCellsAndColoringAction(
           }
         }
         if (!matchedPaths.length) {
-          record(false, '조건과 일치하는 모듈(Instance 계층)을 찾지 못했습니다.')
+          record(false, i18n.t('조건과 일치하는 모듈(Instance 계층)을 찾지 못했습니다.'))
           return
         }
         const nextSelected = action.mode === 'add'
@@ -140,7 +141,7 @@ export async function executeViewCellsAndColoringAction(
             pane.canvasHandle.focusBbox([x0, y0, x1, y1], 0.22)
           }
         }
-        record(true, `모듈 ${nextSelected.length}개 선택`)
+        record(true, i18n.t('모듈 {{count}}개 선택', { count: nextSelected.length }))
         return
       }
       const entries: ResolvedCellNameEntry[] = []
@@ -170,7 +171,7 @@ export async function executeViewCellsAndColoringAction(
         }
       }
       if (!entries.length && (action.names?.length || action.pattern || action.bbox)) {
-        record(false, '조건과 일치하는 표준셀을 찾지 못했습니다 (DAFPNAME 필요).')
+        record(false, i18n.t('조건과 일치하는 표준셀을 찾지 못했습니다 (DAFPNAME 필요).'))
         return
       }
       pane.setSelectedModules?.([])
@@ -191,13 +192,13 @@ export async function executeViewCellsAndColoringAction(
         p.setSelectedModules?.([])
         p.canvasHandle?.controlCellsSelection({ mode: 'clear' })
       }
-      record(targets.length > 0, '셀·모듈 강조 및 선택 해제')
+      record(targets.length > 0, i18n.t('셀·모듈 강조 및 선택 해제'))
       return
     }
 
     /* ── A3. Unified Coloring & Group Management ── */
     case 'color.apply': {
-      const fillTag = action.fillStyle === 'fill' ? ' [채우기]' : action.fillStyle === 'outline' ? ' [윤곽선]' : ''
+      const fillTag = action.fillStyle === 'fill' ? ` ${i18n.t('[채우기]')}` : action.fillStyle === 'outline' ? ` ${i18n.t('[윤곽선]')}` : ''
       const fillOverride = action.fillStyle ? { fillStyle: action.fillStyle } : {}
 
       // 1) Color all top-level modules
@@ -227,13 +228,13 @@ export async function executeViewCellsAndColoringAction(
             cnt++
           }
         }
-        record(cnt > 0, `최상위 모듈 전체 색칠 (${cnt}개 창)${fillTag}`)
+        record(cnt > 0, i18n.t('최상위 모듈 전체 색칠 ({{count}}개 창){{fillTag}}', { count: cnt, fillTag }))
         return
       }
 
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.scene) {
-        record(false, '도면이 로드되지 않았습니다.')
+        record(false, i18n.t('도면이 로드되지 않았습니다.'))
         return
       }
 
@@ -263,11 +264,11 @@ export async function executeViewCellsAndColoringAction(
               || (firstMr ? [firstMr.p10_x, firstMr.p10_y, firstMr.p90_x, firstMr.p90_y] : undefined)
             if (b) pane.canvasHandle.focusBbox(b, 0.22)
           }
-          record(true, `선택 모듈 ${selMods.length}개 색칠${action.distinctColors ? ' (개별 색)' : ` (${paintColor})`}${fillTag}`)
+          record(true, i18n.t('선택 모듈 {{count}}개 색칠{{paintColor}}{{fillTag}}', { count: selMods.length, paintColor: action.distinctColors ? ` ${i18n.t('(개별 색)')}` : ` (${paintColor})`, fillTag }))
           return
         }
         if (!pane.canvasHandle) {
-          record(false, '대상 캔버스 없음')
+          record(false, i18n.t('대상 캔버스 없음'))
           return
         }
         const aux = pane.canvasHandle.getCanvasAuxState()
@@ -293,10 +294,10 @@ export async function executeViewCellsAndColoringAction(
               isMacro: true,
             }),
           )
-          record(true, `선택 매크로 ${selMacros.length}개 색칠${action.distinctColors ? ' (개별 색)' : ` (${paintColor})`}${fillTag}`)
+          record(true, i18n.t('선택 매크로 {{count}}개 색칠{{paintColor}}{{fillTag}}', { count: selMacros.length, paintColor: action.distinctColors ? ` ${i18n.t('(개별 색)')}` : ` (${paintColor})`, fillTag }))
           return
         }
-        record(false, '색칠할 선택 대상(모듈·매크로·셀)이 없습니다. 먼저 대상을 선택하거나 color.apply에 패턴/조건을 지정하세요.')
+        record(false, i18n.t('색칠할 선택 대상(모듈·매크로·셀)이 없습니다. 먼저 대상을 선택하거나 color.apply에 패턴/조건을 지정하세요.'))
         return
       }
 
@@ -306,9 +307,9 @@ export async function executeViewCellsAndColoringAction(
         kindFilter: CellKindFilter,
         bbox?: [number, number, number, number],
       ): Promise<{ matched: number; ok: boolean; detail: string }> => {
-        if (!pane.canvasHandle) return { matched: 0, ok: false, detail: '대상 캔버스 없음' }
+        if (!pane.canvasHandle) return { matched: 0, ok: false, detail: i18n.t('대상 캔버스 없음') }
         const nameStore = pane.cellNamePackStore
-        if (!nameStore) return { matched: 0, ok: false, detail: '표준셀 이름 팩(DAFPNAME)이 로드되지 않았습니다.' }
+        if (!nameStore) return { matched: 0, ok: false, detail: i18n.t('표준셀 이름 팩(DAFPNAME)이 로드되지 않았습니다.') }
         const limit = clamp(action.limit ?? 50, 1, 200)
         const entries: ResolvedCellNameEntry[] = []
         const seen = new Set<string>()
@@ -346,7 +347,7 @@ export async function executeViewCellsAndColoringAction(
             if (entries.length >= limit) break
           }
         }
-        if (!entries.length) return { matched: 0, ok: false, detail: '조건과 일치하는 표준셀을 찾지 못했습니다.' }
+        if (!entries.length) return { matched: 0, ok: false, detail: i18n.t('조건과 일치하는 표준셀을 찾지 못했습니다.') }
         if (action.clearPrevious) {
           pane.canvasHandle.controlCellsPaint({ action: 'clear_all' })
         }
@@ -461,7 +462,7 @@ export async function executeViewCellsAndColoringAction(
           action.master ? `master=${action.master}` : '',
           rawPatterns.length ? rawPatterns.slice(0, 3).join(', ') : '',
         ].filter(Boolean).join(' · ')
-        record(false, `조건(${conds || '전체'})과 일치하는 매크로·모듈 또는 셀이 없습니다.`)
+        record(false, i18n.t('조건({{conds}})과 일치하는 매크로·모듈 또는 셀이 없습니다.', { conds: conds || i18n.t('전체') }))
         return
       }
 
@@ -492,13 +493,13 @@ export async function executeViewCellsAndColoringAction(
         const kindLabel = action.target === 'sram'
           ? 'SRAM'
           : action.target === 'non_sram'
-            ? '비-SRAM 매크로'
-            : '매크로'
+            ? i18n.t('비-SRAM 매크로')
+            : i18n.t('매크로')
         const defaultMacGroup = [
           action.side ? SPATIAL_SIDE_KO_LABEL[action.side] : '',
           kindLabel,
           action.master || action.bistGroup || action.module || (!action.side && rawPatterns.length === 1 ? rawPatterns[0] : ''),
-        ].filter(Boolean).join(' ') || '선택 매크로'
+        ].filter(Boolean).join(' ') || i18n.t('선택 매크로')
         const macGroupName = action.groupName || defaultMacGroup
         const macGid = explicitGroup ? gid : `grp_mac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
         const shouldGroupMacros = !action.distinctColors && (explicitGroup || macroHits.length > 1 || hasMacroOnlyFilter || hasSpatialOnlyFilter)
@@ -536,11 +537,11 @@ export async function executeViewCellsAndColoringAction(
       }
 
       const summaryParts: string[] = []
-      if (moduleHits.length > 0) summaryParts.push(`모듈 ${moduleHits.length}개`)
-      if (macroHits.length > 0) summaryParts.push(`매크로 ${macroHits.length}개`)
+      if (moduleHits.length > 0) summaryParts.push(i18n.t('모듈 {{count}}개', { count: moduleHits.length }))
+      if (macroHits.length > 0) summaryParts.push(i18n.t('매크로 {{count}}개', { count: macroHits.length }))
       const groupPrefix = action.groupName ? `'${action.groupName}' (` : ''
       const groupSuffix = action.groupName ? ')' : ''
-      record(true, `${groupPrefix}${summaryParts.join(' · ')}${groupSuffix} 색칠${fillTag}`)
+      record(true, i18n.t('{{groupPrefix}}{{summaryParts}}{{groupSuffix}} 색칠{{fillTag}}', { groupPrefix, summaryParts: summaryParts.join(' · '), groupSuffix, fillTag }))
       return
     }
 
@@ -550,13 +551,13 @@ export async function executeViewCellsAndColoringAction(
       if (scope === 'selected') {
         const pane = targets[0]
         if (!pane) {
-          record(false, '대상 창 없음')
+          record(false, i18n.t('대상 창 없음'))
           return
         }
         const selMods = pane.selectedModules || []
         if (selMods.length > 0) {
           pane.setModuleLayers(unpaintModulePaths(pane.moduleLayers, selMods))
-          record(true, `선택 모듈 ${selMods.length}개 색칠 해제`)
+          record(true, i18n.t('선택 모듈 {{count}}개 색칠 해제', { count: selMods.length }))
           return
         }
         const aux = pane.canvasHandle?.getCanvasAuxState()
@@ -570,23 +571,23 @@ export async function executeViewCellsAndColoringAction(
           : (pane.selectedInst ? [pane.selectedInst] : [])
         if (selMacros.length > 0) {
           pane.setModuleLayers(unpaintModulePaths(pane.moduleLayers, selMacros))
-          record(true, `선택 매크로 ${selMacros.length}개 색칠 해제`)
+          record(true, i18n.t('선택 매크로 {{count}}개 색칠 해제', { count: selMacros.length }))
           return
         }
-        record(false, '색칠을 해제할 선택 대상(모듈·매크로·셀)이 없습니다.')
+        record(false, i18n.t('색칠을 해제할 선택 대상(모듈·매크로·셀)이 없습니다.'))
         return
       }
       if (scope === 'color') {
         const targetColor = (action.color || '').trim().toLowerCase()
         if (!targetColor) {
-          record(false, '해제할 색상이 필요합니다.')
+          record(false, i18n.t('해제할 색상이 필요합니다.'))
           return
         }
         for (const p of targets) {
           p.setModuleLayers(p.moduleLayers.filter(l => l.color.trim().toLowerCase() !== targetColor))
           p.canvasHandle?.controlCellsPaint({ action: 'clear_color', color: action.color })
         }
-        record(targets.length > 0, `색상(${action.color}) 색칠 해제`)
+        record(targets.length > 0, i18n.t('색상({{color}}) 색칠 해제', { color: action.color }))
         return
       }
       for (const p of targets) {
@@ -599,10 +600,10 @@ export async function executeViewCellsAndColoringAction(
         }
       }
       const detail = scope === 'modules'
-        ? '모듈·매크로 색칠 초기화'
+        ? i18n.t('모듈·매크로 색칠 초기화')
         : scope === 'cells'
-          ? '개별 셀 색칠 초기화'
-          : '모든 색칠 초기화'
+          ? i18n.t('개별 셀 색칠 초기화')
+          : i18n.t('모든 색칠 초기화')
       record(targets.length > 0, detail)
       return
     }
@@ -610,12 +611,12 @@ export async function executeViewCellsAndColoringAction(
     case 'color.manage': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane) {
-        record(false, '대상 창 없음')
+        record(false, i18n.t('대상 창 없음'))
         return
       }
       if (action.operation === 'select_color' || action.operation === 'focus_selected') {
         if (!pane.canvasHandle) {
-          record(false, '대상 캔버스 없음')
+          record(false, i18n.t('대상 캔버스 없음'))
           return
         }
         if (action.operation === 'select_color' && action.color) {
@@ -629,7 +630,7 @@ export async function executeViewCellsAndColoringAction(
               const b: [number, number, number, number] | undefined = firstAnc?.bbox || (firstMr ? [firstMr.p10_x, firstMr.p10_y, firstMr.p90_x, firstMr.p90_y] : undefined)
               if (b) pane.canvasHandle.focusBbox(b, 0.22)
             }
-            record(true, `색상(${action.color}) 모듈 ${modules.length}개 선택`)
+            record(true, i18n.t('색상({{color}}) 모듈 {{count}}개 선택', { color: action.color, count: modules.length }))
             return
           }
           if (macros.length > 0) {
@@ -637,7 +638,7 @@ export async function executeViewCellsAndColoringAction(
             pane.setSelectedModules?.([])
             if (pane.isPrimary) host.setSelectedSet(new Set(macros))
             pane.setSelectedInst(macros[0])
-            record(true, `색상(${action.color}) 매크로 ${macros.length}개 선택`)
+            record(true, i18n.t('색상({{color}}) 매크로 {{count}}개 선택', { color: action.color, count: macros.length }))
             return
           }
         }
@@ -659,7 +660,7 @@ export async function executeViewCellsAndColoringAction(
             }
             if (Number.isFinite(x0) && x1 > x0 && y1 > y0) {
               pane.canvasHandle.focusBbox([x0, y0, x1, y1], 0.22)
-              record(true, `선택 모듈 ${selMods.length}개 포커스`)
+              record(true, i18n.t('선택 모듈 {{count}}개 포커스', { count: selMods.length }))
               return
             }
           }
@@ -674,7 +675,7 @@ export async function executeViewCellsAndColoringAction(
       }
       if (action.operation === 'reset_offsets') {
         pane.canvasHandle?.resetFlowOffsets()
-        record(true, '모듈·그룹 라벨/흐름선 위치 초기화')
+        record(true, i18n.t('모듈·그룹 라벨/흐름선 위치 초기화'))
         return
       }
       const targetStr = (action.target || '').trim()
@@ -685,14 +686,14 @@ export async function executeViewCellsAndColoringAction(
         : [])
       if (action.operation === 'set_style') {
         if (!action.fillStyle) {
-          record(false, '적용할 스타일(outline 또는 fill)이 필요합니다.')
+          record(false, i18n.t('적용할 스타일(outline 또는 fill)이 필요합니다.'))
           return
         }
         if (!pane.moduleLayers.length) {
-          record(false, '스타일을 변경할 색칠 레이어가 없습니다.')
+          record(false, i18n.t('스타일을 변경할 색칠 레이어가 없습니다.'))
           return
         }
-        const applyAll = !targetStr || targetStr === '*' || targetStr.toLowerCase() === 'all' || targetStr === /* i18n-ignore */ '전체'
+        const applyAll = !targetStr || targetStr === '*' || targetStr.toLowerCase() === 'all' || targetStr === '전체'
         const m = applyAll ? null : compileWildcardMatcher(targetStr)
         const matchesStyle = (l: ModuleLayer) => applyAll
           || l.path.toLowerCase() === targetStr.toLowerCase()
@@ -701,15 +702,15 @@ export async function executeViewCellsAndColoringAction(
           || Boolean(m && (m(l.path) || (l.groupName && m(l.groupName))))
         const matchedCount = pane.moduleLayers.filter(matchesStyle).length
         if (!matchedCount) {
-          record(false, `대상 '${targetStr}'을 찾지 못했습니다.`)
+          record(false, i18n.t('대상 \'{{targetStr}}\'을 찾지 못했습니다.', { targetStr }))
           return
         }
         pane.setModuleLayers(pane.moduleLayers.map(l => (matchesStyle(l) ? { ...l, fillStyle: action.fillStyle } : l)))
-        record(true, `${applyAll ? '전체 색칠 레이어' : `'${targetStr}'`} 스타일 → ${action.fillStyle === 'fill' ? '전체 채우기' : '윤곽선만'}`)
+        record(true, i18n.t('{{targetStr}} 스타일 → {{fillStyle}}', { targetStr: applyAll ? i18n.t('전체 색칠 레이어') : `'${targetStr}'`, fillStyle: action.fillStyle === 'fill' ? i18n.t('전체 채우기') : i18n.t('윤곽선만') }))
         return
       }
       if (!targetStr) {
-        record(false, '대상 모듈 또는 그룹 이름이 필요합니다.')
+        record(false, i18n.t('대상 모듈 또는 그룹 이름이 필요합니다.'))
         return
       }
       const m = compileWildcardMatcher(targetStr)
@@ -721,25 +722,25 @@ export async function executeViewCellsAndColoringAction(
         || Boolean(l.groupName && m(l.groupName))
       const matchedCount = pane.moduleLayers.filter(matchesLayer).length
       if (!matchedCount) {
-        record(false, `모듈 또는 그룹 '${targetStr}'을 찾지 못했습니다.`)
+        record(false, i18n.t('모듈 또는 그룹 \'{{targetStr}}\'을 찾지 못했습니다.', { targetStr }))
         return
       }
       if (action.operation === 'remove') {
         pane.setModuleLayers(pane.moduleLayers.filter(l => !matchesLayer(l)))
-        record(true, `'${targetStr}' (${matchedCount}개 레이어) 제거`)
+        record(true, i18n.t('\'{{targetStr}}\' ({{count}}개 레이어) 제거', { targetStr, count: matchedCount }))
       } else if (action.operation === 'recolor') {
         const color = action.color || MODULE_PALETTE[0]
         pane.setModuleLayers(pane.moduleLayers.map(l => (matchesLayer(l) ? { ...l, color } : l)))
-        record(true, `'${targetStr}' 색상 → ${color}`)
+        record(true, i18n.t('\'{{targetStr}}\' 색상 → {{color}}', { targetStr, color }))
       } else if (action.operation === 'rename') {
         const newName = (action.newName || '').trim()
         if (!newName) {
-          record(false, '새 그룹 이름이 필요합니다.')
+          record(false, i18n.t('새 그룹 이름이 필요합니다.'))
           return
         }
         const gid = `grp_${Date.now().toString(36)}`
         pane.setModuleLayers(pane.moduleLayers.map(l => (matchesLayer(l) ? { ...l, groupId: l.groupId || gid, groupName: newName } : l)))
-        record(true, `'${targetStr}' 이름 → '${newName}'`)
+        record(true, i18n.t('\'{{targetStr}}\' 이름 → \'{{newName}}\'', { targetStr, newName }))
       } else if (action.operation === 'ungroup') {
         pane.setModuleLayers(pane.moduleLayers.map(l => {
           if (!matchesLayer(l)) return l
@@ -748,7 +749,7 @@ export async function executeViewCellsAndColoringAction(
           delete rest.groupName
           return rest
         }))
-        record(true, `'${targetStr}' 그룹 해제`)
+        record(true, i18n.t('\'{{targetStr}}\' 그룹 해제', { targetStr }))
       }
       return
     }

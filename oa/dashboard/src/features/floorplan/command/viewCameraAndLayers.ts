@@ -18,6 +18,7 @@ import {
   resolveVersionByStepOrId,
   type FloorplanCommandHost,
 } from './engineTypesAndMatchers'
+import i18n from '@/lib/i18n'
 
 export type ViewCameraAndLayersActionType =
   | 'camera.fit'
@@ -90,7 +91,7 @@ export async function executeViewCameraAndLayersAction(
           cnt++
         }
       }
-      record(cnt > 0, cnt > 0 ? `${cnt}개 창 화면 맞춤` : '대상 캔버스를 찾지 못했습니다.')
+      record(cnt > 0, cnt > 0 ? i18n.t('{{count}}개 창 화면 맞춤', { count: cnt }) : i18n.t('대상 캔버스를 찾지 못했습니다.'))
       return
     }
 
@@ -108,7 +109,7 @@ export async function executeViewCameraAndLayersAction(
           cnt++
         }
       }
-      record(cnt > 0, cnt > 0 ? `카메라 조정 (${cnt}개 창)` : '대상 캔버스를 찾지 못했습니다.')
+      record(cnt > 0, cnt > 0 ? i18n.t('카메라 조정 ({{count}}개 창)', { count: cnt }) : i18n.t('대상 캔버스를 찾지 못했습니다.'))
       return
     }
 
@@ -121,7 +122,7 @@ export async function executeViewCameraAndLayersAction(
           cnt++
         }
       }
-      record(cnt > 0, cnt > 0 ? `(${Math.round(action.x)}, ${Math.round(action.y)}) µm 이동` : '대상 캔버스 없음')
+      record(cnt > 0, cnt > 0 ? i18n.t('({{action}}, {{action2}}) µm 이동', { action: Math.round(action.x), action2: Math.round(action.y) }) : i18n.t('대상 캔버스 없음'))
       return
     }
 
@@ -134,14 +135,14 @@ export async function executeViewCameraAndLayersAction(
           cnt++
         }
       }
-      record(cnt > 0, cnt > 0 ? `영역 [${action.bbox.map(v => Math.round(v)).join(', ')}] 확대` : '대상 캔버스 없음')
+      record(cnt > 0, cnt > 0 ? i18n.t('영역 [{{bbox}}] 확대', { bbox: action.bbox.map(v => Math.round(v)).join(', ') }) : i18n.t('대상 캔버스 없음'))
       return
     }
 
     case 'camera.focus_cell': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.scene || !pane.canvasHandle) {
-        record(false, '도면이 로드되지 않았습니다.')
+        record(false, i18n.t('도면이 로드되지 않았습니다.'))
         return
       }
       const minZoom = action.minZoom ?? computeCellFocusMinZoom(pane.scene.die_bbox, pane.cellPackStore?.avgCellHeightUm)
@@ -155,7 +156,7 @@ export async function executeViewCameraAndLayersAction(
           pane.canvasHandle.focusBbox(macroBoundsOf(m), 0.35)
           pane.setSelectedInst(m.inst_name)
           pane.setHighlightedCell?.(null)
-          record(true, `매크로 ${m.inst_name} 확대`)
+          record(true, i18n.t('매크로 {{instName}} 확대', { instName: m.inst_name }))
           return
         }
       }
@@ -179,7 +180,7 @@ export async function executeViewCameraAndLayersAction(
             }).catch(() => undefined)
           }
         }
-        record(true, `${action.name || `(${Math.round(action.x)}, ${Math.round(action.y)})`} 확대`)
+        record(true, i18n.t('{{name}} 확대', { name: action.name || `(${Math.round(action.x)}, ${Math.round(action.y)})` }))
         return
       }
       // 3) Name-only std-cell lookup via cellNamePackStore
@@ -196,23 +197,23 @@ export async function executeViewCameraAndLayersAction(
             pane.canvasHandle?.focusPoint(entry.x, entry.y, minZoom)
           }
         }).catch(() => undefined)
-        record(true, `셀 '${targetName}' 위치 조회 후 확대`)
+        record(true, i18n.t('셀 \'{{targetName}}\' 위치 조회 후 확대', { targetName }))
         return
       }
-      record(false, `'${action.name || ''}' 셀을 찾지 못했습니다.`)
+      record(false, i18n.t('\'{{name}}\' 셀을 찾지 못했습니다.', { name: action.name || '' }))
       return
     }
 
     case 'camera.focus_macro': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.scene || !pane.canvasHandle) {
-        record(false, '도면이 로드되지 않았습니다.')
+        record(false, i18n.t('도면이 로드되지 않았습니다.'))
         return
       }
       const macros = getEffectiveMacrosForPane(host, pane)
       const matches = findMatchingMacros(macros, action.query)
       if (!matches.length) {
-        record(false, `'${action.query}'와 일치하는 매크로가 없습니다.`)
+        record(false, i18n.t('\'{{query}}\'와 일치하는 매크로가 없습니다.', { query: action.query }))
         return
       }
       let x0 = Infinity
@@ -230,14 +231,14 @@ export async function executeViewCameraAndLayersAction(
       if (action.select !== false) {
         pane.setSelectedInst(matches[0].inst_name)
       }
-      record(true, `${matches[0].inst_name}${matches.length > 1 ? ` 외 ${matches.length - 1}개` : ''} 확대`)
+      record(true, i18n.t('{{instName}}{{matcheCount}} 확대', { instName: matches[0].inst_name, matcheCount: matches.length > 1 ? ` ${i18n.t('외 {{count}}개', { count: matches.length - 1 })}` : '' }))
       return
     }
 
     case 'camera.focus_module': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.scene || !pane.canvasHandle) {
-        record(false, '도면이 로드되지 않았습니다.')
+        record(false, i18n.t('도면이 로드되지 않았습니다.'))
         return
       }
       const hits = findMatchingModulePaths(pane, [action.query])
@@ -262,14 +263,14 @@ export async function executeViewCameraAndLayersAction(
               pane.canvasHandle.focusBbox(deepMod.bbox, 0.25)
               const topCell = deepRes.items[0]
               if (topCell && pane.setHighlightedCell) pane.setHighlightedCell(topCell)
-              record(true, `깊은 계층 모듈 '${deepMod.path}' (${deepMod.cellCount.toLocaleString()} cells) 강조·확대`)
+              record(true, i18n.t('깊은 계층 모듈 \'{{path}}\' ({{cellCount}} cells) 강조·확대', { path: deepMod.path, cellCount: deepMod.cellCount.toLocaleString() }))
               return
             }
           } catch {
             // Fall through to standard not-found message
           }
         }
-        record(false, `'${action.query}'와 일치하는 모듈을 찾지 못했습니다.`)
+        record(false, i18n.t('\'{{query}}\'와 일치하는 모듈을 찾지 못했습니다.', { query: action.query }))
         return
       }
       const top = hits[0]
@@ -284,16 +285,16 @@ export async function executeViewCameraAndLayersAction(
       pane.setSelectedModule(top.path)
       if (top.bbox) {
         pane.canvasHandle.focusBbox(top.bbox, 0.25)
-        record(true, `모듈 '${top.path}' 확대`)
+        record(true, i18n.t('모듈 \'{{path}}\' 확대', { path: top.path }))
       } else {
-        record(true, `모듈 '${top.path}' 강조 (좌표 범위 정보 없음)`)
+        record(true, i18n.t('모듈 \'{{path}}\' 강조 (좌표 범위 정보 없음)', { path: top.path }))
       }
       return
     }
 
     case 'viewport.set_fullscreen': {
       host.setFullscreen(action.enabled)
-      record(true, action.enabled ? '전체화면 모드 전환' : '일반 화면 복귀')
+      record(true, action.enabled ? i18n.t('전체화면 모드 전환') : i18n.t('일반 화면 복귀'))
       return
     }
 
@@ -310,7 +311,7 @@ export async function executeViewCameraAndLayersAction(
           cnt++
         }
       }
-      record(cnt > 0, cnt > 0 ? `레이어 업데이트 (${cnt}개 창)` : '대상 캔버스 없음')
+      record(cnt > 0, cnt > 0 ? i18n.t('레이어 업데이트 ({{count}}개 창)', { count: cnt }) : i18n.t('대상 캔버스 없음'))
       return
     }
 
@@ -320,7 +321,7 @@ export async function executeViewCameraAndLayersAction(
       if (action.bistGroup !== undefined) {
         host.setSelectedBistGroup(action.bistGroup)
       }
-      record(targets.length > 0, `컬러 모드 '${action.colorBy}'`)
+      record(targets.length > 0, i18n.t('컬러 모드 \'{{colorBy}}\'', { colorBy: action.colorBy }))
       return
     }
 
@@ -335,13 +336,13 @@ export async function executeViewCameraAndLayersAction(
           cnt++
         }
       }
-      record(cnt > 0, '셀 라벨 모드 변경')
+      record(cnt > 0, i18n.t('셀 라벨 모드 변경'))
       return
     }
 
     case 'view.set_ahb_highlight': {
       host.setHighlightAhbOnCanvas(action.enabled)
-      record(true, action.enabled ? 'AHB SRAM 강조 활성화' : 'AHB SRAM 강조 해제')
+      record(true, action.enabled ? i18n.t('AHB SRAM 강조 활성화') : i18n.t('AHB SRAM 강조 해제'))
       return
     }
 
@@ -355,7 +356,7 @@ export async function executeViewCameraAndLayersAction(
           if (p.hasRoutingPack && p.requestRoutingPack) {
             p.requestRoutingPack()
           } else {
-            note = 'Routing 팩이 로드되지 않았습니다.'
+            note = i18n.t('Routing 팩이 로드되지 않았습니다.')
             continue
           }
         }
@@ -387,7 +388,7 @@ export async function executeViewCameraAndLayersAction(
         }
         cnt++
       }
-      record(cnt > 0, cnt > 0 ? `히트맵 '${mode}' 적용` : (note || '대상 캔버스 없음'))
+      record(cnt > 0, cnt > 0 ? i18n.t('히트맵 \'{{mode}}\' 적용', { mode }) : (note || i18n.t('대상 캔버스 없음')))
       return
     }
 
@@ -408,16 +409,16 @@ export async function executeViewCameraAndLayersAction(
           }
         }
         if (!cmpId) {
-          record(false, '비교할 이전 스텝/버전이 없습니다.')
+          record(false, i18n.t('비교할 이전 스텝/버전이 없습니다.'))
           return
         }
         const primary = host.panes.find(p => p.isPrimary)
         if (primary?.ctsView.enabled) primary.setCtsView({ ...primary.ctsView, enabled: false })
         host.setDensityDeltaOn(true)
-        record(true, '밀도 Δ 비교 히트맵 활성화')
+        record(true, i18n.t('밀도 Δ 비교 히트맵 활성화'))
       } else {
         host.setDensityDeltaOn(false)
-        record(true, '밀도 Δ 비교 비활성화')
+        record(true, i18n.t('밀도 Δ 비교 비활성화'))
       }
       return
     }
@@ -433,7 +434,7 @@ export async function executeViewCameraAndLayersAction(
         })
         cnt++
       }
-      record(cnt > 0, cnt > 0 ? '물리 핀 표시 상태 변경' : '물리 핀 팩(DAFPPIN1)이 로드되지 않았습니다.')
+      record(cnt > 0, cnt > 0 ? i18n.t('물리 핀 표시 상태 변경') : i18n.t('물리 핀 팩(DAFPPIN1)이 로드되지 않았습니다.'))
       return
     }
 
@@ -459,8 +460,8 @@ export async function executeViewCameraAndLayersAction(
       record(
         cnt > 0,
         cnt > 0
-          ? (action.enabled === false ? 'PMK 오버레이 끄기' : 'PMK 오버레이 설정 적용')
-          : '현재 버전에 PMK 셀 팩(DAFPPMK1)이 없습니다.',
+          ? (action.enabled === false ? i18n.t('PMK 오버레이 끄기') : i18n.t('PMK 오버레이 설정 적용'))
+          : i18n.t('현재 버전에 PMK 셀 팩(DAFPPMK1)이 없습니다.'),
       )
       return
     }
@@ -468,7 +469,7 @@ export async function executeViewCameraAndLayersAction(
     case 'routes.set_state': {
       const targets = resolveTargetPanes(host, action.pane)
       let okAny = false
-      let lastMsg = '대상 캔버스 없음'
+      let lastMsg = i18n.t('대상 캔버스 없음')
       for (const p of targets) {
         if (!p.canvasHandle) continue
         const res = p.canvasHandle.setNetRoutesState({
@@ -490,7 +491,7 @@ export async function executeViewCameraAndLayersAction(
     case 'routes.search': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.canvasHandle) {
-        record(false, '대상 캔버스 없음')
+        record(false, i18n.t('대상 캔버스 없음'))
         return
       }
       const res = pane.canvasHandle.searchNetRoutes(action.query, action.kind || 'prefix', action.enable !== false)
@@ -501,7 +502,7 @@ export async function executeViewCameraAndLayersAction(
     case 'routes.focus_pin': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!pane?.canvasHandle) {
-        record(false, '대상 캔버스 없음')
+        record(false, i18n.t('대상 캔버스 없음'))
         return
       }
       const res = pane.canvasHandle.focusMatchedNetPin({
@@ -516,7 +517,7 @@ export async function executeViewCameraAndLayersAction(
     case 'flyline.set_state': {
       const targets = resolveTargetPanes(host, action.pane)
       let okAny = false
-      let lastMsg = '대상 캔버스 없음'
+      let lastMsg = i18n.t('대상 캔버스 없음')
       for (const p of targets) {
         if (!p.canvasHandle) continue
         const res = p.canvasHandle.setFlylineState({
@@ -541,7 +542,7 @@ export async function executeViewCameraAndLayersAction(
       const pane = resolveTargetPanes(host, action.pane)[0]
       const srcId = pane?.paneId || host.focusedPaneId || PRIMARY_PANE_ID
       if (!host.openSchematicSplit) {
-        record(false, 'Schematic Trace 분할 기능이 연결되지 않았습니다.')
+        record(false, i18n.t('Schematic Trace 분할 기능이 연결되지 않았습니다.'))
         return
       }
       host.openSchematicSplit(srcId, action.axis || 'row', {
@@ -549,14 +550,14 @@ export async function executeViewCameraAndLayersAction(
         direction: action.direction,
         depth: action.depth,
       })
-      record(true, `Schematic Trace 분할 창 열기${action.target ? ` (${action.target})` : ''}`)
+      record(true, i18n.t('Schematic Trace 분할 창 열기{{target}}', { target: action.target ? ` (${action.target})` : '' }))
       return
     }
 
     case 'schematic.trace': {
       const pane = resolveTargetPanes(host, action.pane)[0]
       if (!host.controlSchematicTrace) {
-        record(false, 'Schematic Trace 제어기가 연결되지 않았습니다.')
+        record(false, i18n.t('Schematic Trace 제어기가 연결되지 않았습니다.'))
         return
       }
       const res = await host.controlSchematicTrace(

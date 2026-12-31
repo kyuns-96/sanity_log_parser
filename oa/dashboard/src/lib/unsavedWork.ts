@@ -1,4 +1,6 @@
 /** Work that exists only on screen. Anything that would replace it asks first. */
+import i18n from '@/lib/i18n'
+
 export interface UnsavedWork {
   /** What would be lost, as the user knows it. */
   label: string
@@ -18,7 +20,7 @@ export interface UnsavedPrompt {
 }
 
 /** Shown where a command asked for a switch that is waiting on the dialog. */
-export const UNSAVED_SWITCH_NOTICE = '저장하지 않은 변경이 있어 확인 창을 열었습니다. 답한 뒤 전환됩니다.'
+export const unsavedSwitchNotice = () => i18n.t('저장하지 않은 변경이 있어 확인 창을 열었습니다. 답한 뒤 전환됩니다.')
 
 const works = new Map<string, UnsavedWork>()
 const listeners = new Set<() => void>()

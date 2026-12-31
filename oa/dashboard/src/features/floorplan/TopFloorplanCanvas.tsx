@@ -77,6 +77,8 @@ import {
   useTopSubblockGeometries,
 } from './top/TopSubblocksSvg'
 import { useTopCanvasInteractions } from './top/useTopCanvasInteractions'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export type { TopCanvasLayers, TopCanvasTool }
 
@@ -171,6 +173,7 @@ export function TopFloorplanCanvas({
   embeddedReadOnly = false,
   autoZoomSelectedBuses = false,
 }: TopFloorplanCanvasProps) {
+  const { t } = useTranslation()
   const { resolved: colorTheme } = useSyncExternalStore(subscribeColorMode, getColorMode)
   const isDark = colorTheme === 'dark'
 
@@ -287,7 +290,7 @@ export function TopFloorplanCanvas({
   const originScreenY = stageSize.h * 0.5 - (dieH * 0.5) * effScale + panY
 
   const collisions = useMemo(() => evaluateTopPlanCollisions(plan), [plan])
-  const summary = useMemo(() => computeTopPlanSummary(plan, resolvedBuses), [plan, resolvedBuses])
+  const summary = useMemo(() => computeTopPlanSummary(plan, resolvedBuses), [plan, resolvedBuses, t])
 
   const utilByInst = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computeSubblockUtil>>()
@@ -295,7 +298,7 @@ export function TopFloorplanCanvas({
       map.set(sb.inst_name, computeSubblockUtil(sb, plan.target_util_pct))
     }
     return map
-  }, [plan.subblocks, plan.target_util_pct])
+  }, [plan.subblocks, plan.target_util_pct, t])
 
   const busStatsByInst = useMemo(() => {
     const map = new Map<string, TopHoverBusStats>()
@@ -564,7 +567,7 @@ export function TopFloorplanCanvas({
       const res = alignTopSubblocks(planRef.current, activeSelectionSet, edge)
       if (res.movedCount > 0) {
         onCommitPlanChange(res.plan)
-        onNotify?.(`${res.movedCount}개 블록 정렬 완료`)
+        onNotify?.(i18n.t('{{count}}개 블록 정렬 완료', { count: res.movedCount }))
       }
     },
     [activeSelectionSet, onCommitPlanChange, onNotify],
@@ -576,7 +579,7 @@ export function TopFloorplanCanvas({
       const res = stackTopSubblocks(planRef.current, activeSelectionSet, axis, gap)
       if (res.movedCount > 0) {
         onCommitPlanChange(res.plan)
-        onNotify?.(`${res.movedCount}개 블록 ${axis === 'x' ? '가로' : '세로'} 배열 완료 (채널 ${gap}µm)`)
+        onNotify?.(i18n.t('{{count}}개 블록 {{axis}} 배열 완료 (채널 {{gap}}µm)', { count: res.movedCount, axis: axis === 'x' ? i18n.t('가로') : i18n.t('세로'), gap }))
       }
     },
     [activeSelectionSet, channelGapUm, onCommitPlanChange, onNotify],
@@ -613,7 +616,7 @@ export function TopFloorplanCanvas({
         return
       }
       downloadTopPlanExport(planRef.current, fmt)
-      onNotify?.(`TOP 계획 ${fmt.toUpperCase()} 내보내기 완료`)
+      onNotify?.(i18n.t('TOP 계획 {{fmt}} 내보내기 완료', { fmt: fmt.toUpperCase() }))
     },
     [onNotify, onOpenVisioExport],
   )
@@ -1139,14 +1142,14 @@ export function TopFloorplanCanvas({
               const hasOverflow = Boolean(liveHudMacroLayout && liveHudMacroLayout.overflowCount > 0)
               const uStr =
                 hasOverflow && liveHudMacroLayout
-                  ? `매크로 ${liveHudMacroLayout.overflowCount}/${liveHudMacroLayout.totalCount}개 배치 불가!`
+                  ? t('매크로 {{overflowCount}}/{{count}}개 배치 불가!', { overflowCount: liveHudMacroLayout.overflowCount, count: liveHudMacroLayout.totalCount })
                   : liveHudUtil.stdUtilPct !== null && liveHudUtil.stdUtilPct < 999
                     ? `Std ${liveHudUtil.stdUtilPct.toFixed(1)}% · Tot ${liveHudUtil.totalUtilPct?.toFixed(1) ?? '—'}%`
-                    : 'Macro 면적 초과!'
+                    : t('Macro 면적 초과!')
               const statusNote = liveHud.note
                 ? ` · ${liveHud.note}`
                 : !hasOverflow && liveHudMacroLayout && !liveHudMacroLayout.isExactDb && liveHudMacroLayout.relocatedCount > 0
-                  ? ` · 매크로 ${liveHudMacroLayout.totalCount}개 자동배치`
+                  ? ` ${t('· 매크로 {{count}}개 자동배치', { count: liveHudMacroLayout.totalCount })}`
                   : ''
               const txt = `${liveHudSb.width.toFixed(0)} × ${liveHudSb.height.toFixed(0)} µm | ${uStr}${statusNote}`
               const wPx = Math.max(175, txt.length * 6.4 + 22)

@@ -20,6 +20,7 @@ import type {
   TimingPackRef,
   TimingScenarioMeta,
 } from './types'
+import i18n from '@/lib/i18n'
 
 const DATIM_MAGIC = [0x44, 0x41, 0x54, 0x49, 0x4d, 0x31, 0x00, 0x01] // "DATIM1\0\x01"
 const DATIM_HEADER_SIZE = 16
@@ -54,21 +55,21 @@ export async function decodeDatimPack(buffer: ArrayBuffer): Promise<DecodedTimin
   const t0 = performance.now()
   const bytes = new Uint8Array(buffer)
   if (bytes.length < DATIM_HEADER_SIZE) {
-    throw new Error('DATIM1 패킷이 너무 작습니다.')
+    throw new Error(i18n.t('DATIM1 패킷이 너무 작습니다.'))
   }
   for (let i = 0; i < 8; i++) {
     if (bytes[i] !== DATIM_MAGIC[i]) {
-      throw new Error('유효한 DATIM1 바이너리 헤더가 아닙니다.')
+      throw new Error(i18n.t('유효한 DATIM1 바이너리 헤더가 아닙니다.'))
     }
   }
   const view = new DataView(buffer, 0, DATIM_HEADER_SIZE)
   const codec = view.getUint8(9)
   const declaredLen = view.getUint32(12, true)
-  if (codec !== 1) throw new Error(`지원하지 않는 DATIM1 코덱입니다: ${codec}`)
+  if (codec !== 1) throw new Error(i18n.t('지원하지 않는 DATIM1 코덱입니다: {{codec}}', { codec }))
 
   const rawBody = await inflateGzip(bytes.subarray(DATIM_HEADER_SIZE))
   if (rawBody.length !== declaredLen) {
-    throw new Error(`DATIM1 압축 해제 크기 불일치 (${rawBody.length} != ${declaredLen})`)
+    throw new Error(i18n.t('DATIM1 압축 해제 크기 불일치 ({{rawBodyCount}} != {{declaredLen}})', { rawBodyCount: rawBody.length, declaredLen }))
   }
   const bodyView = new DataView(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength)
   const metaLen = bodyView.getUint32(0, true)
@@ -84,7 +85,7 @@ export async function decodeDatimPack(buffer: ArrayBuffer): Promise<DecodedTimin
     total_stages: number
     xy_stage_count: number
   }
-  if (meta.schema !== 1) throw new Error(`지원하지 않는 DATIM1 스키마: ${meta.schema}`)
+  if (meta.schema !== 1) throw new Error(i18n.t('지원하지 않는 DATIM1 스키마: {{schema}}', { schema: meta.schema }))
 
   let pos = 4 + metaLen
   const epCount = meta.endpoint_count | 0

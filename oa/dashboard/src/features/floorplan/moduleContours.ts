@@ -17,6 +17,7 @@
  */
 
 import { orientedSize, type EffectiveMacroBox, type ModuleRegionSummary } from './floorplanApi'
+import i18n from '@/lib/i18n'
 
 /** High-contrast EDA highlight palette unified with cell paint swatches, distinguishable on light & dark canvases. */
 export const MODULE_PALETTE = [
@@ -27,9 +28,9 @@ export const MODULE_PALETTE = [
 export type ModuleLodTier = 'coarse' | 'regional' | 'detail'
 
 export const LOD_LABEL: Record<ModuleLodTier, string> = {
-  coarse: '광역 (뭉갬)',
-  regional: '구역 (64×64)',
-  detail: '정밀 (타일·셀)',
+  get coarse() { return i18n.t('광역 (뭉갬)') },
+  get regional() { return i18n.t('구역 (64×64)') },
+  get detail() { return i18n.t('정밀 (타일·셀)') },
 }
 
 export function getLodTier(zoom: number): ModuleLodTier {

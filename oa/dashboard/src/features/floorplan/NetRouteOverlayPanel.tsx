@@ -8,6 +8,7 @@ import type {
   NetRouteRenderBuffer,
 } from './netRoutePack'
 import type { MatchedNetPin, MatchedNetPinsSummary } from './pinPack'
+import { Trans, useTranslation } from 'react-i18next'
 
 export interface NetRouteOverlayPanelProps {
   summary: NetRoutePackSummary
@@ -97,6 +98,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
   focusedMatchedPinId = null,
   onFocusMatchedPin,
 }: NetRouteOverlayPanelProps) {
+  const { t } = useTranslation()
   const [diffFilter, setDiffFilter] = useState('')
   const [diffStatusFilter, setDiffStatusFilter] = useState<'all' | 'added' | 'modified' | 'removed'>('all')
 
@@ -132,7 +134,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
     <div
       className="fp-netroute-hud"
       role="region"
-      aria-label="Data Routes (DAFPNET1) 제어 패널"
+      aria-label={t('Data Routes (DAFPNET1) 제어 패널')}
       onMouseDown={e => e.stopPropagation()}
       onWheel={e => e.stopPropagation()}
     >
@@ -143,13 +145,13 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
           <span className="fp-netroute-pill">{fmtCompact(summary.net_count)} nets</span>
           <span className="fp-netroute-pill">{fmtCompact(summary.segment_count)} segs</span>
         </div>
-        <button type="button" className="fp-netroute-close" aria-label="Data Routes 닫기" onClick={onClose}>
+        <button type="button" className="fp-netroute-close" aria-label={t('Data Routes 닫기')} onClick={onClose}>
           <X size={13} />
         </button>
       </div>
 
       {/* Mode selector */}
-      <div className="fp-netroute-tabs" role="tablist" aria-label="배선 표시 모드">
+      <div className="fp-netroute-tabs" role="tablist" aria-label={t('배선 표시 모드')}>
         <button
           type="button"
           role="tab"
@@ -168,7 +170,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
           onClick={() => onModeChange('search')}
         >
           <Search size={12} aria-hidden="true" />
-          Net 검색
+          {t('Net 검색')}
         </button>
         <button
           type="button"
@@ -187,34 +189,33 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
         <div className="fp-netroute-section">
           <div className="fp-netroute-row-between">
             <span className="fp-netroute-muted">
-              현재 화면: {Math.round(viewportWidthUm)}×{Math.round(viewportHeightUm)} µm
+              {t('현재 화면: {{viewportWidthUm}}×{{viewportHeightUm}} µm', { viewportWidthUm: Math.round(viewportWidthUm), viewportHeightUm: Math.round(viewportHeightUm) })}
             </span>
             {loading && (
               <span className="fp-netroute-loading">
-                <Loader2 size={12} className="fp-spin" /> 로딩 중
+                <Loader2 size={12} className="fp-spin" /> {t('로딩 중')}
               </span>
             )}
           </div>
           {zoomedOutForAutoLod ? (
             <div className="fp-netroute-lod-notice">
               <p>
-                자동 배선 로드는 <strong>{Math.round(lodMaxWidthUm)} µm</strong> 이하로 줌인할 때 활성화됩니다.
-                전체 칩에서는 <code>DAFPRTG1</code> 혼잡도 히트맵을 권장합니다.
+                <Trans t={t} i18nKey="자동 배선 로드는 <strong>{{lodMaxWidthUm}} µm</strong> 이하로 줌인할 때 활성화됩니다. 전체 칩에서는 <code>DAFPRTG1</code> 혼잡도 히트맵을 권장합니다." values={{ lodMaxWidthUm: Math.round(lodMaxWidthUm) }} components={{ strong: <strong />, code: <code /> }} />
               </p>
               <div className="fp-netroute-btn-row">
                 <button type="button" className="fp-netroute-btn is-primary" onClick={onForceLoadViewport} disabled={loading}>
-                  <Sparkles size={12} /> 현재 영역 강제 로드
+                  <Sparkles size={12} /> {t('현재 영역 강제 로드')}
                 </button>
                 {hasRoutingPack && (
                   <button type="button" className="fp-netroute-btn" onClick={onSwitchToRoutingHeatmap}>
-                    Routing 히트맵 켜기
+                    {t('Routing 히트맵 켜기')}
                   </button>
                 )}
               </div>
             </div>
           ) : (
             <div className="fp-netroute-hint">
-              줌인 영역 이동 시 8×8 타일 프루닝 + LRU 캐시로 자동 갱신됩니다.
+              {t('줌인 영역 이동 시 8×8 타일 프루닝 + LRU 캐시로 자동 갱신됩니다.')}
             </div>
           )}
         </div>
@@ -234,12 +235,12 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
               className="fp-netroute-input"
               value={searchQuery}
               onChange={e => onSearchQueryChange(e.target.value)}
-              placeholder={searchKind === 'prefix' ? '계층 프리픽스 (예: u_core/u_pipe0/)' : '정확한 넷 이름 (쉼표 구분)'}
-              aria-label="검색할 넷 이름 또는 프리픽스"
+              placeholder={searchKind === 'prefix' ? t('계층 프리픽스 (예: u_core/u_pipe0/)') : t('정확한 넷 이름 (쉼표 구분)')}
+              aria-label={t('검색할 넷 이름 또는 프리픽스')}
             />
             <button type="submit" className="fp-netroute-btn is-primary" disabled={loading || !searchQuery.trim()}>
               {loading ? <Loader2 size={12} className="fp-spin" /> : <Search size={12} />}
-              조회
+              {t('조회')}
             </button>
           </form>
           <div className="fp-netroute-row-between">
@@ -264,20 +265,20 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
                 type="button"
                 className="fp-netroute-btn"
                 onClick={() => onFitBbox(buffer.meta.data_bbox_um!)}
-                title="조회된 배선 영역으로 카메라 이동"
+                title={t('조회된 배선 영역으로 카메라 이동')}
               >
                 <LocateFixed size={12} /> Fit
               </button>
             )}
           </div>
           {buffer && buffer.meta.mode === 'routes' && (buffer.meta.sample_nets?.length ?? 0) > 0 && (
-            <div className="fp-netroute-sample-list" aria-label="조회된 넷 목록">
+            <div className="fp-netroute-sample-list" aria-label={t('조회된 넷 목록')}>
               {buffer.meta.sample_nets!.slice(0, 40).map(nm => (
                 <button
                   key={nm}
                   type="button"
                   className="fp-netroute-net-item"
-                  title={`${nm} 단일 넷으로 포커스`}
+                  title={t('{{value}} 단일 넷으로 포커스', { value: nm })}
                   onClick={() => {
                     onSearchKindChange('exact')
                     onSearchQueryChange(nm)
@@ -297,8 +298,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
           {!canRunDiff ? (
             <div className="fp-netroute-lod-notice">
               <p>
-                상단에서 <code>DAFPNET1</code>이 포함된 <strong>비교 버전(Compare)</strong>을 선택하면
-                변경된 청크만 풀어 ECO 배선 Diff를 즉시 표시합니다.
+                <Trans t={t} i18nKey="상단에서 <code>DAFPNET1</code>이 포함된 <strong>비교 버전(Compare)</strong>을 선택하면 변경된 청크만 풀어 ECO 배선 Diff를 즉시 표시합니다." components={{ code: <code />, strong: <strong /> }} />
               </p>
             </div>
           ) : (
@@ -334,14 +334,14 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
                     </button>
                   )}
                   <button type="button" className="fp-netroute-btn" onClick={onReloadDiff} disabled={loading}>
-                    {loading ? <Loader2 size={12} className="fp-spin" /> : '갱신'}
+                    {loading ? <Loader2 size={12} className="fp-spin" /> : t('갱신')}
                   </button>
                 </div>
               </div>
 
               {buffer?.meta.dedup_ratio_pct !== undefined && (
                 <div className="fp-netroute-hint">
-                  SHA-256 동일 청크 <strong>{buffer.meta.chunks_unchanged_skipped ?? 0}개 스킵</strong>
+                  {t('SHA-256 동일 청크')} <strong>{t('{{count}}개 스킵', { count: buffer.meta.chunks_unchanged_skipped ?? 0 })}</strong>
                   {' '}({buffer.meta.dedup_ratio_pct}% dedup)
                 </div>
               )}
@@ -357,7 +357,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
                     checked={showDiffContext}
                     onChange={e => onShowDiffContextChange(e.target.checked)}
                   />
-                  맥락 배선
+                  {t('맥락 배선')}
                 </label>
               </div>
 
@@ -366,14 +366,14 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
                 className="fp-netroute-input"
                 value={diffFilter}
                 onChange={e => setDiffFilter(e.target.value)}
-                placeholder="변경 넷 필터..."
-                aria-label="변경 넷 필터"
+                placeholder={t('변경 넷 필터...')}
+                aria-label={t('변경 넷 필터')}
               />
 
-              <div className="fp-netroute-diff-list" aria-label="ECO 변경 넷 목록">
+              <div className="fp-netroute-diff-list" aria-label={t('ECO 변경 넷 목록')}>
                 {filteredChangedNets.length === 0 ? (
                   <div className="fp-netroute-muted">
-                    {loading ? 'ECO Diff 계산 중...' : '표시할 변경 넷이 없습니다.'}
+                    {loading ? t('ECO Diff 계산 중...') : t('표시할 변경 넷이 없습니다.')}
                   </div>
                 ) : (
                   filteredChangedNets.slice(0, 120).map(item => (
@@ -383,7 +383,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
                       className="fp-netroute-diff-item"
                       disabled={!item.bbox_um}
                       onClick={() => item.bbox_um && onFitBbox(item.bbox_um)}
-                      title={`${item.name} 위치로 줌인 (${item.before_segments} → ${item.after_segments} segs)`}
+                      title={t('{{name}} 위치로 줌인 ({{beforeSegments}} → {{afterSegments}} segs)', { name: item.name, beforeSegments: item.before_segments, afterSegments: item.after_segments })}
                     >
                       <span className={`fp-netroute-dot is-${item.status}`} />
                       <span className="fp-netroute-diff-name">{item.name}</span>
@@ -408,7 +408,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
       {/* Metal layer GPU bitmask chips */}
       <div className="fp-netroute-section">
         <div className="fp-netroute-row-between">
-          <span className="fp-netroute-label">Metal Layers (GPU 즉시 전환)</span>
+          <span className="fp-netroute-label">{t('Metal Layers (GPU 즉시 전환)')}</span>
           <div className="fp-netroute-mini-actions">
             <button type="button" onClick={() => onLayerMaskChange(allLayersMask)}>All</button>
             <button type="button" onClick={() => onLayerMaskChange(0)}>None</button>
@@ -437,9 +437,9 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
 
       {/* DAFPPIN1 Net↔Pin real-time spatial match section */}
       {hasPinPack && buffer && (
-        <div className="fp-netroute-section fp-netroute-pin-matches" aria-label="연결 핀 매칭 (DAFPPIN1)">
+        <div className="fp-netroute-section fp-netroute-pin-matches" aria-label={t('연결 핀 매칭 (DAFPPIN1)')}>
           <div className="fp-netroute-row-between">
-            <span className="fp-netroute-label">연결 핀 매칭 (DAFPPIN1)</span>
+            <span className="fp-netroute-label">{t('연결 핀 매칭 (DAFPPIN1)')}</span>
             <span className="fp-netroute-pill">
               {matchedPins ? `${matchedPins.totalMatchedPins} pins` : '0 pins'}
             </span>
@@ -456,14 +456,14 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
                   <span className="fp-pin-match-badge is-macro">Macro {matchedPins.macroPinCount}</span>
                 )}
               </div>
-              <div className="fp-netroute-pin-list" role="list" aria-label="매칭된 드라이버·로드 핀 목록">
+              <div className="fp-netroute-pin-list" role="list" aria-label={t('매칭된 드라이버·로드 핀 목록')}>
                 {matchedPins.items.slice(0, 48).map(mp => (
                   <button
                     key={mp.id}
                     type="button"
                     role="listitem"
                     className={`fp-netroute-pin-row${focusedMatchedPinId === mp.id ? ' is-focused' : ''}`}
-                    title={`${mp.instLabel} / ${mp.pinName} (${mp.direction} · ${mp.layer} · via ${mp.viaCount}) 위치로 이동`}
+                    title={t('{{instLabel}} / {{pinName}} ({{direction}} · {{layer}} · via {{viaCount}}) 위치로 이동', { instLabel: mp.instLabel, pinName: mp.pinName, direction: mp.direction, layer: mp.layer, viaCount: mp.viaCount })}
                     onClick={() => onFocusMatchedPin?.(mp)}
                   >
                     <span className={`fp-pin-dir-pill ${mp.use === 'CLOCK' ? 'is-clk' : mp.direction === 'OUTPUT' ? 'is-out' : mp.direction === 'INPUT' ? 'is-in' : 'is-io'}`}>
@@ -478,7 +478,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
             </>
           ) : (
             <div className="fp-netroute-hint">
-              줌인 영역의 배선 Via/엔드포인트와 셀·매크로 물리 핀이 자동 매칭됩니다.
+              {t('줌인 영역의 배선 Via/엔드포인트와 셀·매크로 물리 핀이 자동 매칭됩니다.')}
             </div>
           )}
         </div>
@@ -495,7 +495,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
           Vias
         </label>
         <label className="fp-netroute-opacity">
-          <span>투명도</span>
+          <span>{t('투명도')}</span>
           <input
             type="range"
             min={20}
@@ -509,7 +509,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
       </div>
 
       {/* Live performance telemetry */}
-      <div className="fp-netroute-telemetry" aria-label="배선 렌더링 성능 지표">
+      <div className="fp-netroute-telemetry" aria-label={t('배선 렌더링 성능 지표')}>
         <span>{isWebGl2 ? 'WebGL2' : '2D'}</span>
         <span>{fmtCompact(buffer?.segCount ?? 0)} segs</span>
         <span>{fmtCompact(buffer?.viaCount ?? 0)} vias</span>
@@ -521,7 +521,7 @@ export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
             {buffer.fetchMs > 0 ? `${Math.round(buffer.fetchMs)}ms` : 'local'} · {gpuDrawMs.toFixed(1)}ms GPU
           </span>
         )}
-        {buffer?.truncated && <span className="fp-netroute-trunc">Cap 도달</span>}
+        {buffer?.truncated && <span className="fp-netroute-trunc">{t('Cap 도달')}</span>}
       </div>
     </div>
   )

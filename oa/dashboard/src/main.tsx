@@ -20,6 +20,8 @@ import '@/styles/stable-layout.css'
 // Access-form classes (am-*) are also used by home/version dialogs; load after the global overrides,
 // matching the order the admin chunk always had.
 import '@/features/access/access.css'
+import { restoreLanguage } from '@/lib/i18n'
+import { useTranslation } from 'react-i18next'
 
 const App = React.lazy(() => import('@/features/review/BundleReviewApp'))
 const Workspace = React.lazy(() => import('@/features/workspace/Workspace'))
@@ -38,6 +40,18 @@ const applicationPath = appPathname()
 const productionWorkbench = applicationPath === '/' && params.get('page') === 'workbench'
 const workspace = productionWorkbench || applicationPath === '/workspace' || applicationPath === '/workspace/'
 const dashboard = applicationPath === '/'
-if (dashboard) document.title = 'Design Atlas'
-else if (workspace) document.title = '로그 워크스페이스 | Design Atlas'
-ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><ToastHost />{dashboard ? <DashboardNavigation /> : workspace ? <React.Suspense fallback={<p role="status">화면을 불러오고 있습니다…</p>}><Workspace /></React.Suspense> : <React.Suspense fallback={<p role="status">화면을 불러오고 있습니다…</p>}><App /></React.Suspense>}</React.StrictMode>)
+
+/** Subscribes the whole tree to language changes; memoized parts subscribe on their own. */
+function Root() {
+  const { t } = useTranslation()
+  React.useEffect(() => {
+    if (dashboard) document.title = 'Design Atlas'
+    else if (workspace) document.title = t('로그 워크스페이스 | Design Atlas')
+  }, [t])
+  if (dashboard) return <><ToastHost /><DashboardNavigation /></>
+  return <><ToastHost /><React.Suspense fallback={<p role="status">{t('화면을 불러오고 있습니다…')}</p>}>{workspace ? <Workspace /> : <App />}</React.Suspense></>
+}
+
+void restoreLanguage().then(() => {
+  ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><Root /></React.StrictMode>)
+})

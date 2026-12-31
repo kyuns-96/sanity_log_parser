@@ -9,6 +9,7 @@
  */
 import type { DecodedTimingEndpoint, DecodedTimingPack, TimingCheckType } from '../timing/types'
 import type { PtTimingPath, PtTimingStage, ResolvedPtTimingPath } from './ptTiming'
+import i18n from '@/lib/i18n'
 
 export type StaRootCause =
   | 'all'
@@ -22,13 +23,13 @@ export type StaRootCause =
 export type StaHeatmapMetric = 'off' | 'wns' | 'tns' | 'nvp'
 
 export const STA_ROOT_CAUSE_LABELS: Record<StaRootCause, string> = {
-  all: '전체 원인',
-  detour: '우회(Detour)',
-  long_flight: '장거리(Flight)',
-  logic_depth: '로직 깊이(Depth)',
-  clock_skew: '클록 스큐(Skew)',
+  get all() { return i18n.t('전체 원인') },
+  get detour() { return i18n.t('우회(Detour)') },
+  get long_flight() { return i18n.t('장거리(Flight)') },
+  get logic_depth() { return i18n.t('로직 깊이(Depth)') },
+  get clock_skew() { return i18n.t('클록 스큐(Skew)') },
   drv_slew: 'Slew/DRV',
-  cell_dominated: '셀 지연',
+  get cell_dominated() { return i18n.t('셀 지연') },
 }
 
 export interface StaHeatmapCell {
@@ -190,20 +191,20 @@ export function classifyStaRootCause(
     return { cause: 'drv_slew', reason: `Max Tran ${Math.round(maxTran)} ps` }
   }
   if (detour >= 1.55 && (netShare >= 0.35 || (rp.hopManhattanUm ?? 0) >= 120)) {
-    return { cause: 'detour', reason: `우회 ${detour.toFixed(2)}× (Net ${Math.round(netShare * 100)}%)` }
+    return { cause: 'detour', reason: i18n.t('우회 {{detour}}× (Net {{netShare}}%)', { detour: detour.toFixed(2), netShare: Math.round(netShare * 100) }) }
   }
   if (rp.manhattanUm !== null && dieSpanUm > 0 && rp.manhattanUm >= Math.max(180, dieSpanUm * 0.28)) {
-    return { cause: 'long_flight', reason: `장거리 ${Math.round(rp.manhattanUm)} µm` }
+    return { cause: 'long_flight', reason: i18n.t('장거리 {{manhattanUm}} µm', { manhattanUm: Math.round(rp.manhattanUm) }) }
   }
   if (depth >= 24) {
-    return { cause: 'logic_depth', reason: `Logic Depth ${depth}단` }
+    return { cause: 'logic_depth', reason: i18n.t('Logic Depth {{depth}}단', { depth }) }
   }
   if (netShare >= 0.5) {
-    return { cause: 'detour', reason: `Net 비중 ${Math.round(netShare * 100)}%` }
+    return { cause: 'detour', reason: i18n.t('Net 비중 {{netShare}}%', { netShare: Math.round(netShare * 100) }) }
   }
   return {
     cause: 'cell_dominated',
-    reason: depth > 0 ? `Cell ${Math.round(cellDly)}ps (${depth}단)` : `Cell 지연 지배`,
+    reason: depth > 0 ? i18n.t('Cell {{cellDly}}ps ({{depth}}단)', { cellDly: Math.round(cellDly), depth }) : i18n.t('Cell 지연 지배'),
   }
 }
 

@@ -6,6 +6,8 @@ import type { AtlasBlock, AtlasProject } from '@/features/atlas/atlasContext'
 import { getStageSpec, pickDefaultVersion, porVersionRows, resolveVersionStage } from '../designSteps'
 import type { CatalogVersionRowLike, PorVersionRef } from '../designSteps'
 import { floorplanRequest } from '../floorplanApi'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 type BlockData = {
   project_id: string
@@ -52,6 +54,7 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
   focusProjectId: string
   onOpen: (project: AtlasProject, block: AtlasBlock) => void
 }) {
+  const { t } = useTranslation()
   const auth = useDashboardAuth(true)
   const atlas = useAtlas()!
   const { favorite_project_ids: favoriteProjects, favorite_blocks: favoriteBlocks, default_project_id: defaultProjectId } = atlas.projectPreferences
@@ -113,11 +116,11 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
       type="button"
       className="fp-landing-star"
       aria-pressed={on}
-      aria-label={`${label} 즐겨찾기`}
-      title={on ? '즐겨찾기 해제' : '즐겨찾기'}
+      aria-label={t('{{label}} 즐겨찾기', { label })}
+      title={on ? t('즐겨찾기 해제') : t('즐겨찾기')}
       onClick={() => {
         setSaveError('')
-        atlas.setFavorite(projectId, blockId, !on).catch(() => setSaveError('즐겨찾기를 저장하지 못했습니다.'))
+        atlas.setFavorite(projectId, blockId, !on).catch(() => setSaveError(t('즐겨찾기를 저장하지 못했습니다.')))
       }}
     >
       <Star size={15} fill={on ? 'currentColor' : 'none'} aria-hidden="true" />
@@ -131,15 +134,15 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
     const isPor = Boolean(opens && info && porVersionRows(info.versions, porVersionOf(block)).includes(opens))
     const stage = resolveVersionStage(opens)
     const summary = info
-      ? [opens?.net_ver, stage && getStageSpec(stage).label].filter(Boolean).join(' · ') || '데이터 있음'
-      : data ? '데이터 없음' : dataFailed ? '' : '확인 중…'
+      ? [opens?.net_ver, stage && getStageSpec(stage).label].filter(Boolean).join(' · ') || t('데이터 있음')
+      : data ? t('데이터 없음') : dataFailed ? '' : t('확인 중…')
     const uploadedAt = info?.versions[0]?.uploaded_at
     return (
       <div key={`${project.id}:${block.id}`} className="fp-landing-tile">
         <button
           type="button"
           className={`fp-landing-block${data && !info ? ' is-empty' : ''}`}
-          title={info ? `버전 ${info.versions.length}개${uploadedAt ? ` · 최근 업로드 ${new Date(uploadedAt).toLocaleDateString('ko-KR')}` : ''}` : undefined}
+          title={info ? t('버전 {{count}}개{{uploadedAt}}', { count: info.versions.length, uploadedAt: uploadedAt ? ` ${t('· 최근 업로드 {{value}}', { value: new Date(uploadedAt).toLocaleDateString(i18n.language) })}` : '' }) : undefined}
           onClick={() => onOpen(project, block)}
         >
           <span className="fp-landing-block-name">
@@ -163,7 +166,7 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
   return (
     <section className="fp-landing" aria-labelledby="fp-landing-title">
       <header className="fp-landing-head">
-        <h1 id="fp-landing-title">어느 블록을 볼까요?</h1>
+        <h1 id="fp-landing-title">{t('어느 블록을 볼까요?')}</h1>
         <form
           className="fp-landing-search"
           role="search"
@@ -176,8 +179,8 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
           <Search size={15} aria-hidden="true" />
           <input
             type="search"
-            aria-label="프로젝트 · 블록 검색"
-            placeholder="프로젝트 또는 블록 이름 (Enter로 열기)"
+            aria-label={t('프로젝트 · 블록 검색')}
+            placeholder={t('프로젝트 또는 블록 이름 (Enter로 열기)')}
             autoComplete="off"
             spellCheck={false}
             autoFocus
@@ -187,12 +190,12 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
         </form>
       </header>
 
-      {dataFailed && <p className="fp-landing-note" role="alert">Floorplan 데이터 현황을 불러오지 못했습니다. 블록은 그대로 열 수 있습니다.</p>}
+      {dataFailed && <p className="fp-landing-note" role="alert">{t('Floorplan 데이터 현황을 불러오지 못했습니다. 블록은 그대로 열 수 있습니다.')}</p>}
 
       {saveError && <p className="fp-landing-note" role="alert">{saveError}</p>}
 
-      {section('즐겨찾기', starred)}
-      {section('최근 본 블록', recent)}
+      {section(t('즐겨찾기'), starred)}
+      {section(t('최근 본 블록'), recent)}
 
       {rows.map(({ project, blocks }) => (
         <div key={project.id} className="fp-landing-row" role="group" aria-label={project.name}>
@@ -201,16 +204,16 @@ export function FloorplanLanding({ projects, focusProjectId, onOpen }: {
               {project.name}
               {star(project.id, null, project.name, favoriteProjects.includes(project.id))}
             </strong>
-            <small>{[project.process, project.id === defaultProjectId && '기본', project.status === 'completed' && '완료'].filter(Boolean).join(' · ')}</small>
+            <small>{[project.process, project.id === defaultProjectId && t('기본'), project.status === 'completed' && t('완료')].filter(Boolean).join(' · ')}</small>
           </div>
           <div className="fp-landing-blocks">
             {blocks.map(block => tile(project, block, block.name))}
-            {!blocks.length && <span className="fp-landing-note">등록된 블록이 없습니다.</span>}
+            {!blocks.length && <span className="fp-landing-note">{t('등록된 블록이 없습니다.')}</span>}
           </div>
         </div>
       ))}
 
-      {!rows.length && <p className="fp-landing-note">{needle ? '검색 결과가 없습니다.' : '접근 가능한 프로젝트가 없습니다.'}</p>}
+      {!rows.length && <p className="fp-landing-note">{needle ? t('검색 결과가 없습니다.') : t('접근 가능한 프로젝트가 없습니다.')}</p>}
     </section>
   )
 }

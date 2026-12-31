@@ -22,10 +22,13 @@ import type {
   TimingWorkspaceResponse,
 } from './types'
 import './timing.css'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 type TimingTab = 'qor' | 'endpoints' | 'trend'
 
 export default function TimingPage() {
+  const { t } = useTranslation()
   const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
@@ -66,7 +69,7 @@ export default function TimingPage() {
       )
       setWorkspace(data)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Timing 워크스페이스를 불러오지 못했습니다.')
+      setError(e instanceof Error ? e.message : i18n.t('Timing 워크스페이스를 불러오지 못했습니다.'))
     } finally {
       setLoading(false)
     }
@@ -113,7 +116,7 @@ export default function TimingPage() {
     setLoading(true)
     void auth.request<TimingVersionDetail>(`/api/timing/versions/${encodeURIComponent(selectedVersionId)}`)
       .then(res => { if (!cancelled) setDetail(res) })
-      .catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : '버전 상세 조회 실패') })
+      .catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : i18n.t('버전 상세 조회 실패')) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [selectedVersionId, auth.request])
@@ -156,7 +159,7 @@ export default function TimingPage() {
     setPackError('')
     void loadPackByRef(packRef, targetScope)
       .then(p => { if (!cancelled) setCurrentPack(p) })
-      .catch(e => { if (!cancelled) setPackError(e instanceof Error ? e.message : 'DATIM 해제 실패') })
+      .catch(e => { if (!cancelled) setPackError(e instanceof Error ? e.message : i18n.t('DATIM 해제 실패')) })
       .finally(() => { if (!cancelled) setPackLoading(false) })
     return () => { cancelled = true }
   }, [detail?.timing_pack, activeTab, loadedScope, loadPackByRef])
@@ -265,30 +268,30 @@ export default function TimingPage() {
     <main className="tm-page" id="atlas-content">
       <header className="tm-topbar">
         <div className="tm-title-row">
-          <h1>Timing · STA 분석</h1>
+          <h1>{t('Timing · STA 분석')}</h1>
           {detail?.timing_pack && (
-            <Badge variant="outline" title={`${detail.timing_pack.format ?? 'DATIM1'} 압축 바이너리 팩 · 브라우저 로컬 해제`}>
+            <Badge variant="outline" title={t('{{format}} 압축 바이너리 팩 · 브라우저 로컬 해제', { format: detail.timing_pack.format ?? 'DATIM1' })}>
               {detail.timing_pack.format ?? 'DATIM1'} {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
             </Badge>
           )}
         </div>
         <div className="tm-toolbar">
           <Button variant="outline" size="sm" onClick={() => setSpecDialogOpen(true)} disabled={!selectedBlockId}>
-            <SlidersHorizontal size={14} /> Spec 설정
+            <SlidersHorizontal size={14} /> {t('Spec 설정')}
           </Button>
           <Button variant="outline" size="sm" onClick={() => setUploadDialogOpen(true)}>
-            <Upload size={14} /> 업로드 / CLI
+            <Upload size={14} /> {t('업로드 / CLI')}
           </Button>
           <Button variant="outline" size="sm" onClick={() => void loadWorkspace()} disabled={loading}>
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />새로고침
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />{t('새로고침')}
           </Button>
         </div>
       </header>
-      <section className="atlas-scope atlas-scope-inline" aria-label="조회 범위">
+      <section className="atlas-scope atlas-scope-inline" aria-label={t('조회 범위')}>
         <div className="atlas-scope-fields">
           {projects.length > 0 && (
-            <label>프로젝트<select
-              aria-label="프로젝트 선택"
+            <label>{t('프로젝트')}<select
+              aria-label={t('프로젝트 선택')}
               value={projectId}
               onChange={e => setProjectId(e.target.value)}
             >
@@ -296,8 +299,8 @@ export default function TimingPage() {
             </select></label>
           )}
           {workspace && workspace.blocks.length > 0 && (
-            <label>블록<select
-              aria-label="블록 선택"
+            <label>{t('블록')}<select
+              aria-label={t('블록 선택')}
               value={selectedBlockId}
               onChange={e => setSelectedBlockId(e.target.value)}
             >
@@ -305,8 +308,8 @@ export default function TimingPage() {
             </select></label>
           )}
           {blockVersions.length > 0 && (
-            <label>버전 · Stage<select
-              aria-label="버전 · Stage 선택"
+            <label>{t('버전 · Stage')}<select
+              aria-label={t('버전 · Stage 선택')}
               value={selectedVersionId}
               onChange={e => setSelectedVersionId(e.target.value)}
             >
@@ -321,7 +324,7 @@ export default function TimingPage() {
 
       {kpi && detail ? (
         <>
-          <section className="tm-kpi-ribbon" aria-label="핵심 Timing KPI">
+          <section className="tm-kpi-ribbon" aria-label={t('핵심 Timing KPI')}>
             <div className="tm-kpi-card">
               <span className="tm-kpi-lbl">Setup WNS / TNS</span>
               <strong className={(kpi.setup_wns_ps ?? 0) < -50 ? 'tm-val-crit' : (kpi.setup_wns_ps ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}>
@@ -341,25 +344,25 @@ export default function TimingPage() {
               </small>
             </div>
             <div className="tm-kpi-card">
-              <span className="tm-kpi-lbl">유효 주파수 (Eff / Target)</span>
+              <span className="tm-kpi-lbl">{t('유효 주파수 (Eff / Target)')}</span>
               <strong>
                 {kpi.effective_freq_mhz ? `${kpi.effective_freq_mhz} MHz` : '—'}
               </strong>
               <small className="tm-muted">
-                목표 {kpi.target_freq_mhz ? `${kpi.target_freq_mhz} MHz` : '미지정'} · {kpi.scenario_count} 시나리오
+                {t('목표 {{targetFreqMhz}} · {{scenarioCount}} 시나리오', { targetFreqMhz: kpi.target_freq_mhz ? `${kpi.target_freq_mhz} MHz` : t('미지정'), scenarioCount: kpi.scenario_count })}
               </small>
             </div>
             <div className="tm-kpi-card">
               <span className="tm-kpi-lbl">DRV (Tran / Cap / FO / MPW)</span>
               <strong className={kpi.drv_total_count > 0 ? 'tm-val-warn' : 'tm-val-ok'}>
-                {kpi.drv_total_count.toLocaleString()}건
+                {t('{{count}}건', { count: kpi.drv_total_count.toLocaleString() })}
               </strong>
               <small className="tm-muted">
                 Tran {kpi.drv_tran_count} · Cap {kpi.drv_cap_count} · FO {kpi.drv_fanout_count} · MPW {kpi.mpw_count}
               </small>
             </div>
             <div className="tm-kpi-card">
-              <span className="tm-kpi-lbl">목표 Spec 판정</span>
+              <span className="tm-kpi-lbl">{t('목표 Spec 판정')}</span>
               <strong className={detail.spec_eval.status === 'PASS' ? 'tm-val-ok' : 'tm-val-crit'}>
                 {detail.spec_eval.status === 'PASS' ? (
                   <span className="tm-inline-icon"><CheckCircle2 size={18} /> PASS</span>
@@ -368,20 +371,20 @@ export default function TimingPage() {
                 )}
               </strong>
               <small className="tm-muted">
-                {detail.tool_name} {detail.tool_version || ''} · 위반 항목 {detail.spec_eval.violations.length}건
+                {t('{{toolName}} {{toolVersion}} · 위반 항목 {{count}}건', { toolName: detail.tool_name, toolVersion: detail.tool_version || '', count: detail.spec_eval.violations.length })}
               </small>
             </div>
           </section>
 
-          <nav className="tm-tabs" aria-label="Timing 분석 탭">
+          <nav className="tm-tabs" aria-label={t('Timing 분석 탭')}>
             <button type="button" className={`tm-tab${activeTab === 'qor' ? ' is-active' : ''}`} onClick={() => setActiveTab('qor')}>
-              QoR · 시나리오 매트릭스
+              {t('QoR · 시나리오 매트릭스')}
             </button>
             <button type="button" className={`tm-tab${activeTab === 'endpoints' ? ' is-active' : ''}`} onClick={() => setActiveTab('endpoints')}>
-              위반 엔드포인트 · Path Trace ({detail.timing_pack?.endpoint_count ?? 0})
+              {t('위반 엔드포인트 · Path Trace ({{endpointCount}})', { endpointCount: detail.timing_pack?.endpoint_count ?? 0 })}
             </button>
             <button type="button" className={`tm-tab${activeTab === 'trend' ? ' is-active' : ''}`} onClick={() => setActiveTab('trend')}>
-              Stage · ECO 추이 &amp; PPA Diff ({blockVersions.length})
+              {t('Stage · ECO 추이 & PPA Diff ({{blockVersionCount}})', { blockVersionCount: blockVersions.length })}
             </button>
           </nav>
 
@@ -428,12 +431,12 @@ export default function TimingPage() {
       ) : (
         <section className="tm-card tm-empty-hero">
           <Cpu size={32} />
-          <h2>아직 업로드된 Timing / STA 데이터가 없습니다</h2>
+          <h2>{t('아직 업로드된 Timing / STA 데이터가 없습니다')}</h2>
           <p className="tm-muted">
-            VWP CLI(<code>bin/timing</code>)로 PrimeTime / Tempus / Innovus 리포트를 파싱·압축(<code>DATIM1</code>)해 올리거나, 상단 <b>업로드 / CLI</b> 버튼으로 테스트 데이터를 바로 등록할 수 있습니다.
+            <Trans t={t} i18nKey="VWP CLI(<code>bin/timing</code>)로 PrimeTime / Tempus / Innovus 리포트를 파싱·압축(<code2>DATIM1</code2>)해 올리거나, 상단 <b>업로드 / CLI</b> 버튼으로 테스트 데이터를 바로 등록할 수 있습니다." components={{ code: <code />, code2: <code />, b: <b /> }} />
           </p>
           <Button onClick={() => setUploadDialogOpen(true)}>
-            <Upload size={15} /> Timing 업로드 안내 열기
+            <Upload size={15} /> {t('Timing 업로드 안내 열기')}
           </Button>
         </section>
       )}

@@ -43,7 +43,7 @@
 ## 외부 설계 AI의 Git 발행 및 Worktree 운영
 
 - **격리 Worktree 기본 원칙 (병렬 작업 충돌 방지):** 루트 체크아웃(`/home/akaahtm221/workspace/design_atlas`)은 깨끗한 `main` 기준점으로 유지한다. 작업 시작 시 `git fetch origin main` 후 최신 `origin/main`에서 전용 feature 브랜치와 외부 격리 worktree(`/home/akaahtm221/workspace/design_atlas_wt_<작업명>`)를 생성해 작업한다. 저장소 내부 하위 경로(`.claude/worktrees/` 등)에는 중첩 worktree를 만들지 않는다.
-- **프론트엔드 의존성 재사용:** worktree에서 `oa/dashboard` 타입 검사·빌드가 필요할 때는 `npm install`을 새로 실행하지 않고 루트 `oa/dashboard/node_modules/*`(`.vite*` 캐시 제외)를 심볼릭 링크해 즉시 사용한다.
+- **프론트엔드 의존성 재사용:** worktree에서 `oa/dashboard` 타입 검사·빌드가 필요할 때는 `npm install`을 새로 실행하지 않고 루트 `oa/dashboard/node_modules/*`(`.vite*` 캐시 제외)를 심볼릭 링크해 즉시 사용한다. 루트에 없는 패키지가 `package-lock.json`에 추가된 경우에는 그 패키지만 worktree에 따로 두고, 병합 후 루트에서 `npm ci`를 실행한다.
 - **별도 worktree 발행 및 PR 정책 (기본):** 검증을 마친 변경은 해당 전용 feature 브랜치에 commit·push한 뒤 `gh pr create --base main`으로 PR을 생성하고 사용자 확인을 기다린다. **사용자의 명시적 승인 전에는 `main`에 직접 병합하거나 push하지 않는다.** 이 구분은 코드와 지침 변경 모두에 적용하며, 이미 발행한 커밋은 별도 지시 없이 되돌리지 않는다.
 - **기본 프로젝트 루트 checkout (사용자가 명시한 경우):** 사용자가 루트 직접 작업 또는 즉시 `main` 반영을 지정한 경우에만 완료·검증된 통상 규모 변경을 별도 확인 없이 commit·push하고 `main`에 병합·push할 수 있다.
 - **PR 병합 직후 브랜치 즉시 삭제 (브랜치 누적 방지):** 로컬 `git merge --no-ff` 후 `git push origin main`으로 PR을 병합하면 GitHub의 `delete_branch_on_merge`가 리모트 feature 브랜치를 자동 삭제하지 않으므로, `main` push 직후 **반드시 `git push origin --delete <head_branch>`**를 실행하고 대응하는 클린 worktree·로컬 브랜치를 함께 정리한다(`gh pr merge --delete-branch` 사용 시에도 로컬 브랜치·worktree 정리 포함). `main`과 GitHub Pages 배포 브랜치(`gh-pages`)는 절대 삭제하지 않는다.
@@ -64,6 +64,15 @@
 - 2026-11-11 사용자 요청에 따라 기존 혼재된 인계 Markdown은 삭제하고 번호 `001`부터 다시 시작한다. 이 삭제 범위는 `artifacts/internal-handoff/` 내부에 한정하며 프로젝트 문서는 삭제하지 않는다. 이후 번호가 있는 인계 기록은 보존하고 해당 경로의 Git 제외 정책을 유지한다.
 - 각 역할 파일은 **이전 push 대비 변경 때문에 필요한 조치**를 중심으로 작성한다. 변경 파일/영향 → 필수·조건부 조치 → 설정·명령 전환 → 필요한 검증과 미검증을 구분한다. 이미 전달한 전체 구축·SSO·DB·수집·AI 연동 과제를 신규 작업처럼 반복하거나 불필요한 검사를 지시하지 않는다. 공통 주의·허용 범위·중단 조건은 각 파일에 포함하며 회사 AI의 코드 수정·배포·DB 실행 권한을 넓히지 않는다.
 - 2026-12-14 사용자 지시(2026-12-17 갱신): 인계문 작성 결과를 채팅으로 보고할 때는 `LATEST.md`와 세 서버 담당(`OA 서버 담당` · `VWP-bridge 담당` · `VWP 추출기 담당`)을 **개별 줄에 실제 파일명(`basename`) 기준의 클릭 가능한 `file://` 링크**로 제시하고, 반영이 필요한 담당자는 신규 파일 글자 수와 반영 내용을(예: `(2,467자 · 반영 필요: 백엔드 재기동 + FE 재빌드)`), 조치 없는 담당자는 `반영 불필요: 조치 없음 · 신규 인계문 미작성`과 마지막 반영 필요 파일 링크를 함께 표기한다.
+
+## 화면 언어 (KR / EN) 의무 규칙
+
+- **2026-12-30 사용자 결정:** 대시보드(`oa/dashboard`)의 화면 문구는 일반적인 `i18next` + `react-i18next` 방식으로 관리한다. 화면에 보이는 문구를 추가·변경할 때는 `t()`로 감싸고 **영어를 `src/locales/en/`의 기능별 JSON에 같은 변경으로 추가**한다. 한국어 원문이 키다.
+- 컴포넌트 렌더링은 `useTranslation()`의 `t`, 그 밖의 함수·effect·callback은 `i18n.t`, 모듈 최상위 라벨은 getter, 서버·AI가 보낸 문구는 `dataText`를 쓴다. 문구를 만드는 `useMemo`에는 `t`를 의존성으로 넣는다. 세부 규칙은 [화면 언어 안내](oa/dashboard/README.md#화면-언어-kr--en)를 따른다.
+- 번역된 문구를 비교·검색·저장·전송 값으로 쓰지 않는다. DB·API·AI 명령 원문은 한국어 그대로 유지한다.
+- 서버가 새 화면 문구를 보내거나 AI 카탈로그에 새 `hint`를 넣으면 `src/locales/en/data.json`에 영어를 추가한다.
+- `npx vite build --logLevel warn`의 `missing-english` 경고가 없어야 발행한다. 빌드 시 소스 자동 변환이나 DOM 감시 방식은 다시 도입하지 않는다.
+- 이 지침은 사내 AI의 UI·공통 코드 수정 권한을 넓히지 않는다.
 
 ## Floorplan AI 커맨드 의무 규칙 (Command-First)
 
@@ -97,5 +106,6 @@
   - `common/`: `common/design_steps.py`(PnR·ECO 단계 정규화·정렬), `common/floorplan/`(`lef_parser.py`, `def_lef_parser.py`, `cts_*.py`, `pin_pack.py`, `net_route_pack.py`, `pack_registry.py`, `cas_delta*.py`, `auto_placement_pack.py`, `visio_*.py` 등 파서·바이너리 팩), `common/area_power/`, `common/circuit/`, `common/timing/`
   - `vwp/` · `vwp_bridge/`: `bin/{sanity,area-power,timing}`, `vwp/{floorplan,timing,circuit,area_power}/cli.py`, `vwp_bridge/area_power/`(`app.py`, `floorplan_*.py`, `circuit_ingest.py`, `cas_pack_ingest.py`, `auto_placement_ingest.py`, `ingest.py`, `worker.py`)
   - `oa/` (백엔드): `oa/area_power/`, `oa/timing/`, `oa/circuit/`, `oa/floorplan/`(`service.py`, `workspace_service.py`, `artifact_service.py`, `auto_placement_*.py`, `golden_vlm_engine.py`, `planner/`[`ai_command_catalog.json`, `catalog.py`, `prompts.py`, `lenient_json.py`, `weak_normalizer.py`, `sanitize_review.py`, `sanitize_action_view.py`, `sanitize_action_edit.py`, `sanitize_guards.py`, `runtime.py` — 파사드 `ai_planner.py`], `ai_python_sandbox.py`)
+  - `oa/dashboard/src/lib/i18n.ts`·`dataText.ts`, `oa/dashboard/src/locales/en/*.json`, `oa/dashboard/missingEnglish.ts` (화면 언어 설정·데이터 문구·영어 사전·빌드 검사)
   - `oa/dashboard/src/features/` (프론트엔드): `atlas/`(`AtlasShell.tsx`, `atlasContext.tsx`, `VersionInventoryPage.tsx`), `area-power/`(면적·전력 비교·다중 버전·트래킹), `timing/`(MCMM STA 분석), `workspace/`(로그 검토·AI 근거·`schematic/`), `access/`·`ai/`·`auth/`·`review/`, `floorplan/`(`FloorplanReviewPage.tsx`, `page/*`[`FloorplanTopbar.tsx`, `FloorplanWorkspaceGridView.tsx`, `FloorplanReviewDialogs.tsx`, `useFloorplanPackLoaders.ts`, `useChecklistViewsController.ts`, `useViewerPresetsAndReuse.ts`, `useSplitWorkspaceController.ts`, `useFloorplanCommandHost.ts`], `FloorplanCanvas.tsx`, `canvas/*`[`FloorplanCanvasHeader.tsx`, `FloorplanSvgWorld.tsx`, `FloorplanStageOverlays.tsx`, `FloorplanCanvasFooter.tsx`, `useFloorplanImperativeHandle.ts`, `useFloorplanNetRoutesGl.ts`, `useFloorplanPackGlRenderers.ts`, `useFloorplanPointerDrag.ts`, `useFloorplanSandboxTransforms.ts`, `useFloorplanCellHover.ts`], `command/*`[`aiCommandCatalog.json`, `schema*.ts`, `validate*.ts`, `actionExecutor*.ts`, `queryRunner*.ts`, `contextDigest.ts`, `localInterpreter.ts`], `top/*`, `FloorplanInspector.tsx`, `FloorplanSplitPane.tsx`, `TopFloorplan*.tsx`, `designSteps.ts`)
 - **모듈 우선·좁은 구간 탐색 원칙:** 먼저 해당 하위 모듈(`planner/*`, `command/*`, `canvas/*`, `page/*`)을 직접 열고, `FloorplanCanvas.tsx`·`FloorplanReviewPage.tsx`·`cts_extractor.py`·`net_route_pack.py` 등 대형 파일은 `rg -n`으로 정확한 심볼·줄 번호를 먼저 찾은 뒤 필요한 구간(`StartLine`~`EndLine`)만 좁게 읽는다.

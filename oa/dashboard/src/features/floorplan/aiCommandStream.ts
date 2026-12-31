@@ -1,6 +1,7 @@
 import aiCommandCatalog from './command/aiCommandCatalog.json'
-import { t } from '@/lib/i18n'
 import type { ResponseFormat } from '@/lib/fetchJson'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
 
 export type AiStreamAuthRequestFn = <T>(
   path: string,
@@ -67,7 +68,7 @@ export function normalizeAiComputations(raw: unknown): AiComputationRecord[] {
     if (rec.queryType !== 'python.run' || typeof rec.code !== 'string') continue
     out.push({
       queryType: 'python.run',
-      title: typeof rec.title === 'string' && rec.title ? rec.title.slice(0, 80) : 'Python 계산',
+      title: typeof rec.title === 'string' && rec.title ? rec.title.slice(0, 80) : i18n.t('Python 계산'),
       summary: typeof rec.summary === 'string' ? rec.summary.slice(0, 400) : '',
       code: rec.code.slice(0, 6000),
       ok: rec.ok === true,
@@ -107,7 +108,7 @@ const HINT_LABELS: Record<string, string> = (() => {
 })()
 
 export function formatStreamHintLabel(type: string): string {
-  return t(HINT_LABELS[type] || type)
+  return dataText(HINT_LABELS[type] || type)
 }
 
 export function appendThinkingText(prev: string, delta: string): string {
@@ -193,7 +194,7 @@ export async function requestFloorplanAiPlanStream<T>(
     if (evType === 'status') {
       handlers.onStatus?.({
         phase: normalizePhase(evt.phase),
-        label: typeof evt.label === 'string' && evt.label.trim() ? evt.label.trim() : 'AI가 생각 중입니다…',
+        label: typeof evt.label === 'string' && evt.label.trim() ? evt.label.trim() : i18n.t('AI가 생각 중입니다…'),
         model: typeof evt.model === 'string' ? evt.model : undefined,
         attempt: typeof evt.attempt === 'number' ? evt.attempt : undefined,
       })
@@ -219,7 +220,7 @@ export async function requestFloorplanAiPlanStream<T>(
     } else if (evType === 'error') {
       const msg = typeof evt.message === 'string' && evt.message.trim()
         ? evt.message.trim()
-        : 'OA AI 계획 수립에 실패했습니다.'
+        : i18n.t('OA AI 계획 수립에 실패했습니다.')
       const code = typeof evt.code === 'string' ? evt.code : 'AI_CALL_FAILED'
       const status = typeof evt.status === 'number' ? evt.status : 502
       streamErr = makeStreamError(msg, code, status)
@@ -256,5 +257,5 @@ export async function requestFloorplanAiPlanStream<T>(
 
   if (streamErr) throw streamErr
   if (finalResult !== null) return finalResult
-  throw makeStreamError('OA AI 스트림이 결과 없이 종료되었습니다.', 'INVALID_AI_RESPONSE', 502)
+  throw makeStreamError(i18n.t('OA AI 스트림이 결과 없이 종료되었습니다.'), 'INVALID_AI_RESPONSE', 502)
 }

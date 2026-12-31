@@ -327,6 +327,7 @@ export interface ConfluencePublishOptions {
   user_bounds_summary?: ConfluenceUserBoundSummary[]
 }
 
+// Saved with a project, so it stays Korean here and is translated with dataText where it is shown.
 const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
   {
     id: 'chk_data_chain_mem',

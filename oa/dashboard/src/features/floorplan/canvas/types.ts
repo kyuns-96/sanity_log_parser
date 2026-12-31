@@ -23,6 +23,7 @@ import type { CellPackCellHit } from '../cellPack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { InstanceTerritoryMode } from '../stdUtilization'
 import type { ResolvedPinMarker } from './helpers'
+import i18n from '@/lib/i18n'
 
 export type CanvasTool = 'inspect' | 'ruler' | 'util' | 'capture' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay'
@@ -329,24 +330,24 @@ export const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }
 ]
 
 export const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
-  { key: 'cellOutline', label: '전체 셀 윤곽' },
-  { key: 'labels', label: '이름 라벨' },
-  { key: 'notches', label: 'Pin-1 방향' },
+  { key: 'cellOutline', get label() { return i18n.t('전체 셀 윤곽') } },
+  { key: 'labels', get label() { return i18n.t('이름 라벨') } },
+  { key: 'notches', get label() { return i18n.t('Pin-1 방향') } },
   { key: 'halo', label: 'Halo · Blockage' },
   { key: 'bounds', label: 'Floorplan Bounds' },
   { key: 'pins', label: 'IO Pin' },
-  { key: 'pinLabels', label: 'IO Pin 이름 라벨' },
+  { key: 'pinLabels', get label() { return i18n.t('IO Pin 이름 라벨') } },
   { key: 'datapaths', label: 'Data-path' },
-  { key: 'reviewPins', label: '리뷰 핀' },
+  { key: 'reviewPins', get label() { return i18n.t('리뷰 핀') } },
 ]
 
 export const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그 이동 · 휠 확대/축소 · 우클릭 드래그 영역 확대 · F 화면 맞춤 · ? 단축키',
-  ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 선택으로',
-  util: '드래그: 사각형 영역 측정 · 변 우클릭: 꼭짓점 추가/L자 깎기 · 꼭짓점 우클릭: 제거 · 변/코너 드래그: 90° 직교 편집 · Shift+U 전체 삭제 · Esc 선택으로',
-  capture: '드래그: 사각형 영역을 이미지로 클립보드 복사 · Shift+S: 현재 화면 전체 복사 · 우클릭 드래그 영역 확대 · Esc 선택으로',
-  pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 우클릭 드래그 영역 확대 · 방향키·Space+드래그 이동 · Esc 선택으로',
-  sandbox: '빈 곳 드래그 영역 선택 · 우클릭 드래그 영역 확대 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택으로',
+  get inspect() { return i18n.t('드래그 이동 · 휠 확대/축소 · 우클릭 드래그 영역 확대 · F 화면 맞춤 · ? 단축키') },
+  get ruler() { return i18n.t('드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 선택으로') },
+  get util() { return i18n.t('드래그: 사각형 영역 측정 · 변 우클릭: 꼭짓점 추가/L자 깎기 · 꼭짓점 우클릭: 제거 · 변/코너 드래그: 90° 직교 편집 · Shift+U 전체 삭제 · Esc 선택으로') },
+  get capture() { return i18n.t('드래그: 사각형 영역을 이미지로 클립보드 복사 · Shift+S: 현재 화면 전체 복사 · 우클릭 드래그 영역 확대 · Esc 선택으로') },
+  get pin() { return i18n.t('리뷰 핀을 놓을 위치를 클릭하세요 · 우클릭 드래그 영역 확대 · 방향키·Space+드래그 이동 · Esc 선택으로') },
+  get sandbox() { return i18n.t('빈 곳 드래그 영역 선택 · 우클릭 드래그 영역 확대 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택으로') },
 }
 
 export type ArrowKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'
@@ -405,16 +406,16 @@ export const PIN_CLUSTER_SAMPLE_LIMIT = 6
 export const PIN_SIDE_ORDER: Record<string, number> = { L: 0, T: 1, R: 2, B: 3 }
 export const PIN_DIR_ORDER: Record<string, number> = { I: 0, O: 1, IO: 2, F: 3 }
 export const PIN_SIDE_LABEL: Record<PinMarker['side'], string> = {
-  L: '왼쪽 (L)',
-  R: '오른쪽 (R)',
-  T: '상단 (T)',
-  B: '하단 (B)',
+  get L() { return i18n.t('왼쪽 (L)') },
+  get R() { return i18n.t('오른쪽 (R)') },
+  get T() { return i18n.t('상단 (T)') },
+  get B() { return i18n.t('하단 (B)') },
 }
 export const PIN_DIRECTION_KR: Record<PinMarker['direction'], string> = {
-  INPUT: '입력',
-  OUTPUT: '출력',
-  INOUT: '양방향',
-  FEEDTHRU: '관통',
+  get INPUT() { return i18n.t('입력') },
+  get OUTPUT() { return i18n.t('출력') },
+  get INOUT() { return i18n.t('양방향') },
+  get FEEDTHRU() { return i18n.t('관통') },
 }
 
 export const PIN_MARKER_GLYPHS = {

@@ -6,6 +6,7 @@ import { Button } from '../components/workspace'
 import { compare as compareFraction, display as displayFraction, divide, fraction, multiply, parseDecimal, subtract, type Fraction } from '../fraction'
 import type { MetricDef } from '../metricCatalog'
 import type { MultiCompareRow, VersionColumnMeta } from './multiCompareApi'
+import { useTranslation } from 'react-i18next'
 
 export type GateBasisEntry = { factor: Fraction | null; note: string }
 
@@ -84,6 +85,7 @@ function MetricTrendCard({
   baselineIndex: number
   gateBases: GateBasisEntry[] | null
 }) {
+  const { t } = useTranslation()
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
   const rawSeries = row.values[metric.id] || []
   const points = useMemo(
@@ -213,10 +215,10 @@ function MetricTrendCard({
       </div>
 
       {!validPoints.length ? (
-        <div className="multi-trend-empty">선택한 버전에 이 지표 값이 없습니다.</div>
+        <div className="multi-trend-empty">{t('선택한 버전에 이 지표 값이 없습니다.')}</div>
       ) : (
         <>
-          <svg className="multi-trend-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${metric.label} 버전별 추이 차트`}>
+          <svg className="multi-trend-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('{{label}} 버전별 추이 차트', { label: metric.label })}>
             <defs>
               <linearGradient id={`grad-${metric.id}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.18" />
@@ -262,7 +264,7 @@ function MetricTrendCard({
                   onMouseEnter={() => setHoveredIdx(p.idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
                 >
-                  <title>{`${p.ver.tag}${isBase ? ' (기준)' : ''} · ${p.ver.fullLabel}`}</title>
+                  <title>{`${p.ver.tag}${isBase ? ` ${t('(기준)')}` : ''} · ${p.ver.fullLabel}`}</title>
                   <rect
                     x={x - Math.max(18, plotW / Math.max(2, versions.length * 2))}
                     y={PAD_T - 8}
@@ -330,17 +332,17 @@ function MetricTrendCard({
                 <span className="multi-trend-foot-val">{formatMetricAmount(activePoint.exact, metric)}</span>
                 {activePoint.idx !== baselineIndex && basePoint?.exact && activePoint.exact && (
                   <span className="multi-trend-foot-chg">
-                    기준({basePoint.ver.tag}) 대비 {formatChangeText(activePoint.exact, basePoint.exact, metric).text}
+                    {t('기준({{tag}}) 대비 {{text}}', { tag: basePoint.ver.tag, text: formatChangeText(activePoint.exact, basePoint.exact, metric).text })}
                   </span>
                 )}
                 {activePrevPoint?.exact && activePoint.exact && (
                   <span className="multi-trend-foot-chg">
-                    직전({activePrevPoint.ver.tag}) 대비 {formatChangeText(activePoint.exact, activePrevPoint.exact, metric).text}
+                    {t('직전({{tag}}) 대비 {{text}}', { tag: activePrevPoint.ver.tag, text: formatChangeText(activePoint.exact, activePrevPoint.exact, metric).text })}
                   </span>
                 )}
               </>
             ) : (
-              <span className="multi-trend-foot-hint">포인트에 마우스를 올리면 정확한 값과 기준·직전 대비 변화율을 표시합니다.</span>
+              <span className="multi-trend-foot-hint">{t('포인트에 마우스를 올리면 정확한 값과 기준·직전 대비 변화율을 표시합니다.')}</span>
             )}
           </div>
         </>
@@ -360,25 +362,26 @@ export function MultiVersionTrendChart({
   collapsed,
   onToggleCollapsed,
 }: MultiVersionTrendChartProps) {
+  const { t } = useTranslation()
   const shownMetrics = metrics.slice(0, 4)
 
   if (!row || !shownMetrics.length) return null
 
   return (
-    <section className="multi-trend-section" aria-label="버전별 추이 차트">
+    <section className="multi-trend-section" aria-label={t('버전별 추이 차트')}>
       <div className="multi-trend-header">
         <div className="multi-trend-title">
           <TrendingUp size={15} />
-          <strong>버전 추이</strong>
+          <strong>{t('버전 추이')}</strong>
           <code title={row.path}>{row.path}</code>
-          {metrics.length > 4 && <small>상위 4개 선택 지표 표시</small>}
+          {metrics.length > 4 && <small>{t('상위 4개 선택 지표 표시')}</small>}
         </div>
         <div className="multi-trend-actions">
           <Button variant="ghost" size="xs" disabled={isRootFocus} onClick={onResetFocus}>
-            <RotateCcw size={12} />Top 전체로 돌아가기
+            <RotateCcw size={12} />{t('Top 전체로 돌아가기')}
           </Button>
           <Button variant="ghost" size="xs" onClick={onToggleCollapsed}>
-            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}<StableLabel reserve="추이 차트 펼치기">{collapsed ? '추이 차트 펼치기' : '추이 차트 접기'}</StableLabel>
+            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}<StableLabel reserve={t('추이 차트 펼치기')}>{collapsed ? t('추이 차트 펼치기') : t('추이 차트 접기')}</StableLabel>
           </Button>
         </div>
       </div>

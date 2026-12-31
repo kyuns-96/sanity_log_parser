@@ -23,6 +23,7 @@ import {
   shortPtName,
   type PtTimingPath,
 } from './ptTiming'
+import { Trans, useTranslation } from 'react-i18next'
 
 interface PtTimingImportDialogProps {
   open: boolean
@@ -62,6 +63,7 @@ export function PtTimingImportDialog({
   existingPathCount,
   onApplyPaths,
 }: PtTimingImportDialogProps) {
+  const { t } = useTranslation()
   const [rawText, setRawText] = useState('')
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace')
   const [fileError, setFileError] = useState('')
@@ -133,7 +135,7 @@ export function PtTimingImportDialog({
     if (!file) return
     setFileError('')
     if (file.size > 15 * 1024 * 1024) {
-      setFileError('15MB 이하의 Timing Report 텍스트 파일만 불러올 수 있습니다.')
+      setFileError(t('15MB 이하의 Timing Report 텍스트 파일만 불러올 수 있습니다.'))
       return
     }
     const reader = new FileReader()
@@ -141,7 +143,7 @@ export function PtTimingImportDialog({
       setRawText(typeof reader.result === 'string' ? reader.result : '')
     }
     reader.onerror = () => {
-      setFileError('파일을 읽지 못했습니다.')
+      setFileError(t('파일을 읽지 못했습니다.'))
     }
     reader.readAsText(file)
   }
@@ -152,10 +154,10 @@ export function PtTimingImportDialog({
         <DialogHeader>
           <DialogTitle className="fp-pt-dialog-title">
             <Route size={17} aria-hidden="true" />
-            PrimeTime Timing Report 가져오기
+            {t('PrimeTime Timing Report 가져오기')}
           </DialogTitle>
           <DialogDescription>
-            PrimeTime <code>report_timing</code> 결과를 그대로 복사해 붙여넣으면 Start → End 경로를 현재 도면(<code>{scene.design_name}</code>)에 바로 표시합니다.
+            <Trans t={t} i18nKey="PrimeTime <code>report_timing</code> 결과를 그대로 복사해 붙여넣으면 Start → End 경로를 현재 도면(<code2>{{designName}}</code2>)에 바로 표시합니다." values={{ designName: scene.design_name }} components={{ code: <code />, code2: <code /> }} />
           </DialogDescription>
         </DialogHeader>
 
@@ -163,7 +165,7 @@ export function PtTimingImportDialog({
           <div className="fp-pt-dialog-bar-left">
             <span className="fp-pt-format-hint">
               <ClipboardPaste size={13} aria-hidden="true" />
-              full · short · summary · 다중 경로 · 물리 좌표<code>(x, y)</code> 지원
+              <Trans t={t} i18nKey="full · short · summary · 다중 경로 · 물리 좌표<code>(x, y)</code> 지원" components={{ code: <code /> }} />
             </span>
           </div>
           <div className="fp-pt-dialog-bar-actions">
@@ -183,19 +185,19 @@ export function PtTimingImportDialog({
               variant="outline"
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={13} aria-hidden="true" />파일 열기
+              <Upload size={13} aria-hidden="true" />{t('파일 열기')}
             </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              title="현재 블록의 실제 Macro·Port·계층 이름으로 PrimeTime 리포트 예시를 채웁니다"
+              title={t('현재 블록의 실제 Macro·Port·계층 이름으로 PrimeTime 리포트 예시를 채웁니다')}
               onClick={() => {
                 setFileError('')
                 setRawText(buildSamplePrimeTimeReport(scene, cellPackStore))
               }}
             >
-              <Sparkles size={13} aria-hidden="true" />예시 넣기
+              <Sparkles size={13} aria-hidden="true" />{t('예시 넣기')}
             </Button>
             {rawText && (
               <Button
@@ -208,7 +210,7 @@ export function PtTimingImportDialog({
                   textareaRef.current?.focus()
                 }}
               >
-                <Trash2 size={13} aria-hidden="true" />지우기
+                <Trash2 size={13} aria-hidden="true" />{t('지우기')}
               </Button>
             )}
           </div>
@@ -217,7 +219,7 @@ export function PtTimingImportDialog({
         <textarea
           ref={textareaRef}
           className="fp-pt-textarea"
-          aria-label="PrimeTime Timing Report 텍스트"
+          aria-label={t('PrimeTime Timing Report 텍스트')}
           placeholder={PLACEHOLDER_TEXT}
           value={rawText}
           spellCheck={false}
@@ -243,11 +245,10 @@ export function PtTimingImportDialog({
               <div className="fp-pt-preview-head">
                 <span className="fp-pt-preview-stat is-ok">
                   <CheckCircle2 size={13} aria-hidden="true" />
-                  경로 <b>{summary.total}</b>개 인식
-                  {parsed.format === 'summary' ? ' (summary)' : parsed.format === 'arrow' ? ' (start→end)' : ''}
+                  <Trans t={t} i18nKey="경로 <b>{{total}}</b>개 인식{{format}}" values={{ total: summary.total, format: parsed.format === 'summary' ? ' (summary)' : parsed.format === 'arrow' ? ' (start→end)' : '' }} components={{ b: <b /> }} />
                 </span>
                 <span className="fp-pt-preview-stat">
-                  도면 매칭 <b>{summary.resolvedCount}/{summary.total}</b>
+                  {t('도면 매칭')} <b>{summary.resolvedCount}/{summary.total}</b>
                 </span>
                 {summary.violatedCount > 0 && (
                   <span className="fp-pt-preview-stat is-viol">VIOLATED <b>{summary.violatedCount}</b></span>
@@ -275,7 +276,7 @@ export function PtTimingImportDialog({
                   </div>
                 ))}
                 {resolvedPreview.length > 6 && (
-                  <div className="fp-pt-preview-more">외 {resolvedPreview.length - 6}개 경로 더 있음</div>
+                  <div className="fp-pt-preview-more">{t('외 {{count}}개 경로 더 있음', { count: resolvedPreview.length - 6 })}</div>
                 )}
               </div>
             </div>
@@ -283,38 +284,38 @@ export function PtTimingImportDialog({
             <div className="fp-pt-preview-warn" role="status">
               <FileText size={14} aria-hidden="true" />
               <span>
-                Timing 경로를 인식하지 못했습니다. <code>Startpoint:</code> / <code>Endpoint:</code>가 포함된 PrimeTime 리포트나 <code>Start -&gt; End</code> 형식으로 붙여넣어 주세요.
+                <Trans t={t} i18nKey="Timing 경로를 인식하지 못했습니다. <code>Startpoint:</code> / <code2>Endpoint:</code2>가 포함된 PrimeTime 리포트나 <code3>Start -> End</code3> 형식으로 붙여넣어 주세요." components={{ code: <code />, code2: <code />, code3: <code /> }} />
               </span>
             </div>
           )
         )}
 
         <div className="fp-pt-privacy-note">
-          붙여넣은 리포트는 브라우저 메모리에서만 파싱되며 서버·DB로 전송되지 않습니다. (단축키 <code>Ctrl+Enter</code>로 바로 표시)
+          <Trans t={t} i18nKey="붙여넣은 리포트는 브라우저 메모리에서만 파싱되며 서버·DB로 전송되지 않습니다. (단축키 <code>Ctrl+Enter</code>로 바로 표시)" components={{ code: <code /> }} />
         </div>
 
         <DialogFooter className="fp-pt-dialog-foot">
           {existingPathCount > 0 && (
-            <div className="fp-pt-mode-switch" role="group" aria-label="기존 경로 처리 방식">
+            <div className="fp-pt-mode-switch" role="group" aria-label={t('기존 경로 처리 방식')}>
               <button
                 type="button"
                 aria-pressed={importMode === 'append'}
                 onClick={() => setImportMode('append')}
               >
-                기존({existingPathCount})에 추가
+                {t('기존({{existingPathCount}})에 추가', { existingPathCount })}
               </button>
               <button
                 type="button"
                 aria-pressed={importMode === 'replace'}
                 onClick={() => setImportMode('replace')}
               >
-                새로 교체
+                {t('새로 교체')}
               </button>
             </div>
           )}
           <div className="fp-pt-dialog-foot-btns">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              취소
+              {t('취소')}
             </Button>
             <Button
               type="button"
@@ -322,7 +323,7 @@ export function PtTimingImportDialog({
               onClick={() => handleApply()}
             >
               <Route size={14} aria-hidden="true" />
-              도면에 표시{summary.total > 0 ? ` (${summary.total}개)` : ''}
+              {t('도면에 표시{{total}}', { total: summary.total > 0 ? ` ${t('({{count}}개)', { count: summary.total })}` : '' })}
             </Button>
           </div>
         </DialogFooter>

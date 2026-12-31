@@ -1,3 +1,5 @@
+import i18n from '@/lib/i18n'
+
 export type ProcessDefinition = { name: string; unit_area: string }
 export type AccessRole = 'MEMBER' | 'TOP' | 'OWNER'
 export type AccessProject = { id: string; name: string; description: string; process?: string | null; top_block_id?: string | null; hidden?: boolean; hidden_reason?: string }
@@ -49,9 +51,9 @@ export type AccessNotificationTestResponse = {
 export type AccessApi = <T>(path: string, body?: Record<string, unknown>, plain?: boolean) => Promise<T>
 export type AccessPage = 'welcome' | 'admin' | 'review'
 // TOP/OWNER remain readable in legacy request history; current access is project membership.
-export const roleLabel = (_role: AccessRole) => '프로젝트 멤버 · 조회·검토·수정'
-export const requestStatus = { PENDING: '승인 대기', APPROVED: '승인됨', REJECTED: '거절됨' }
-export const accessError = (error: unknown) => error instanceof Error ? error.message : '연결 상태를 확인하고 다시 시도해 주세요.'
+export const roleLabel = (_role: AccessRole) => i18n.t('프로젝트 멤버 · 조회·검토·수정')
+export const requestStatus = { get PENDING() { return i18n.t('승인 대기') }, get APPROVED() { return i18n.t('승인됨') }, get REJECTED() { return i18n.t('거절됨') } }
+export const accessError = (error: unknown) => error instanceof Error ? error.message : i18n.t('연결 상태를 확인하고 다시 시도해 주세요.')
 export function scopeName(catalog: AccessCatalog, value: { project_id: string; block_id: string | null }): string {
-  return catalog.projects.find(item => item.id === value.project_id)?.name || '프로젝트 정보 없음'
+  return catalog.projects.find(item => item.id === value.project_id)?.name || i18n.t('프로젝트 정보 없음')
 }

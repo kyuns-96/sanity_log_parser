@@ -8,6 +8,7 @@ import { formatVersionLabel } from '@/lib/versionUtils'
 import { compareTrackingBlocks, versionEcoNumbers } from '../tracking/trackingUtils'
 import { MAX_CUSTOM_VERSION_NAME_LEN, MAX_MULTI_VERSIONS, VERSION_SLOT_COLORS, versionNameKey } from './multiCompareApi'
 import { VersionCardPopover, type VersionCardPopoverData } from './VersionCardPopover'
+import { useTranslation } from 'react-i18next'
 
 interface MultiVersionSelectorProps {
   project: AtlasProject
@@ -81,6 +82,7 @@ export function MultiVersionSelector({
   collapsed,
   onToggleCollapsed,
 }: MultiVersionSelectorProps) {
+  const { t } = useTranslation()
   const [cornerFilter, setCornerFilter] = useState('')
   const [versionQuery, setVersionQuery] = useState('')
   const [popover, setPopover] = useState<VersionCardPopoverData | null>(null)
@@ -240,7 +242,7 @@ export function MultiVersionSelector({
       if (a.areaOnly !== b.areaOnly) return a.areaOnly ? 1 : -1
       return b.latestAt.localeCompare(a.latestAt)
     })
-  }, [blockUploads])
+  }, [blockUploads, t])
 
   // Pick the most widely covered corner automatically when switching blocks.
   useEffect(() => {
@@ -405,15 +407,15 @@ export function MultiVersionSelector({
   const eligibleForCorner = candidates.filter(c => c.hasSelectedCorner).length
 
   return (
-    <section className="panel multi-selector-panel" aria-label="여러 버전 비교 대상 선택">
+    <section className="panel multi-selector-panel" aria-label={t('여러 버전 비교 대상 선택')}>
       <div className="multi-selector-top">
         <label className="multi-inline-field">
           <span>Block</span>
           <select value={blockId} onChange={e => onBlockChange(e.target.value)}>
-            <option value="">Block 선택</option>
+            <option value="">{t('Block 선택')}</option>
             {sortedBlocks.map(row => {
               const stat = blockStats.get(row.id)
-              const suffix = stat && stat.versionCount > 0 ? ` (${stat.versionCount}개 버전)` : ' (업로드 없음)'
+              const suffix = stat && stat.versionCount > 0 ? ` ${t('({{count}}개 버전)', { count: stat.versionCount })}` : ` ${t('(업로드 없음)')}`
               return <option key={row.id} value={row.id}>{row.name}{suffix}</option>
             })}
           </select>
@@ -421,12 +423,12 @@ export function MultiVersionSelector({
 
         {block && corners.length > 0 && (
           <label className="multi-inline-field multi-corner-field">
-            <span>기준 Corner</span>
+            <span>{t('기준 Corner')}</span>
             <select value={cornerFilter} onChange={e => handleCornerChange(e.target.value)}>
-              <option value="">전체 corner (버전별 최신 실행)</option>
+              <option value="">{t('전체 corner (버전별 최신 실행)')}</option>
               {corners.map(c => (
                 <option key={c.key} value={c.key}>
-                  {c.label} ({c.versionIds.size}개 버전)
+                  {t('{{label}} ({{count}}개 버전)', { label: c.label, count: c.versionIds.size })}
                 </option>
               ))}
             </select>
@@ -435,34 +437,33 @@ export function MultiVersionSelector({
 
         {block && candidates.length >= 2 && (
           <div className="multi-quick-actions">
-            <Button variant="outline" size="xs" onClick={() => selectRecent(4)}>최근 4개</Button>
-            {candidates.length > 4 && <Button variant="outline" size="xs" onClick={() => selectRecent(8)}>최근 8개</Button>}
+            <Button variant="outline" size="xs" onClick={() => selectRecent(4)}>{t('최근 4개')}</Button>
+            {candidates.length > 4 && <Button variant="outline" size="xs" onClick={() => selectRecent(8)}>{t('최근 8개')}</Button>}
             <Button variant="outline" size="xs" onClick={() => selectRecent(MAX_MULTI_VERSIONS)}>
-              전체 ({Math.min(eligibleForCorner || candidates.length, MAX_MULTI_VERSIONS)})
+              {t('전체 ({{enrichedCount}})', { enrichedCount: Math.min(eligibleForCorner || candidates.length, MAX_MULTI_VERSIONS) })}
             </Button>
-            <Button variant="ghost" size="xs" disabled={selectedUploadIds.length < 2} onClick={reverseOrder} title="버전 좌우 순서 뒤집기">
-              <ArrowLeftRight size={13} />순서 반전
+            <Button variant="ghost" size="xs" disabled={selectedUploadIds.length < 2} onClick={reverseOrder} title={t('버전 좌우 순서 뒤집기')}>
+              <ArrowLeftRight size={13} />{t('순서 반전')}
             </Button>
-            <Button variant="ghost" size="xs" disabled={!selectedUploadIds.length} onClick={() => onSelectionChange([], 0)}>초기화</Button>
+            <Button variant="ghost" size="xs" disabled={!selectedUploadIds.length} onClick={() => onSelectionChange([], 0)}>{t('초기화')}</Button>
           </div>
         )}
 
         <Button variant="ghost" size="xs" className="multi-collapse-btn" disabled={selectedUploadIds.length < 2 && !collapsed} onClick={onToggleCollapsed}>
-          {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<StableLabel reserve="버전 선택 펼치기">{collapsed ? '버전 선택 펼치기' : '버전 선택 접기'}</StableLabel>
+          {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}<StableLabel reserve={t('버전 선택 펼치기')}>{collapsed ? t('버전 선택 펼치기') : t('버전 선택 접기')}</StableLabel>
         </Button>
       </div>
 
       {!collapsed && (
         !block ? (
-          <Empty title="비교할 Block을 선택하세요">같은 Block에 업로드된 여러 버전을 한 번에 체크해 Area · Power 추이와 계층별 수치를 비교합니다.</Empty>
+          <Empty title={t('비교할 Block을 선택하세요')}>{t('같은 Block에 업로드된 여러 버전을 한 번에 체크해 Area · Power 추이와 계층별 수치를 비교합니다.')}</Empty>
         ) : !candidates.length ? (
-          <Empty title={`${block.name}에 준비된 Area/Power 업로드가 없습니다`}>PC CLI로 해당 Block의 CSV가 업로드되면 여러 버전을 바로 비교할 수 있습니다.</Empty>
+          <Empty title={t('{{name}}에 준비된 Area/Power 업로드가 없습니다', { name: block.name })}>{t('PC CLI로 해당 Block의 CSV가 업로드되면 여러 버전을 바로 비교할 수 있습니다.')}</Empty>
         ) : (
           <div className="multi-version-picker">
             <div className="multi-picker-bar">
               <span>
-                <strong>{block.name}</strong> · 준비된 버전 {candidates.length}개
-                {cornerFilter && ` (선택 corner 보유 ${eligibleForCorner}개)`}
+                <strong>{block.name}</strong> {t('· 준비된 버전 {{count}}개{{eligibleForCorner}}', { count: candidates.length, eligibleForCorner: cornerFilter ? ` ${t('(선택 corner 보유 {{count}}개)', { count: eligibleForCorner })}` : '' })}
               </span>
               {candidates.length > 8 && (
                 <label className="multi-picker-search">
@@ -471,14 +472,14 @@ export function MultiVersionSelector({
                     type="search"
                     value={versionQuery}
                     onChange={e => setVersionQuery(e.target.value)}
-                    placeholder="NET_VER · REVISION · ECO 필터"
+                    placeholder={t('NET_VER · REVISION · ECO 필터')}
                     autoComplete="off"
                     spellCheck={false}
                   />
                 </label>
               )}
             </div>
-            <div className="multi-version-grid" role="group" aria-label={`${block.name} 버전 목록`}>
+            <div className="multi-version-grid" role="group" aria-label={t('{{name}} 버전 목록', { name: block.name })}>
               {filteredCandidates.map(candidate => {
                 const verAreaId = candidate.version.area_id!
                 const verKey = versionNameKey(candidate.version, candidate.preferredUpload || undefined)
@@ -531,7 +532,7 @@ export function MultiVersionSelector({
                       type="checkbox"
                       checked={isSelected}
                       disabled={disabled}
-                      aria-label={`${shownPickerName} 비교 대상 선택`}
+                      aria-label={t('{{shownPickerName}} 비교 대상 선택', { shownPickerName })}
                       onClick={e => e.stopPropagation()}
                       onChange={() => toggleVersion(candidate)}
                     />
@@ -546,7 +547,7 @@ export function MultiVersionSelector({
                               value={editDraft}
                               maxLength={MAX_CUSTOM_VERSION_NAME_LEN}
                               placeholder={candidate.version.net_ver}
-                              aria-label="버전 표시 이름 입력"
+                              aria-label={t('버전 표시 이름 입력')}
                               onChange={e => setEditDraft(e.target.value)}
                               onKeyDown={e => {
                                 if (e.key === 'Enter') { e.preventDefault(); commitEdit() }
@@ -558,8 +559,8 @@ export function MultiVersionSelector({
                               <button
                                 type="button"
                                 className="multi-name-reset-btn"
-                                title="원래 버전 이름으로 복원"
-                                aria-label="원래 버전 이름으로 복원"
+                                title={t('원래 버전 이름으로 복원')}
+                                aria-label={t('원래 버전 이름으로 복원')}
                                 onMouseDown={e => e.preventDefault()}
                                 onClick={e => { e.stopPropagation(); resetEdit() }}
                               >
@@ -572,7 +573,7 @@ export function MultiVersionSelector({
                             <button
                               type="button"
                               className={`multi-name-trigger multi-version-name-btn${customName ? ' is-custom' : ''}`}
-                              aria-label={`버전 이름 변경 (현재: ${shownPickerName})`}
+                              aria-label={t('버전 이름 변경 (현재: {{shownPickerName}})', { shownPickerName })}
                               onClick={e => {
                                 e.stopPropagation()
                                 startEditing('picker', candidate.version.id, verKey, customName, candidate.version.net_ver)
@@ -599,9 +600,9 @@ export function MultiVersionSelector({
                       </div>
                       <div className="multi-version-item-meta">
                         {candidate.hasSelectedCorner ? (
-                          <span>{preferredCorner}{candidate.uploads.length > 1 ? ` · 실행 ${candidate.uploads.length}건` : ''}</span>
+                          <span>{preferredCorner}{candidate.uploads.length > 1 ? ` ${t('· 실행 {{count}}건', { count: candidate.uploads.length })}` : ''}</span>
                         ) : (
-                          <span className="multi-item-warn">선택 corner 없음 ({preferredCorner})</span>
+                          <span className="multi-item-warn">{t('선택 corner 없음 ({{preferredCorner}})', { preferredCorner })}</span>
                         )}
                       </div>
                     </div>
@@ -609,7 +610,7 @@ export function MultiVersionSelector({
                 )
               })}
               {!filteredCandidates.length && (
-                <p className="muted">검색 조건에 맞는 버전이 없습니다.</p>
+                <p className="muted">{t('검색 조건에 맞는 버전이 없습니다.')}</p>
               )}
             </div>
           </div>
@@ -619,13 +620,13 @@ export function MultiVersionSelector({
       {/* Selected versions order strip (always visible when >= 1 version selected).
           Below the picker, so ticking a version does not push the list away. */}
       {selectedEntries.length > 0 && (
-        <div className="multi-selected-strip" aria-label="선택된 비교 버전 순서">
+        <div className="multi-selected-strip" aria-label={t('선택된 비교 버전 순서')}>
           <div className="multi-selected-head">
             <strong>
               <Layers size={14} />
-              선택된 버전 {selectedEntries.length} / {MAX_MULTI_VERSIONS}
+              {t('선택된 버전 {{selectedEntrieCount}} / {{maxMultiVersions}}', { selectedEntrieCount: selectedEntries.length, maxMultiVersions: MAX_MULTI_VERSIONS })}
             </strong>
-            <small>이름을 클릭해 표시 이름을 바꾸거나 ★ 기준 지정 · ←/→ 열 순서를 조정할 수 있습니다.</small>
+            <small>{t('이름을 클릭해 표시 이름을 바꾸거나 ★ 기준 지정 · ←/→ 열 순서를 조정할 수 있습니다.')}</small>
           </div>
           <div className="multi-selected-chips">
             {selectedEntries.map((entry, idx) => {
@@ -678,19 +679,19 @@ export function MultiVersionSelector({
                       type="button"
                       className={`multi-pin-btn${isBaseline ? ' is-active' : ''}`}
                       onClick={() => { clearPopover(); onBaselineIndexChange(idx) }}
-                      title={isBaseline ? '현재 비교 기준 버전' : '이 버전을 비교 기준으로 설정'}
+                      title={isBaseline ? t('현재 비교 기준 버전') : t('이 버전을 비교 기준으로 설정')}
                       aria-pressed={isBaseline}
                     >
                       <Star size={12} fill={isBaseline ? 'currentColor' : 'none'} />
-                      <StableLabel reserve="기준 지정">{isBaseline ? '기준' : '기준 지정'}</StableLabel>
+                      <StableLabel reserve={t('기준 지정')}>{isBaseline ? t('기준') : t('기준 지정')}</StableLabel>
                     </button>
                     <div className="multi-slot-moves">
                       <button
                         type="button"
                         disabled={idx === 0}
                         onClick={() => moveSlot(idx, -1)}
-                        aria-label={`V${idx + 1} 왼쪽으로 이동`}
-                        title="왼쪽으로 이동"
+                        aria-label={t('V{{idx}} 왼쪽으로 이동', { idx: idx + 1 })}
+                        title={t('왼쪽으로 이동')}
                       >
                         <ArrowLeft size={12} />
                       </button>
@@ -698,16 +699,16 @@ export function MultiVersionSelector({
                         type="button"
                         disabled={idx === selectedEntries.length - 1}
                         onClick={() => moveSlot(idx, 1)}
-                        aria-label={`V${idx + 1} 오른쪽으로 이동`}
-                        title="오른쪽으로 이동"
+                        aria-label={t('V{{idx}} 오른쪽으로 이동', { idx: idx + 1 })}
+                        title={t('오른쪽으로 이동')}
                       >
                         <ArrowRight size={12} />
                       </button>
                       <button
                         type="button"
                         onClick={() => removeSlot(idx)}
-                        aria-label={`V${idx + 1} 제거`}
-                        title="제거"
+                        aria-label={t('V{{idx}} 제거', { idx: idx + 1 })}
+                        title={t('제거')}
                       >
                         <X size={12} />
                       </button>
@@ -723,7 +724,7 @@ export function MultiVersionSelector({
                           value={editDraft}
                           maxLength={MAX_CUSTOM_VERSION_NAME_LEN}
                           placeholder={defaultSlotLabel}
-                          aria-label={`V${idx + 1} 버전 표시 이름 입력`}
+                          aria-label={t('V{{idx}} 버전 표시 이름 입력', { idx: idx + 1 })}
                           onChange={e => setEditDraft(e.target.value)}
                           onKeyDown={e => {
                             if (e.key === 'Enter') { e.preventDefault(); commitEdit() }
@@ -735,8 +736,8 @@ export function MultiVersionSelector({
                           <button
                             type="button"
                             className="multi-name-reset-btn"
-                            title="원래 버전 이름으로 복원"
-                            aria-label="원래 버전 이름으로 복원"
+                            title={t('원래 버전 이름으로 복원')}
+                            aria-label={t('원래 버전 이름으로 복원')}
                             onMouseDown={e => e.preventDefault()}
                             onClick={e => { e.stopPropagation(); resetEdit() }}
                           >
@@ -749,7 +750,7 @@ export function MultiVersionSelector({
                         <button
                           type="button"
                           className={`multi-name-trigger multi-slot-name-btn${customName ? ' is-custom' : ''}`}
-                          aria-label={`V${idx + 1} 버전 이름 변경 (현재: ${shownSlotLabel})`}
+                          aria-label={t('V{{idx}} 버전 이름 변경 (현재: {{shownSlotLabel}})', { idx: idx + 1, shownSlotLabel })}
                           onClick={e => {
                             e.stopPropagation()
                             startEditing('slot', entry.upload.id, verKey, customName, defaultSlotLabel)
@@ -769,7 +770,7 @@ export function MultiVersionSelector({
                       value={entry.upload.id}
                       onFocus={clearPopover}
                       onChange={e => replaceSlotUpload(idx, e.target.value)}
-                      aria-label={`V${idx + 1} 실행 파일 선택`}
+                      aria-label={t('V{{idx}} 실행 파일 선택', { idx: idx + 1 })}
                       title={uploadName(entry.upload)}
                     >
                       {verUploads.map(u => (

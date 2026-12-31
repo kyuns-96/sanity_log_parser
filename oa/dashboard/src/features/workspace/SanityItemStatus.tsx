@@ -10,6 +10,7 @@ import {
   buildSanityItemRows, ITEM_STATUS_META, outcomeParts, reportStateDetail, REVIEW_STATE_META,
   type SanityItemRow, type StatusTone,
 } from './sanityReviewStatus'
+import { Trans, useTranslation } from 'react-i18next'
 
 // Item filters help once the table no longer fits at a glance.
 const ITEM_FILTER_MIN = 8
@@ -26,15 +27,16 @@ export function ReportReviewState({ report }: { report: Pick<WorkspaceReport, 'r
 }
 
 function StateBar({ row }: { row: SanityItemRow }) {
+  const { t } = useTranslation()
   if (!row.total) return <span className="ws-muted">—</span>
   const parts = row.states.map(({ state, count }) => `${REVIEW_STATE_META[state].label} ${n(count)}`)
-  if (row.unknown) parts.push(`집계 제외 ${n(row.unknown)}`)
+  if (row.unknown) parts.push(t('집계 제외 {{unknown}}', { unknown: n(row.unknown) }))
   return <div className="ws-state-progress">
-    <div className="ws-state-bar" role="img" aria-label={`보고서 ${n(row.total)}건 중 ${parts.join(', ')}`}>
-      {row.states.map(({ state, count }) => <span key={state} className={`ws-state-seg ws-seg-${state.toLowerCase()}`} style={{ flexGrow: count }} title={`${REVIEW_STATE_META[state].label} ${n(count)}건 · ${REVIEW_STATE_META[state].hint}`} />)}
+    <div className="ws-state-bar" role="img" aria-label={t('보고서 {{count}}건 중 {{parts}}', { count: n(row.total), parts: parts.join(', ') })}>
+      {row.states.map(({ state, count }) => <span key={state} className={`ws-state-seg ws-seg-${state.toLowerCase()}`} style={{ flexGrow: count }} title={t('{{label}} {{count}}건 · {{hint}}', { label: REVIEW_STATE_META[state].label, count: n(count), hint: REVIEW_STATE_META[state].hint })} />)}
       {row.unknown > 0 && <span className="ws-state-seg ws-seg-unknown" style={{ flexGrow: row.unknown }} />}
     </div>
-    <span className="ws-state-progress-text"><b>완료 {n(row.settled)} / {n(row.total)}</b><small>{parts.join(' · ')}</small></span>
+    <span className="ws-state-progress-text"><b>{t('완료 {{settled}} / {{total}}', { settled: n(row.settled), total: n(row.total) })}</b><small>{parts.join(' · ')}</small></span>
   </div>
 }
 
@@ -59,7 +61,8 @@ export function SanityItemStatusTable({ groups, selectedItemId, onSelectItem }: 
   selectedItemId: string | null
   onSelectItem: (itemId: string | null) => void
 }) {
-  const rows = useMemo(() => buildSanityItemRows(groups), [groups])
+  const { t } = useTranslation()
+  const rows = useMemo(() => buildSanityItemRows(groups), [groups, t])
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all')
   const [query, setQuery] = useState('')
   if (!rows.length) return null
@@ -77,32 +80,32 @@ export function SanityItemStatusTable({ groups, selectedItemId, onSelectItem }: 
   const actionable = rows.filter(needsAction).length
   const selectable = groups.length > 1
 
-  return <section className="ws-item-catalog ws-sanity-status" aria-label="Sanity 항목별 현황">
+  return <section className="ws-item-catalog ws-sanity-status" aria-label={t('Sanity 항목별 현황')}>
     <header className="ws-sanity-status-head">
       <div className="ws-item-heading">
-        <h2>Sanity 항목 현황</h2>
+        <h2>{t('Sanity 항목 현황')}</h2>
         <span className="ws-sanity-summary">
-          <span>항목 <b>{n(rows.length)}</b></span>
-          <span>보고서 <b>{n(reports)}</b></span>
-          <span>검토 완료 <b>{n(settled)}/{n(reports)}</b></span>
-          {missing > 0 && <span className="ws-count-fail">미제출 <b>{n(missing)}</b></span>}
+          <span><Trans t={t} i18nKey="항목 <b>{{rowCount}}</b>" values={{ rowCount: n(rows.length) }} components={{ b: <b /> }} /></span>
+          <span><Trans t={t} i18nKey="보고서 <b>{{reports}}</b>" values={{ reports: n(reports) }} components={{ b: <b /> }} /></span>
+          <span>{t('검토 완료')} <b>{n(settled)}/{n(reports)}</b></span>
+          {missing > 0 && <span className="ws-count-fail">{t('미제출')} <b>{n(missing)}</b></span>}
         </span>
       </div>
       <div className="ws-sanity-status-tools">
         {showFilters && <>
-          <div className="ws-sanity-filter-pills" role="group" aria-label="항목 상태 필터">
-            <button type="button" aria-pressed={quickFilter === 'all'} onClick={() => setQuickFilter('all')}>전체 {n(rows.length)}</button>
-            <button type="button" aria-pressed={quickFilter === 'action'} onClick={() => setQuickFilter('action')}>확인 필요 {n(actionable)}</button>
-            <button type="button" aria-pressed={quickFilter === 'open'} onClick={() => setQuickFilter('open')}>미완료 {n(rows.filter(row => row.status !== 'COMPLETE').length)}</button>
+          <div className="ws-sanity-filter-pills" role="group" aria-label={t('항목 상태 필터')}>
+            <button type="button" aria-pressed={quickFilter === 'all'} onClick={() => setQuickFilter('all')}>{t('전체 {{totalInView}}', { totalInView: n(rows.length) })}</button>
+            <button type="button" aria-pressed={quickFilter === 'action'} onClick={() => setQuickFilter('action')}>{t('확인 필요 {{actionable}}', { actionable: n(actionable) })}</button>
+            <button type="button" aria-pressed={quickFilter === 'open'} onClick={() => setQuickFilter('open')}>{t('미완료 {{rowCount}}', { rowCount: n(rows.filter(row => row.status !== 'COMPLETE').length) })}</button>
           </div>
-          <div className="ws-sanity-item-search"><Search size={14} aria-hidden="true" /><Input aria-label="Sanity 항목 검색" value={query} placeholder="항목 · 도구 검색" onChange={event => setQuery(event.target.value)} /></div>
+          <div className="ws-sanity-item-search"><Search size={14} aria-hidden="true" /><Input aria-label={t('Sanity 항목 검색')} value={query} placeholder={t('항목 · 도구 검색')} onChange={event => setQuery(event.target.value)} /></div>
         </>}
-        {selectable && selectedItemId !== null && <Button variant="outline" size="sm" onClick={() => onSelectItem(null)}><Layers3 size={14} />전체 항목 보고서 보기</Button>}
+        {selectable && selectedItemId !== null && <Button variant="outline" size="sm" onClick={() => onSelectItem(null)}><Layers3 size={14} />{t('전체 항목 보고서 보기')}</Button>}
       </div>
     </header>
     <div className="ws-table-scroll">
       <table className="ws-sanity-status-table">
-        <thead><tr><th>Sanity 항목</th><th>상태</th><th>검토 진행</th><th>도구 결과</th><th title="사람이 확정한 그룹 판정 (현재 분류 기준)">사람 판정 · 그룹</th><th>보고서 · 로그</th></tr></thead>
+        <thead><tr><th>{t('Sanity 항목')}</th><th>{t('상태')}</th><th>{t('검토 진행')}</th><th>{t('도구 결과')}</th><th title={t('사람이 확정한 그룹 판정 (현재 분류 기준)')}>{t('사람 판정 · 그룹')}</th><th>{t('보고서 · 로그')}</th></tr></thead>
         <tbody>
           {visible.map(row => {
             const selected = row.group !== null && selectedItemId === row.itemId
@@ -111,7 +114,7 @@ export function SanityItemStatusTable({ groups, selectedItemId, onSelectItem }: 
             const choose = () => { if (row.group && selectable) onSelectItem(selected ? null : row.itemId) }
             return <tr key={row.itemId || '__unclassified'} data-item-id={row.itemId} className={`${selected ? 'is-selected' : ''}${row.group ? '' : ' is-missing'}`} onClick={choose}>
               <td>
-                <button type="button" className="ws-sanity-item-link" aria-pressed={selected} disabled={!row.group || !selectable} aria-label={`${row.meta.title} 선택`} onClick={event => { event.stopPropagation(); choose() }}>
+                <button type="button" className="ws-sanity-item-link" aria-pressed={selected} disabled={!row.group || !selectable} aria-label={t('{{path}} 선택', { path: row.meta.title })} onClick={event => { event.stopPropagation(); choose() }}>
                   <strong>{row.meta.title}</strong>
                   <small>{[...tools.map(formatFamilyLabel), row.itemId].filter(Boolean).join(' · ')}</small>
                 </button>
@@ -120,10 +123,10 @@ export function SanityItemStatusTable({ groups, selectedItemId, onSelectItem }: 
               <td><StateBar row={row} /></td>
               <td><ToolResults group={row.group} /></td>
               <td><Outcome row={row} /></td>
-              <td>{row.group ? <span className="ws-sanity-volume">{n(row.total)}건<small>로그 {n(row.group.record_count || 0)}</small></span> : <span className="ws-muted">—</span>}</td>
+              <td>{row.group ? <span className="ws-sanity-volume">{t('{{count}}건', { count: n(row.total) })}<small>{t('로그 {{recordCount}}', { recordCount: n(row.group.record_count || 0) })}</small></span> : <span className="ws-muted">—</span>}</td>
             </tr>
           })}
-          {visible.length === 0 && <tr><td colSpan={6} className="ws-sanity-empty-filter">조건에 맞는 Sanity 항목이 없습니다.<button type="button" onClick={() => { setQuickFilter('all'); setQuery('') }}>필터 초기화</button></td></tr>}
+          {visible.length === 0 && <tr><td colSpan={6} className="ws-sanity-empty-filter">{t('조건에 맞는 Sanity 항목이 없습니다.')}<button type="button" onClick={() => { setQuickFilter('all'); setQuery('') }}>{t('필터 초기화')}</button></td></tr>}
         </tbody>
       </table>
     </div>

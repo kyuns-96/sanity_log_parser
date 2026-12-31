@@ -4,6 +4,8 @@ import { AnalysisDelete } from './AnalysisDelete'
 import { date, request, type Auth } from './api'
 import { Button, useAction } from './components/workspace'
 import type { MappingDraft } from './mappingCsv'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 const count = z.union([z.string(), z.number()]).transform(Number).refine(v => Number.isSafeInteger(v) && v >= 0)
 const optionalCount = z.union([z.string(), z.number()]).transform(Number).refine(v => Number.isSafeInteger(v) && v >= 0).nullish()
@@ -32,6 +34,7 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
   onSaved: (id: string) => Promise<void>
   onInspect: (baseline: string, current: string) => void
 }) {
+  const { t } = useTranslation()
   const action = useAction()
   const [run, setRun] = useState('')
   const [maxDepth, setMaxDepth] = useState('')
@@ -47,7 +50,7 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
       if (controller.signal.aborted) return
       setHistory(value.runs); setHistoryError('')
       setHistoryId(id => value.runs.some(row => row.id === id) ? id : value.runs[0]?.id || '')
-    }).catch(err => { if (!controller.signal.aborted) setHistoryError(err instanceof Error ? err.message : '제안 이력 조회 실패') })
+    }).catch(err => { if (!controller.signal.aborted) setHistoryError(err instanceof Error ? err.message : i18n.t('제안 이력 조회 실패')) })
     return () => controller.abort()
   }, [auth, baseline, current, disabled, historyVersion])
   const [result, setResult] = useState<Report | null>(null)
@@ -94,15 +97,15 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
         setHistory(rows => rows.map(row => row.id === run ? { ...row, state: data.state } : row))
         if (data.state === 'failed') {
           const detail = data.error === 'analysis_failure' && data.error_class ? `${data.error} (${data.error_class})` : (data.error || 'unknown')
-          setMessage('분석 실패 · ' + detail); setChecking(false); setRun(''); requestId.current = ''
+          setMessage(i18n.t('분석 실패 · {{detail}}', { detail })); setChecking(false); setRun(''); requestId.current = ''
         } else if (data.result) {
           setResult(data.result); setMessage(''); setChecking(false)
         } else {
-          setMessage(data.state === 'running' ? '경로 후보 분석 중…' : '중앙 VWP 작업 대기 중…')
+          setMessage(data.state === 'running' ? i18n.t('경로 후보 분석 중…') : i18n.t('중앙 VWP 작업 대기 중…'))
           timer = window.setTimeout(load, 2000)
         }
       } catch (err) {
-        if (!controller.signal.aborted) { setMessage(err instanceof Error ? err.message : '조회 실패'); setChecking(false) }
+        if (!controller.signal.aborted) { setMessage(err instanceof Error ? err.message : i18n.t('조회 실패')); setChecking(false) }
       }
     }
     void load()
@@ -130,39 +133,39 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
     const mapping = await request(auth, '/mapping-proposals/' + run + '/approve', z.object({ id: z.string() }), { selected: [...selected] })
     if (live.current) await onSaved(mapping.id)
   }
-  return <section className="mapping-suggestions" aria-label="AI 매핑 제안">
+  return <section className="mapping-suggestions" aria-label={t('AI 매핑 제안')}>
     <div className="mapping-actions">
-      <label>분석 depth <select aria-label="AI 매핑 제안 최대 depth" value={maxDepth} disabled={disabled || action.busy || checking} onChange={e => changeDepth(e.target.value)}>
-        <option value="">전체 깊이{maxAvailableDepth ? ` (최대 ${maxAvailableDepth})` : ''}</option>
-        {depthChoices.map(depth => <option key={depth} value={String(depth)}>depth {depth} 이하{depth === 1 ? ' (최상위 블록)' : ''}</option>)}
+      <label>{t('분석 depth')} <select aria-label={t('AI 매핑 제안 최대 depth')} value={maxDepth} disabled={disabled || action.busy || checking} onChange={e => changeDepth(e.target.value)}>
+        <option value="">{t('전체 깊이{{maxAvailableDepth}}', { maxAvailableDepth: maxAvailableDepth ? ` ${t('(최대 {{maxAvailableDepth}})', { maxAvailableDepth })}` : '' })}</option>
+        {depthChoices.map(depth => <option key={depth} value={String(depth)}>{t('depth {{depth}} 이하{{depth2}}', { depth, depth2: depth === 1 ? ` ${t('(최상위 블록)')}` : '' })}</option>)}
       </select></label>
-      <Button variant="outline" disabled={disabled || action.busy || checking || !!result || !!run} onClick={() => action.run(start, '')}>AI 매핑 제안 분석</Button>
-      {!run && !checking && <small>VWP에서 지정한 depth까지의 미대응 경로를 분석합니다. 하위가 동일하면 subtree 규칙으로 자동 묶고, 선택한 제안과 작성 중인 규칙을 함께 저장합니다.</small>}
+      <Button variant="outline" disabled={disabled || action.busy || checking || !!result || !!run} onClick={() => action.run(start, '')}>{t('AI 매핑 제안 분석')}</Button>
+      {!run && !checking && <small>{t('VWP에서 지정한 depth까지의 미대응 경로를 분석합니다. 하위가 동일하면 subtree 규칙으로 자동 묶고, 선택한 제안과 작성 중인 규칙을 함께 저장합니다.')}</small>}
       {message && <span role="status">{message}</span>}
-      {run && !checking && !result && <Button variant="outline" onClick={() => { setChecking(true); setPoll(n => n + 1) }}>결과 다시 조회</Button>}
+      {run && !checking && !result && <Button variant="outline" onClick={() => { setChecking(true); setPoll(n => n + 1) }}>{t('결과 다시 조회')}</Button>}
     </div>{action.feedback}
     {historyError && <p role="alert">{historyError}</p>}
-    {history.length > 0 && !disabled && <div className="mapping-actions"><label>내 매핑 제안 이력 <select value={historyId} onChange={e => setHistoryId(e.target.value)}>
+    {history.length > 0 && !disabled && <div className="mapping-actions"><label>{t('내 매핑 제안 이력')} <select value={historyId} onChange={e => setHistoryId(e.target.value)}>
       {history.map(row => <option key={row.id} value={row.id}>{date(row.created_at)}{row.max_depth != null ? ` · depth ≤ ${row.max_depth}` : ''} · {row.state}</option>)}</select></label>
       <Button variant="outline" size="sm" disabled={checking || !historyId || historyId === run} onClick={() => {
         setRun(historyId); setResult(null); setSelected(new Set()); setChecking(true); setMessage(''); setFilter(''); setPage(0); setHeldPage(0)
-      }}>이력 열기</Button>
+      }}>{t('이력 열기')}</Button>
       {historyId && <AnalysisDelete key={historyId} auth={auth} id={historyId} mapping active={history.some(row => row.id === historyId && ['queued','running'].includes(row.state))}
         onDeleted={ids => {
           if (ids.includes(run)) { setRun(''); setResult(null); setChecking(false); setSelected(new Set()); setMessage(''); requestId.current = '' }
           setHistory(rows => rows.filter(row => !ids.includes(row.id))); setHistoryId(''); setHistoryVersion(v => v + 1)
         }} />}</div>}
     {result && <>
-      <p>{result.max_depth != null ? `분석 범위 depth ≤ ${result.max_depth} · ` : ''}제안 {result.suggestions.length}개 · 선택 적용 시 새로 연결 {gain}쌍 · 전체 남는 미대응 기준 {result.baseline_unmatched - gain}개 / 현재 {result.current_unmatched - gain}개{result.max_depth != null && result.scope_baseline_unmatched != null && result.scope_current_unmatched != null ? ` (범위 내 최초 미대응 기준 ${result.scope_baseline_unmatched}개 / 현재 ${result.scope_current_unmatched}개)` : ''}</p>
-      {patterns.length > 0 && <><input aria-label="매핑 제안 검색" placeholder="변경 패턴 또는 경로 검색" value={filter} onChange={e => { setFilter(e.target.value); setPage(0) }} />
+      <p>{t('{{maxDepth}}제안 {{suggestionCount}}개 · 선택 적용 시 새로 연결 {{gain}}쌍 · 전체 남는 미대응 기준 {{baselineUnmatched}}개 / 현재 {{currentUnmatched}}개{{scopeBaselineUnmatched}}', { maxDepth: result.max_depth != null ? `${t('분석 범위 depth ≤ {{maxDepth}} ·', { maxDepth: result.max_depth })} ` : '', suggestionCount: result.suggestions.length, gain, baselineUnmatched: result.baseline_unmatched - gain, currentUnmatched: result.current_unmatched - gain, scopeBaselineUnmatched: result.max_depth != null && result.scope_baseline_unmatched != null && result.scope_current_unmatched != null ? ` ${t('(범위 내 최초 미대응 기준 {{scopeBaselineUnmatched}}개 / 현재 {{scopeCurrentUnmatched}}개)', { scopeBaselineUnmatched: result.scope_baseline_unmatched, scopeCurrentUnmatched: result.scope_current_unmatched })}` : '' })}</p>
+      {patterns.length > 0 && <><input aria-label={t('매핑 제안 검색')} placeholder={t('변경 패턴 또는 경로 검색')} value={filter} onChange={e => { setFilter(e.target.value); setPage(0) }} />
         {matching.slice(page * 12, page * 12 + 12).map(([pattern, indices]) => <Pattern key={pattern} pattern={pattern} indices={indices} rows={result.suggestions} selected={selected} toggle={toggle} />)}
         {matching.length > 12 && <Pages page={page} size={12} total={matching.length} set={setPage} />}
-        <Button disabled={!selected.size || disabled || action.busy} onClick={() => action.run(approve, '대응을 저장했습니다.')}>선택한 제안 {selected.size}개 승인·대응 저장</Button>
+        <Button disabled={!selected.size || disabled || action.busy} onClick={() => action.run(approve, t('대응을 저장했습니다.'))}>{t('선택한 제안 {{count}}개 승인·대응 저장', { count: selected.size })}</Button>
       </>}
-      {result.held.length > 0 && <details><summary>판단 보류 · 기준 {result.held.length}개</summary>
+      {result.held.length > 0 && <details><summary>{t('판단 보류 · 기준 {{count}}개', { count: result.held.length })}</summary>
         <ul>{result.held.slice(heldPage * 20, heldPage * 20 + 20).map(h => <li key={h.baseline}>
-          <strong>{h.baseline}</strong> · {({ ambiguous: '후보를 구별할 근거 부족', unresolved: '대응 근거 부족', possible_merge: '같은 현재 경로를 가리킴 · 병합 여부 확인', possible_split: '자식이 여러 후보로 나뉨 · 분할 여부 확인' } as Record<string,string>)[h.reason] || h.reason}
-          <div className="mapping-actions">{(h.alternatives.length ? h.alternatives : ['']).map(path => <Button key={path} variant="ghost" disabled={disabled} onClick={() => onInspect(h.baseline, path)}>{path || '현재 경로 검색'} · 수동 대응에 입력</Button>)}</div>
+          <strong>{h.baseline}</strong> · {({ ambiguous: t('후보를 구별할 근거 부족'), unresolved: t('대응 근거 부족'), possible_merge: t('같은 현재 경로를 가리킴 · 병합 여부 확인'), possible_split: t('자식이 여러 후보로 나뉨 · 분할 여부 확인') } as Record<string,string>)[h.reason] || h.reason}
+          <div className="mapping-actions">{(h.alternatives.length ? h.alternatives : ['']).map(path => <Button key={path} variant="ghost" disabled={disabled} onClick={() => onInspect(h.baseline, path)}>{t('{{path}} · 수동 대응에 입력', { path: path || t('현재 경로 검색') })}</Button>)}</div>
         </li>)}</ul>
         {result.held.length > 20 && <Pages page={heldPage} size={20} total={result.held.length} set={setHeldPage} />}</details>}
     </>}
@@ -170,15 +173,17 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
 }
 
 function Pages({ page, size, total, set }: { page: number; size: number; total: number; set: (value: number) => void }) {
-  return <div className="mapping-actions"><Button variant="ghost" disabled={!page} onClick={() => set(page - 1)}>이전</Button>{page + 1} / {Math.ceil(total / size)}<Button variant="ghost" disabled={(page + 1) * size >= total} onClick={() => set(page + 1)}>다음</Button></div>
+  const { t } = useTranslation()
+  return <div className="mapping-actions"><Button variant="ghost" disabled={!page} onClick={() => set(page - 1)}>{t('이전')}</Button>{page + 1} / {Math.ceil(total / size)}<Button variant="ghost" disabled={(page + 1) * size >= total} onClick={() => set(page + 1)}>{t('다음')}</Button></div>
 }
 
 function Pattern({ pattern, indices, rows, selected, toggle }: { pattern: string; indices: number[]; rows: Report['suggestions']; selected: Set<number>; toggle: (indices: number[], checked: boolean) => void }) {
+  const { t } = useTranslation()
   const [page, setPage] = useState(0)
-  return <details><summary>{pattern} · {indices.length}개</summary>
-    <label><input type="checkbox" checked={indices.every(i => selected.has(i))} onChange={e => toggle(indices, e.target.checked)} />표시된 패턴 {indices.length}개 선택</label>
+  return <details><summary>{t('{{pattern}} · {{count}}개', { pattern, count: indices.length })}</summary>
+    <label><input type="checkbox" checked={indices.every(i => selected.has(i))} onChange={e => toggle(indices, e.target.checked)} />{t('표시된 패턴 {{count}}개 선택', { count: indices.length })}</label>
     <ul>{indices.slice(page * 20, page * 20 + 20).map(i => <li key={i}><label><input type="checkbox" checked={selected.has(i)} onChange={e => toggle([i], e.target.checked)} />
-      {rows[i].baseline} → {rows[i].current} · {rows[i].scope === 'subtree' ? '하위 트리' : '단일 경로'} · {rows[i].gain}쌍</label><small>{rows[i].reason}</small></li>)}</ul>
+      {t('{{baseline}} → {{current}} · {{scope}} · {{gain}}쌍', { baseline: rows[i].baseline, current: rows[i].current, scope: rows[i].scope === 'subtree' ? t('하위 트리') : t('단일 경로'), gain: rows[i].gain })}</label><small>{rows[i].reason}</small></li>)}</ul>
     {indices.length > 20 && <Pages page={page} size={20} total={indices.length} set={setPage} />}
   </details>
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
+import { useTranslation } from 'react-i18next'
 
 const minimum = 216
 const maximum = 360
@@ -40,6 +41,7 @@ const viewportMaximum = () => Math.max(minimum, Math.min(maximum, window.innerWi
 type Drag = { id: number; x: number; width: number; previous: number; next: number; target: HTMLDivElement }
 
 export function useSidebarLayout(enabled: boolean) {
+  const { t } = useTranslation()
   const preferred = useSyncExternalStore(subscribe, snapshot, () => defaultWidth)
   const [upper, setUpper] = useState(viewportMaximum)
   const width = clamp(preferred, upper)
@@ -99,10 +101,10 @@ export function useSidebarLayout(enabled: boolean) {
     resizing,
     style: { '--sidebar-expanded-width': `${width}px` } as CSSProperties,
     handleProps: {
-      role: 'separator', tabIndex: 0, 'aria-label': '사이드바 너비 조절',
+      role: 'separator', tabIndex: 0, 'aria-label': t('사이드바 너비 조절'),
       'aria-orientation': 'vertical' as const, 'aria-valuemin': minimum, 'aria-valuemax': upper,
-      'aria-valuenow': width, 'aria-valuetext': `${width}픽셀`,
-      title: '드래그로 너비 조절 · 두 번 클릭하면 기본 너비',
+      'aria-valuenow': width, 'aria-valuetext': t('{{width}}픽셀', { width }),
+      title: t('드래그로 너비 조절 · 두 번 클릭하면 기본 너비'),
       onPointerDown, onPointerMove, onKeyDown,
       onPointerUp: (event: PointerEvent<HTMLDivElement>) => { if (drag.current?.id === event.pointerId) stop(false) },
       onPointerCancel: (event: PointerEvent<HTMLDivElement>) => { if (drag.current?.id === event.pointerId) stop(true) },

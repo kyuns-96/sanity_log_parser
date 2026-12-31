@@ -48,8 +48,11 @@ import { useAutoPlacementController } from './page/useAutoPlacementController'
 import { useFloorplanCommandHost } from './page/useFloorplanCommandHost'
 import { TOP_PLAN_WORK, useUnsavedReview } from './page/useUnsavedReview'
 import { runAfterUnsavedCheck, setUnsavedWork } from '@/lib/unsavedWork'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export default function FloorplanReviewPage() {
+  const { t } = useTranslation()
   const { atlas, projects, projectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
   const navigateDashboard = useDashboardNavigation()
@@ -684,10 +687,10 @@ export default function FloorplanReviewPage() {
         custom_views: flushed.customViews,
       })
       markReviewSaved()
-      setNotice('Floorplan 리뷰 내용을 저장했습니다.')
+      setNotice(t('Floorplan 리뷰 내용을 저장했습니다.'))
       await loadWorkspace()
     } catch (err) {
-      setError(extractErrorMessage(err, '리뷰를 저장하지 못했습니다.'))
+      setError(extractErrorMessage(err, t('리뷰를 저장하지 못했습니다.')))
       throw err
     } finally {
       setSavingReview(false)
@@ -734,7 +737,7 @@ export default function FloorplanReviewPage() {
       overrides: [...overrides.values()],
     })
     setOverrides(new Map())
-    setNotice(`Designer 배치 제안안 '${title}'을 저장했습니다.`)
+    setNotice(t('Designer 배치 제안안 \'{{title}}\'을 저장했습니다.', { title }))
     await loadDetail(selectedFpId)
   }
 
@@ -743,7 +746,7 @@ export default function FloorplanReviewPage() {
     const nextNum = reviewPins.length + 1
     setReviewPins(prev => [
       ...prev,
-      { id: `pin-${Date.now()}`, number: nextNum, x: xUm, y: yUm, severity: 'ACTION', title: `리뷰 코멘트 #${nextNum}`, comment: '', resolved: false },
+      { id: `pin-${Date.now()}`, number: nextNum, x: xUm, y: yUm, severity: 'ACTION', title: t('리뷰 코멘트 #{{nextNum}}', { nextNum }), comment: '', resolved: false },
     ])
     setTool('inspect')
   }
@@ -763,9 +766,9 @@ export default function FloorplanReviewPage() {
       await atlas.reload()
       if (nextTopBlockId) {
         const blkName = blocks.find(b => b.id === nextTopBlockId)?.name || nextTopBlockId
-        setNotice(`‘${blkName}’ 블록을 이 프로젝트의 TOP으로 지정했습니다.`)
+        setNotice(i18n.t('‘{{blkName}}’ 블록을 이 프로젝트의 TOP으로 지정했습니다.', { blkName }))
       } else {
-        setNotice('별도 TOP 블록 지정을 해제했습니다. (기본: 프로젝트 이름과 같은 블록)')
+        setNotice(i18n.t('별도 TOP 블록 지정을 해제했습니다. (기본: 프로젝트 이름과 같은 블록)'))
       }
     } catch (cause) {
       setError(extractErrorMessage(cause, String(cause)))
@@ -781,19 +784,19 @@ export default function FloorplanReviewPage() {
   const isStageBlockingLoading = Boolean(detail && detail.scene) && (detailPending || (loading && !selectedFpId))
   const isStageBackgroundLoading = Boolean(detail && detail.scene) && !isStageBlockingLoading && (savingReview || cellBusy || ctsBusy || tabsCtrl.viewTransitionBusy)
   const dbLoadingLabel = catalogLoading
-    ? '카탈로그 불러오는 중…'
+    ? t('카탈로그 불러오는 중…')
     : detailPending
-      ? 'Floorplan DB 불러오는 중…'
+      ? t('Floorplan DB 불러오는 중…')
       : workspacePending
-        ? 'Floorplan 목록 불러오는 중…'
+        ? t('Floorplan 목록 불러오는 중…')
         : savingReview
-          ? '리뷰 저장 중…'
+          ? t('리뷰 저장 중…')
           : cellBusy && ctsBusy
-            ? 'DB 로딩 중 (Std-Cell · CTS)…'
+            ? t('DB 로딩 중 (Std-Cell · CTS)…')
             : cellBusy
-              ? 'Std-Cell DB 불러오는 중…'
+              ? t('Std-Cell DB 불러오는 중…')
               : ctsBusy
-                ? 'CTS DB 불러오는 중…'
+                ? t('CTS DB 불러오는 중…')
                 : tabsCtrl.viewTransitionLabel
 
   useLayoutEffect(() => {
@@ -1064,7 +1067,7 @@ export default function FloorplanReviewPage() {
 
   if (atlas.catalog && !selectedBlock && !atlas.block) {
     return (
-      <main className="fp-page" aria-label="Floorplan 리뷰">
+      <main className="fp-page" aria-label={t('Floorplan 리뷰')}>
         <FloorplanLanding
           projects={projects}
           focusProjectId={atlas.scope.projectId}
@@ -1075,7 +1078,7 @@ export default function FloorplanReviewPage() {
   }
 
   return (
-    <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label="Floorplan 리뷰" aria-busy={isDbLoading || undefined}>
+    <main className={`fp-page${isDbLoading ? ' is-db-loading' : ''}`} aria-label={t('Floorplan 리뷰')} aria-busy={isDbLoading || undefined}>
       <FloorplanTopbar
         atlas={atlas}
         projects={projects}
@@ -1137,18 +1140,18 @@ export default function FloorplanReviewPage() {
       {catalogLoading ? (
         <section className="fp-loading-state" role="status" aria-live="polite">
           <LoaderCircle size={30} className="spin" aria-hidden="true" />
-          <h2>프로젝트 카탈로그를 불러오는 중…</h2>
-          <p>접근 가능한 프로젝트와 Floorplan DB 목록을 확인하고 있습니다.</p>
+          <h2>{t('프로젝트 카탈로그를 불러오는 중…')}</h2>
+          <p>{t('접근 가능한 프로젝트와 Floorplan DB 목록을 확인하고 있습니다.')}</p>
         </section>
       ) : !project ? (
         <section className="fp-empty-state">
-          <h2>프로젝트를 선택하세요</h2>
-          <p>프로젝트와 블록을 선택하면 버전(NET_VER · Revision · ECO_NUM)별 도면, Cell Density, CTS, Memory BIST, Area·LVT 지표를 함께 검토할 수 있습니다.</p>
+          <h2>{t('프로젝트를 선택하세요')}</h2>
+          <p>{t('프로젝트와 블록을 선택하면 버전(NET_VER · Revision · ECO_NUM)별 도면, Cell Density, CTS, Memory BIST, Area·LVT 지표를 함께 검토할 수 있습니다.')}</p>
         </section>
       ) : !areaProjectId ? (
         <section className="fp-empty-state">
-          <h2>Area/Power 워크스페이스 연결 필요</h2>
-          <p>홈 또는 Area · Power 비교 화면에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.</p>
+          <h2>{t('Area/Power 워크스페이스 연결 필요')}</h2>
+          <p>{t('홈 또는 Area · Power 비교 화면에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.')}</p>
         </section>
       ) : tabsCtrl.showTopPlannerWorkspace ? (
         <TopFloorplanWorkspace
@@ -1167,11 +1170,11 @@ export default function FloorplanReviewPage() {
       ) : !isSplit && (!detail || !detail.scene) && (workspacePending || detailPending) ? (
         <section className="fp-loading-state" role="status" aria-live="polite">
           <LoaderCircle size={30} className="spin" aria-hidden="true" />
-          <h2>{detailPending ? 'Floorplan DB를 불러오는 중…' : 'Floorplan 목록을 불러오는 중…'}</h2>
+          <h2>{detailPending ? t('Floorplan DB를 불러오는 중…') : t('Floorplan 목록을 불러오는 중…')}</h2>
           <p>
             {detailPending
-              ? '도면 · Hard Macro · 메타데이터를 DB에서 불러오고 있습니다. 대용량 블록은 첫 로드 시 시간이 걸릴 수 있습니다.'
-              : '선택한 블록의 Floorplan 버전(ECO_NUM)을 조회하고 있습니다.'}
+              ? t('도면 · Hard Macro · 메타데이터를 DB에서 불러오고 있습니다. 대용량 블록은 첫 로드 시 시간이 걸릴 수 있습니다.')
+              : t('선택한 블록의 Floorplan 버전(ECO_NUM)을 조회하고 있습니다.')}
           </p>
         </section>
       ) : !isSplit && (!detail || !detail.scene) ? (
@@ -1179,8 +1182,8 @@ export default function FloorplanReviewPage() {
           {isTopBlock && (
             <div className="fp-top-blank-launch">
               <div className="fp-top-blank-launch-head">
-                <h2>TOP DEF 없이 바로 TOP Floorplan 계획 시작하기 (What-if)</h2>
-                <p>초기 칩 기획 단계에서 Die 크기를 정하고, Black-box 또는 이미 수집된 Sub-block DB를 갈아끼우며 AHB/AXI 포트 배치와 Utilization 변화를 즉시 검토할 수 있습니다.</p>
+                <h2>{t('TOP DEF 없이 바로 TOP Floorplan 계획 시작하기 (What-if)')}</h2>
+                <p>{t('초기 칩 기획 단계에서 Die 크기를 정하고, Black-box 또는 이미 수집된 Sub-block DB를 갈아끼우며 AHB/AXI 포트 배치와 Utilization 변화를 즉시 검토할 수 있습니다.')}</p>
               </div>
               <div className="fp-top-blank-launch-controls">
                 <label>
@@ -1193,7 +1196,7 @@ export default function FloorplanReviewPage() {
                 </label>
                 <label className="fp-top-check-row">
                   <input type="checkbox" checked={tabsCtrl.blankTopPopulateInput} onChange={e => tabsCtrl.setBlankTopPopulateInput(e.target.checked)} />
-                  <span>프로젝트 Sub-block 자동 배치</span>
+                  <span>{t('프로젝트 Sub-block 자동 배치')}</span>
                 </label>
                 <Button
                   size="sm"
@@ -1206,14 +1209,14 @@ export default function FloorplanReviewPage() {
                     })
                   }}
                 >
-                  TOP 플래닝 시작
+                  {t('TOP 플래닝 시작')}
                 </Button>
               </div>
             </div>
           )}
           <Terminal size={24} />
-          <h2>수집된 Floorplan 데이터가 없습니다</h2>
-          <p>VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG·메타데이터·익명 팩만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다). <code>--eco-num</code>에 <code>syn</code>~<code>chip_finish</code> 또는 <code>eco00</code>~<code>eco99</code>를 지정합니다.</p>
+          <h2>{t('수집된 Floorplan 데이터가 없습니다')}</h2>
+          <p><Trans t={t} i18nKey="VWP 환경에서 로컬 DEF/LEF로부터 경량 SVG·메타데이터·익명 팩만 추출해 업로드하세요 (원본 DEF/LEF는 DB로 전송되지 않습니다). <code>--eco-num</code>에 <code2>syn</code2>~<code3>chip_finish</code3> 또는 <code4>eco00</code4>~<code5>eco99</code5>를 지정합니다." components={{ code: <code />, code2: <code />, code3: <code />, code4: <code />, code5: <code /> }} /></p>
           <pre className="fp-cli-hint">
             {`python -m vwp.floorplan --project ${project.name} --block ${selectedBlock?.name || 'BLOCK'} \\\n  --net-ver NET_01 --revision rev1 --layout POST --eco-num place --register-version \\\n  --tool fc --scope-kind ${isTopBlock ? 'top' : 'subblock'} --def ./block.def.gz --lef ./macros.lef`}
           </pre>

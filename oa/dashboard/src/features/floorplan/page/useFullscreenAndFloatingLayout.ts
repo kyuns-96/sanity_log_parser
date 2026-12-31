@@ -18,6 +18,7 @@ import type { CtsPackStore } from '../ctsPack'
 import type { FloorplanVersionDetail, FloorplanVersionSummary } from '../floorplanApi'
 import { useMeasuredStageBounds } from './pageHelpers'
 import { useInspectorResize } from './useInspectorResize'
+import { useTranslation } from 'react-i18next'
 
 export interface UseFullscreenAndFloatingLayoutParams {
   detail: FloorplanVersionDetail | null
@@ -70,6 +71,7 @@ export function useFullscreenAndFloatingLayout({
   splitHostRef,
   splitWorkspaceRef,
 }: UseFullscreenAndFloatingLayoutParams) {
+  const { t } = useTranslation()
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [floatingNavCollapsed, setFloatingNavCollapsed] = useState(false)
   const [floatingNavRightSpan, setFloatingNavRightSpan] = useState(0)
@@ -207,7 +209,7 @@ export function useFullscreenAndFloatingLayout({
 
   const fullscreenContextLabel = useMemo(() => {
     if (isSplit) {
-      return `${paneCount}분할 · 포커스 창 ${focusedPaneNumber}${focusedContextText ? ` (${focusedContextText})` : ''}`
+      return t('{{count}}분할 · 포커스 창 {{focusedPaneNumber}}{{focusedContextText}}', { count: paneCount, focusedPaneNumber, focusedContextText: focusedContextText ? ` (${focusedContextText})` : '' })
     }
     const parts: string[] = []
     if (selectedBlockName) parts.push(selectedBlockName)
@@ -215,15 +217,15 @@ export function useFullscreenAndFloatingLayout({
     if (verLabel) parts.push(verLabel)
     if (activeStep) parts.push(activeStep.toUpperCase())
     return parts.join(' · ')
-  }, [isSplit, paneCount, focusedPaneNumber, focusedContextText, selectedBlockName, activeVersionGroup?.label, detail?.fp_version?.fp_ver, activeStep])
+  }, [isSplit, paneCount, focusedPaneNumber, focusedContextText, selectedBlockName, activeVersionGroup?.label, detail?.fp_version?.fp_ver, activeStep, t])
 
-  const activeInspectorTabLabel: 'CTS · Clock' | 'Area · LVT' | '체크리스트' | 'Hard Macro' =
+  const activeInspectorTabLabel: string =
     activeFocusedInspectorTab === 'cts'
       ? 'CTS · Clock'
       : activeFocusedInspectorTab === 'metrics'
         ? 'Area · LVT'
         : activeFocusedInspectorTab === 'review'
-          ? '체크리스트'
+          ? t('체크리스트')
           : 'Hard Macro'
 
   const floatingPanelZIndex = useMemo(() => ({

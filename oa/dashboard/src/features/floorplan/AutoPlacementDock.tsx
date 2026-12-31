@@ -50,6 +50,10 @@ import {
 } from './autoPlacementApi'
 import type { MiniDrcConfig, MiniDrcReport, MiniDrcRuleId } from './drc/miniDrcEngine'
 import './styles/auto-placement.css'
+import { Trans, useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
+import { dataText } from '@/lib/dataText'
+import { drcMessage } from './drc/drcMessage'
 
 export type AutoPlacementDockTab = 'candidates' | 'golden' | 'drc' | 'corpus'
 
@@ -83,13 +87,13 @@ interface AutoPlacementDockProps {
 }
 
 const RULE_LABELS: Record<MiniDrcRuleId, string> = {
-  legality_containment: '경계 이탈 (Containment)',
-  legality_overlap: '매크로/Halo 겹침',
-  legality_blockage: 'Hard Blockage 침범',
-  channel_width: '좁은 채널 폭',
-  pocket_notch: '포켓 / 노치',
-  halo_io_keepout: 'Halo / I/O 여유 공간',
-  pdn_grid_snap: 'PDN 전력 격자 정렬',
+  get legality_containment() { return i18n.t('경계 이탈 (Containment)') },
+  get legality_overlap() { return i18n.t('매크로/Halo 겹침') },
+  get legality_blockage() { return i18n.t('Hard Blockage 침범') },
+  get channel_width() { return i18n.t('좁은 채널 폭') },
+  get pocket_notch() { return i18n.t('포켓 / 노치') },
+  get halo_io_keepout() { return i18n.t('Halo / I/O 여유 공간') },
+  get pdn_grid_snap() { return i18n.t('PDN 전력 격자 정렬') },
 }
 
 function ScoreBar({ label, value }: { label: string; value: number }) {
@@ -134,6 +138,7 @@ export function AutoPlacementDock({
   onDownloadCleanSlateTcl,
   onProposalSaved,
 }: AutoPlacementDockProps) {
+  const { t } = useTranslation()
   const [inputStatus, setInputStatus] = useState<AutoPlacementInputStatus | null>(null)
   const [recentJobs, setRecentJobs] = useState<AutoPlacementJobRecord[]>([])
   const [decisions, setDecisions] = useState<AutoPlacementDecisionRecord[]>([])
@@ -361,7 +366,7 @@ export function AutoPlacementDock({
       setRecentJobs(prev => [job, ...prev.filter(j => j.job_id !== job.job_id)])
       onActiveTabChange('candidates')
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '자동 배치 작업 제출에 실패했습니다.')
+      setErrorMsg(err instanceof Error ? err.message : t('자동 배치 작업 제출에 실패했습니다.'))
     } finally {
       setSubmitting(false)
     }
@@ -378,9 +383,9 @@ export function AutoPlacementDock({
       })
       await refreshGoldenPool(goldenProjectFilter)
       setGoldenNote('')
-      setGoldenSuccess(enabled ? '현재 FP를 Golden 풀에 등록하고 B2B/Pin/Congestion 프로파일을 즉시 추출했습니다.' : '현재 FP를 Golden 풀에서 해제했습니다.')
+      setGoldenSuccess(enabled ? t('현재 FP를 Golden 풀에 등록하고 B2B/Pin/Congestion 프로파일을 즉시 추출했습니다.') : t('현재 FP를 Golden 풀에서 해제했습니다.'))
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Golden FP 등록 처리에 실패했습니다.')
+      setErrorMsg(err instanceof Error ? err.message : t('Golden FP 등록 처리에 실패했습니다.'))
     } finally {
       setSavingGolden(false)
     }
@@ -400,12 +405,10 @@ export function AutoPlacementDock({
       })
       await refreshGoldenPool(goldenProjectFilter)
       setGoldenSuccess(
-        `팀 Playbook 귀납(규칙 ${res.playbook.rules.length}개) + LOO 검증 완료: `
-        + `Legality ${res.loo_report.legal_pass_count}/${res.loo_report.total_cases} (${res.loo_report.legal_pass_rate_pct.toFixed(0)}%) · `
-        + `B2B ${(res.loo_report.avg_b2b_regularity * 100).toFixed(0)}% · Open-Pin ${res.loo_report.avg_pin_open_pct.toFixed(0)}%`,
+        t('팀 Playbook 귀납(규칙 {{count}}개) + LOO 검증 완료: Legality {{legalPassCount}}/{{totalCases}} ({{legalPassRatePct}}%) · B2B {{avgB2bRegularity}}% · Open-Pin {{avgPinOpenPct}}%', { count: res.playbook.rules.length, legalPassCount: res.loo_report.legal_pass_count, totalCases: res.loo_report.total_cases, legalPassRatePct: res.loo_report.legal_pass_rate_pct.toFixed(0), avgB2bRegularity: (res.loo_report.avg_b2b_regularity * 100).toFixed(0), avgPinOpenPct: res.loo_report.avg_pin_open_pct.toFixed(0) }),
       )
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '팀 Playbook 귀납 / LOO 검증 실행에 실패했습니다.')
+      setErrorMsg(err instanceof Error ? err.message : t('팀 Playbook 귀납 / LOO 검증 실행에 실패했습니다.'))
     } finally {
       setRunningLoo(false)
     }
@@ -431,7 +434,7 @@ export function AutoPlacementDock({
       const saved = await saveAutoPlacementDecision(authRequest, fpVersionId, {
         job_id: activeJob?.job_id ?? null,
         selected_candidate_id: selectedCand?.candidate_id ?? '',
-        title: decisionTitle.trim() || `${selectedCand?.label || 'Macro Placement'} 확정안`,
+        title: decisionTitle.trim() || t('{{label}} 확정안', { label: selectedCand?.label || 'Macro Placement' }),
         overrides: ovList,
         human_edits: [],
         approval_reason: approvalReason.trim(),
@@ -443,10 +446,10 @@ export function AutoPlacementDock({
       setDecisionTitle('')
       setApprovalReason('')
       setApplicability('')
-      setDecisionSuccess(corpusEnabled ? '확정안 저장 + 사례 코퍼스에 등록되었습니다.' : '확정안이 저장되었습니다.')
+      setDecisionSuccess(corpusEnabled ? t('확정안 저장 + 사례 코퍼스에 등록되었습니다.') : t('확정안이 저장되었습니다.'))
       onProposalSaved?.()
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '확정안 저장에 실패했습니다.')
+      setErrorMsg(err instanceof Error ? err.message : t('확정안 저장에 실패했습니다.'))
     } finally {
       setSavingDecision(false)
     }
@@ -473,21 +476,21 @@ export function AutoPlacementDock({
       setPnrDrc('')
       setPnrNotes('')
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'P&R 피드백 기록에 실패했습니다.')
+      setErrorMsg(err instanceof Error ? err.message : t('P&R 피드백 기록에 실패했습니다.'))
     } finally {
       setSavingPnr(false)
     }
   }
 
   return (
-    <aside className="fp-ap-dock" aria-label="Golden-10 VLM 자동 배치 · 간이 DRC · 확정 코퍼스">
+    <aside className="fp-ap-dock" aria-label={t('Golden-10 VLM 자동 배치 · 간이 DRC · 확정 코퍼스')}>
       <header className="fp-ap-header">
         <div className="fp-ap-title">
           <Cpu size={15} />
-          <span>VLM B2B 자동 배치 & DRC</span>
+          <span>{t('VLM B2B 자동 배치 & DRC')}</span>
           {drcReport && (
             <Badge variant={drcReport.errorCount > 0 ? 'destructive' : drcReport.warningCount > 0 ? 'secondary' : 'default'}>
-              {drcReport.errorCount > 0 ? `DRC 오류 ${drcReport.errorCount}` : drcReport.warningCount > 0 ? `경고 ${drcReport.warningCount}` : 'DRC PASS'}
+              {drcReport.errorCount > 0 ? t('DRC 오류 {{errorCount}}', { errorCount: drcReport.errorCount }) : drcReport.warningCount > 0 ? t('경고 {{warningCount}}', { warningCount: drcReport.warningCount }) : 'DRC PASS'}
             </Badge>
           )}
         </div>
@@ -495,12 +498,12 @@ export function AutoPlacementDock({
           <button
             type="button"
             className={`fp-ap-icon-btn${showDrcOverlay ? ' is-active' : ''}`}
-            title="캔버스에 브라우저 간이 DRC 위반 하이라이트 표시"
+            title={t('캔버스에 브라우저 간이 DRC 위반 하이라이트 표시')}
             onClick={() => onShowDrcOverlayChange(!showDrcOverlay)}
           >
             {showDrcOverlay ? <Eye size={14} /> : <EyeOff size={14} />}
           </button>
-          <button type="button" className="fp-ap-icon-btn" title="닫기" onClick={onClose}>
+          <button type="button" className="fp-ap-icon-btn" title={t('닫기')} onClick={onClose}>
             <X size={14} />
           </button>
         </div>
@@ -508,7 +511,7 @@ export function AutoPlacementDock({
 
       <nav className="fp-ap-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={activeTab === 'candidates'} className={activeTab === 'candidates' ? 'is-active' : ''} onClick={() => onActiveTabChange('candidates')}>
-          <Sparkles size={13} />후보안 ({candidates.length})
+          <Sparkles size={13} />{t('후보안 ({{candidateCount}})', { candidateCount: candidates.length })}
         </button>
         <button type="button" role="tab" aria-selected={activeTab === 'golden'} className={activeTab === 'golden' ? 'is-active' : ''} onClick={() => onActiveTabChange('golden')}>
           <Award size={13} />Golden ({goldenPool?.golden_fps?.length ?? 0})
@@ -517,7 +520,7 @@ export function AutoPlacementDock({
           <ShieldAlert size={13} />DRC {drcReport ? `(${drcReport.errorCount}/${drcReport.warningCount})` : ''}
         </button>
         <button type="button" role="tab" aria-selected={activeTab === 'corpus'} className={activeTab === 'corpus' ? 'is-active' : ''} onClick={() => onActiveTabChange('corpus')}>
-          <History size={13} />확정 ({decisions.length})
+          <History size={13} />{t('확정 ({{decisionCount}})', { decisionCount: decisions.length })}
         </button>
       </nav>
 
@@ -530,21 +533,21 @@ export function AutoPlacementDock({
           <div className="fp-ap-section">
             <div className="fp-ap-meta-strip">
               <span>
-                입력 팩: <b>{inputStatus?.available ? 'DAFPOPT1 + Netlist/Pin' : 'Scene + Netlist/Pin 합성'}</b>
+                {t('입력 팩:')} <b>{inputStatus?.available ? 'DAFPOPT1 + Netlist/Pin' : t('Scene + Netlist/Pin 합성')}</b>
               </span>
-              <span><Lock size={11} /> 잠금 <b>{lockedMacros.length}</b>개 · Golden <b>{goldenPool?.golden_fps?.length ?? 0}</b>개</span>
+              <span><Lock size={11} /> <Trans t={t} i18nKey="잠금 <b>{{lockedMacroCount}}</b>개 · Golden <b2>{{goldenFpCount}}</b2>개" values={{ lockedMacroCount: lockedMacros.length, goldenFpCount: goldenPool?.golden_fps?.length ?? 0 }} components={{ b: <b />, b2: <b /> }} /></span>
             </div>
 
             <div className="fp-ap-vlm-box">
               <div className="fp-ap-vlm-head">
-                <span><ImageIcon size={12} style={{ display: 'inline', marginRight: 4 }} />자동 배치 전용 VLM · 이미지 패킹</span>
+                <span><ImageIcon size={12} style={{ display: 'inline', marginRight: 4 }} />{t('자동 배치 전용 VLM · 이미지 패킹')}</span>
                 <Badge variant={modelsInfo?.available ? 'default' : 'outline'}>
-                  {modelsInfo?.available ? 'OA AI 연결 가능' : '미연결 · 결정론 폴백'}
+                  {modelsInfo?.available ? t('OA AI 연결 가능') : t('미연결 · 결정론 폴백')}
                 </Badge>
               </div>
               <div className="fp-ap-form-grid">
                 <label>
-                  <span>VLM 연결</span>
+                  <span>{t('VLM 연결')}</span>
                   <select
                     value={vlmConnectionId}
                     onChange={e => {
@@ -552,19 +555,19 @@ export function AutoPlacementDock({
                       setVlmModelId('')
                     }}
                   >
-                    <option value="">기본 Floorplan AI 연결 사용</option>
+                    <option value="">{t('기본 Floorplan AI 연결 사용')}</option>
                     {(modelsInfo?.connections || []).map(c => (
                       <option key={c.id} value={c.id}>
-                        {c.label} {!c.credential_ready ? '(키 미설정)' : ''}
+                        {c.label} {!c.credential_ready ? t('(키 미설정)') : ''}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label>
-                  <span>VLM 모델</span>
+                  <span>{t('VLM 모델')}</span>
                   {modelOptions.length > 0 ? (
                     <select value={vlmModelId} onChange={e => setVlmModelId(e.target.value)}>
-                      <option value="">연결 기본 모델</option>
+                      <option value="">{t('연결 기본 모델')}</option>
                       {modelOptions.map(m => (
                         <option key={m} value={m}>{m}</option>
                       ))}
@@ -572,26 +575,26 @@ export function AutoPlacementDock({
                   ) : (
                     <input
                       type="text"
-                      placeholder="기본 모델 (예: gpt-4o)"
+                      placeholder={t('기본 모델 (예: gpt-4o)')}
                       value={vlmModelId}
                       onChange={e => setVlmModelId(e.target.value)}
                     />
                   )}
                 </label>
                 <label>
-                  <span>이미지 패킹 모드</span>
+                  <span>{t('이미지 패킹 모드')}</span>
                   <select value={imagePackingMode} onChange={e => setImagePackingMode(e.target.value as 'auto' | 'multi' | 'composite')}>
-                    <option value="auto">자동 (Multi → 2×2 → Text)</option>
-                    <option value="multi">Multi-Image (최대 4장)</option>
-                    <option value="composite">2×2 단일 합성 PNG</option>
+                    <option value="auto">{t('자동 (Multi → 2×2 → Text)')}</option>
+                    <option value="multi">{t('Multi-Image (최대 4장)')}</option>
+                    <option value="composite">{t('2×2 단일 합성 PNG')}</option>
                   </select>
                 </label>
                 <label>
-                  <span>VLM 교정 라운드 (1~3)</span>
+                  <span>{t('VLM 교정 라운드 (1~3)')}</span>
                   <select value={llmRounds} onChange={e => setLlmRounds(Number(e.target.value))}>
-                    <option value={1}>1 Round (초안 배치)</option>
-                    <option value={2}>2 Rounds (초안 + 1차 교정)</option>
-                    <option value={3}>3 Rounds (권장 · 시각 결함 교정)</option>
+                    <option value={1}>{t('1 Round (초안 배치)')}</option>
+                    <option value={2}>{t('2 Rounds (초안 + 1차 교정)')}</option>
+                    <option value={3}>{t('3 Rounds (권장 · 시각 결함 교정)')}</option>
                   </select>
                 </label>
               </div>
@@ -599,15 +602,15 @@ export function AutoPlacementDock({
 
             <div className="fp-ap-form-grid">
               <label>
-                <span>실행 모드</span>
+                <span>{t('실행 모드')}</span>
                 <select value={mode} onChange={e => setMode(e.target.value as AutoPlacementMode)}>
-                  <option value="clean_slate_re_floorplan">Clean-Slate B2B (기존 셀 무시)</option>
-                  <option value="macro_place">Macro Place (B2B + F/F 통합)</option>
+                  <option value="clean_slate_re_floorplan">{t('Clean-Slate B2B (기존 셀 무시)')}</option>
+                  <option value="macro_place">{t('Macro Place (B2B + F/F 통합)')}</option>
                   <option value="top_partition">Top Sub-block Partitioning</option>
                 </select>
               </label>
               <label>
-                <span>목표 Util</span>
+                <span>{t('목표 Util')}</span>
                 <input type="number" step={0.05} min={0.25} max={0.95} value={targetUtil} onChange={e => setTargetUtil(Number(e.target.value))} />
               </label>
               <label>
@@ -615,19 +618,19 @@ export function AutoPlacementDock({
                 <input type="number" step={0.5} min={0} max={20} value={haloUm} onChange={e => setHaloUm(Number(e.target.value))} />
               </label>
               <label>
-                <span>핀 채널 (µm)</span>
+                <span>{t('핀 채널 (µm)')}</span>
                 <input type="number" step={2} min={4} max={100} value={channelUm} onChange={e => setChannelUm(Number(e.target.value))} />
               </label>
             </div>
 
             <div className="fp-ap-checks">
-              <label><input type="checkbox" checked={forbidSramRot90} onChange={e => setForbidSramRot90(e.target.checked)} /> SRAM 90° 회전 금지 (권장)</label>
-              <label><input type="checkbox" checked={forbidAnalogOrientChange} onChange={e => setForbidAnalogOrientChange(e.target.checked)} /> Analog IP 방향 보존</label>
-              <label><input type="checkbox" checked={useGoldenPool} onChange={e => setUseGoldenPool(e.target.checked)} /> Golden-10 + Playbook 활용</label>
-              <label><input type="checkbox" checked={enableLlm} onChange={e => setEnableLlm(e.target.checked)} /> 멀티모달 VLM 추론</label>
-              <label><input type="checkbox" checked={ignoreExistingCells} onChange={e => setIgnoreExistingCells(e.target.checked)} /> 기존 셀 좌표 무시</label>
-              <label><input type="checkbox" checked={pdnSnap} onChange={e => setPdnSnap(e.target.checked)} /> PDN 격자 스냅</label>
-              <label title="기본 해제: 기존 Hard Blockage는 표준셀 배치 금지용이므로 매크로 자동 배치 시 무시합니다.">
+              <label><input type="checkbox" checked={forbidSramRot90} onChange={e => setForbidSramRot90(e.target.checked)} /> {t('SRAM 90° 회전 금지 (권장)')}</label>
+              <label><input type="checkbox" checked={forbidAnalogOrientChange} onChange={e => setForbidAnalogOrientChange(e.target.checked)} /> {t('Analog IP 방향 보존')}</label>
+              <label><input type="checkbox" checked={useGoldenPool} onChange={e => setUseGoldenPool(e.target.checked)} /> {t('Golden-10 + Playbook 활용')}</label>
+              <label><input type="checkbox" checked={enableLlm} onChange={e => setEnableLlm(e.target.checked)} /> {t('멀티모달 VLM 추론')}</label>
+              <label><input type="checkbox" checked={ignoreExistingCells} onChange={e => setIgnoreExistingCells(e.target.checked)} /> {t('기존 셀 좌표 무시')}</label>
+              <label><input type="checkbox" checked={pdnSnap} onChange={e => setPdnSnap(e.target.checked)} /> {t('PDN 격자 스냅')}</label>
+              <label title={t('기본 해제: 기존 Hard Blockage는 표준셀 배치 금지용이므로 매크로 자동 배치 시 무시합니다.')}>
                 <input
                   type="checkbox"
                   checked={respectBlockages}
@@ -636,19 +639,19 @@ export function AutoPlacementDock({
                     setRespectBlockages(nextVal)
                     onDrcConfigChange({ ...drcConfig, respectBlockages: nextVal })
                   }}
-                /> Hard Blockage 회피
+                /> {t('Hard Blockage 회피')}
               </label>
-              <label><input type="checkbox" checked={enableGwtw} disabled={!enableLlm} onChange={e => setEnableGwtw(e.target.checked)} /> GWTW 토너먼트</label>
+              <label><input type="checkbox" checked={enableGwtw} disabled={!enableLlm} onChange={e => setEnableGwtw(e.target.checked)} /> {t('GWTW 토너먼트')}</label>
             </div>
 
             <div className="fp-ap-run-row">
               <Button size="sm" disabled={!canWrite || submitting} onClick={handleRunJob}>
                 {submitting ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
-                {lockedMacros.length > 0 ? '잠금 유지 VLM B2B 재탐색' : 'VLM B2B 자동 배치 실행'}
+                {lockedMacros.length > 0 ? t('잠금 유지 VLM B2B 재탐색') : t('VLM B2B 자동 배치 실행')}
               </Button>
               {activeJob && ['queued', 'running', 'reviewing'].includes(activeJob.status) && (
                 <span className="fp-ap-progress">
-                  {activeJob.progress_stage || activeJob.status} ({activeJob.progress_pct ?? 0}%)
+                  {dataText(activeJob.progress_stage) || activeJob.status} ({activeJob.progress_pct ?? 0}%)
                   {activeJob.eta_seconds ? ` · ETA ${activeJob.eta_seconds}s` : ''}
                 </span>
               )}
@@ -658,25 +661,24 @@ export function AutoPlacementDock({
               <div className={`fp-ap-status-banner ${reviewSum.vlm_applied ? 'is-vlm-on' : 'is-vlm-off'}`}>
                 <span>
                   {reviewSum.vlm_applied
-                    ? `VLM 적용됨 (${reviewSum.effective_image_mode || 'auto'} · ${reviewSum.rounds_completed ?? 1}R · 호출 ${reviewSum.llm_calls_completed ?? 0}회)`
-                    : 'VLM 미적용 · 결정론 Golden-Guided B2B 폴백'}
+                    ? t('VLM 적용됨 ({{effectiveImageMode}} · {{roundsCompleted}}R · 호출 {{count}}회)', { effectiveImageMode: reviewSum.effective_image_mode || 'auto', roundsCompleted: reviewSum.rounds_completed ?? 1, count: reviewSum.llm_calls_completed ?? 0 })
+                    : t('VLM 미적용 · 결정론 Golden-Guided B2B 폴백')}
                 </span>
                 <span>
-                  참조 Golden {activeJob.result?.golden_references_used?.length ?? 0}건
-                  {reviewSum.playbook_used ? ' · Playbook 활성' : ''}
+                  {t('참조 Golden {{count}}건{{playbookUsed}}', { count: activeJob.result?.golden_references_used?.length ?? 0, playbookUsed: reviewSum.playbook_used ? ` ${t('· Playbook 활성')}` : '' })}
                 </span>
               </div>
             )}
 
             {reviewSum?.round_logs && reviewSum.round_logs.length > 0 && (
               <div className="fp-ap-round-logs">
-                <b>라운드별 VLM 시각 교정 로그</b>
+                <b>{t('라운드별 VLM 시각 교정 로그')}</b>
                 {reviewSum.round_logs.map((rl, idx) => (
                   <div key={idx}>
                     R{rl.round} [{rl.mode}]
-                    {rl.plans_proposed ? ` · 제안 ${rl.plans_proposed}안` : ''}
-                    {rl.repaired_plans ? ` · 교정 ${rl.repaired_plans}안` : ''}
-                    {rl.critique_preview ? ` — ${rl.critique_preview}` : ''}
+                    {rl.plans_proposed ? ` ${t('· 제안 {{plansProposed}}안', { plansProposed: rl.plans_proposed })}` : ''}
+                    {rl.repaired_plans ? ` ${t('· 교정 {{repairedPlans}}안', { repairedPlans: rl.repaired_plans })}` : ''}
+                    {rl.critique_preview ? ` — ${dataText(rl.critique_preview)}` : ''}
                   </div>
                 ))}
               </div>
@@ -684,7 +686,7 @@ export function AutoPlacementDock({
 
             {recentJobs.length > 1 && (
               <div className="fp-ap-job-picker">
-                <span>최근 실행:</span>
+                <span>{t('최근 실행:')}</span>
                 <select
                   value={activeJob?.job_id || ''}
                   onChange={e => {
@@ -695,7 +697,7 @@ export function AutoPlacementDock({
                 >
                   {recentJobs.map(j => (
                     <option key={j.job_id} value={j.job_id}>
-                      {j.mode} · {j.status} ({j.candidate_count ?? 0}안)
+                      {t('{{mode}} · {{status}} ({{candidateCount}}안)', { mode: j.mode, status: j.status, candidateCount: j.candidate_count ?? 0 })}
                     </option>
                   ))}
                 </select>
@@ -705,11 +707,11 @@ export function AutoPlacementDock({
             {candidates.length === 0 ? (
               activeJob?.status === 'completed' && reviewSum?.critique_summary ? (
                 <div className="fp-ap-alert is-error">
-                  {reviewSum.critique_summary}
+                  {dataText(reviewSum.critique_summary)}
                 </div>
               ) : (
                 <div className="fp-ap-empty">
-                  아직 생성된 후보안이 없습니다. 위 버튼으로 Golden-10 + VLM B2B Bank-in-Bay 다중 후보안을 생성하세요.
+                  {t('아직 생성된 후보안이 없습니다. 위 버튼으로 Golden-10 + VLM B2B Bank-in-Bay 다중 후보안을 생성하세요.')}
                 </div>
               )
             ) : (
@@ -722,28 +724,28 @@ export function AutoPlacementDock({
                     <div key={cand.candidate_id} className={`fp-ap-cand-card${isSel ? ' is-selected' : ''}`} onClick={() => onSelectCandidateId(cand.candidate_id)}>
                       <div className="fp-ap-cand-head">
                         <div>
-                          <b>{cand.label}</b>
+                          <b>{dataText(cand.label)}</b>
                           <div className="fp-ap-cand-sub">
                             {cand.legality_check.passed ? (
                               <span className="is-pass"><CheckCircle2 size={12} /> Legality 100%</span>
                             ) : (
-                              <span className="is-fail"><AlertTriangle size={12} /> 불법 {cand.legality_check.out_of_bounds.length + cand.legality_check.overlaps.length}건</span>
+                              <span className="is-fail"><AlertTriangle size={12} /> {t('불법 {{count}}건', { count: cand.legality_check.out_of_bounds.length + cand.legality_check.overlaps.length })}</span>
                             )}
-                            {cand.llm_review?.recommended && <Badge variant="default">AI 추천</Badge>}
+                            {cand.llm_review?.recommended && <Badge variant="default">{t('AI 추천')}</Badge>}
                             {cand.llm_review?.vlm_applied ? (
                               <Badge variant="secondary">VLM {cand.llm_review.effective_image_mode || ''}</Badge>
                             ) : (
-                              <Badge variant="outline">결정론 B2B</Badge>
+                              <Badge variant="outline">{t('결정론 B2B')}</Badge>
                             )}
                           </div>
                         </div>
-                        <span className="fp-ap-comp-badge">{(sc.composite_score * 100).toFixed(0)}점</span>
+                        <span className="fp-ap-comp-badge">{t('{{compositeScore}}점', { compositeScore: (sc.composite_score * 100).toFixed(0) })}</span>
                       </div>
 
                       {cand.diagnostic_png_data_uri && (
                         <img
                           src={cand.diagnostic_png_data_uri}
-                          alt={`${cand.label} 진단 PNG`}
+                          alt={t('{{label}} 진단 PNG', { label: cand.label })}
                           className="fp-ap-diag-preview"
                         />
                       )}
@@ -754,13 +756,13 @@ export function AutoPlacementDock({
                         <ScoreBar label="Pocket" value={sc.pocket_score} />
                         <ScoreBar label="Alignment" value={sc.alignment_score} />
                         {typeof cand.b2b_regularity_score === 'number' && (
-                          <ScoreBar label="B2B 정렬" value={cand.b2b_regularity_score} />
+                          <ScoreBar label={t('B2B 정렬')} value={cand.b2b_regularity_score} />
                         )}
                       </div>
 
                       <div className="fp-ap-proxy-row">
                         <span>HPWL <b>{Math.round(pm.weighted_hpwl_um).toLocaleString()}µm</b></span>
-                        <span>코어 여백 <b>{pm.core_open_pct.toFixed(1)}%</b></span>
+                        <span>{t('코어 여백')} <b>{pm.core_open_pct.toFixed(1)}%</b></span>
                         <span>Open Pin <b>{(cand.pin_facing_open_pct ?? pm.pin_facing_pct).toFixed(0)}%</b></span>
                       </div>
 
@@ -768,33 +770,33 @@ export function AutoPlacementDock({
                         <div className="fp-ap-chip-row">
                           {cand.bank_bay_summary.slice(0, 6).map((bb, i) => (
                             <span key={i} className="fp-ap-chip">
-                              {bb.bank_id}→{bb.bay_id} ({bb.wall_edge}·{bb.stack_tiers}단·{bb.count}개)
+                              {t('{{bankId}}→{{bayId}} ({{wallEdge}}·{{stackTiers}}단·{{count}}개)', { bankId: bb.bank_id, bayId: bb.bay_id, wallEdge: bb.wall_edge, stackTiers: bb.stack_tiers, count: bb.count })}
                             </span>
                           ))}
                         </div>
                       )}
 
-                      <p className="fp-ap-rationale">{cand.llm_review?.critique_summary || cand.rationale_summary}</p>
+                      <p className="fp-ap-rationale">{dataText(cand.llm_review?.critique_summary) || dataText(cand.rationale_summary)}</p>
 
                       <div className="fp-ap-cand-actions">
                         <Button
                           size="sm"
                           variant={isSel ? 'default' : 'outline'}
                           disabled={!cand.legality_check.passed}
-                          title={cand.legality_check.passed ? undefined : 'Die 경계 내 전체 합법 배치를 만족하는 후보안만 적용 가능합니다'}
+                          title={cand.legality_check.passed ? undefined : t('Die 경계 내 전체 합법 배치를 만족하는 후보안만 적용 가능합니다')}
                           onClick={e => {
                             e.stopPropagation()
                             onSelectCandidateId(cand.candidate_id)
                             onApplyCandidate(cand)
                           }}
                         >
-                          샌드박스 미리보기 적용
+                          {t('샌드박스 미리보기 적용')}
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
                           disabled={!cand.legality_check.passed}
-                          title={cand.legality_check.passed ? undefined : '합법 배치를 만족하는 후보안만 확정 저장할 수 있습니다'}
+                          title={cand.legality_check.passed ? undefined : t('합법 배치를 만족하는 후보안만 확정 저장할 수 있습니다')}
                           onClick={e => {
                             e.stopPropagation()
                             onSelectCandidateId(cand.candidate_id)
@@ -802,7 +804,7 @@ export function AutoPlacementDock({
                             onActiveTabChange('corpus')
                           }}
                         >
-                          <Save size={12} />확정 저장
+                          <Save size={12} />{t('확정 저장')}
                         </Button>
                       </div>
                     </div>
@@ -829,30 +831,30 @@ export function AutoPlacementDock({
           <div className="fp-ap-section">
             <div className="fp-ap-confirm-box">
               <div className="fp-ap-dec-head">
-                <h4>현재 버전 Golden FP 등록</h4>
+                <h4>{t('현재 버전 Golden FP 등록')}</h4>
                 <Badge variant={currentGoldenItem ? 'default' : 'outline'}>
-                  {currentGoldenItem ? 'Golden 등록됨' : '미등록'}
+                  {currentGoldenItem ? t('Golden 등록됨') : t('미등록')}
                 </Badge>
               </div>
               <p className="fp-ap-rationale">
-                잘 배치된 완료 Floorplan(10개 내외)을 Golden으로 등록하면 Rust가 B2B 갭·핀 방향·혼잡도 프로파일과 진단 PNG를 즉시 추출해 팀 Playbook과 새 블록 배치에 활용합니다.
+                {t('잘 배치된 완료 Floorplan(10개 내외)을 Golden으로 등록하면 Rust가 B2B 갭·핀 방향·혼잡도 프로파일과 진단 PNG를 즉시 추출해 팀 Playbook과 새 블록 배치에 활용합니다.')}
               </p>
               {canWrite && (
                 <>
                   <input
                     type="text"
-                    placeholder="등록 메모 (예: 38꼭짓점 Analog IP 노치 블록, 좌우 2단 B2B SRAM)"
+                    placeholder={t('등록 메모 (예: 38꼭짓점 Analog IP 노치 블록, 좌우 2단 B2B SRAM)')}
                     value={goldenNote}
                     onChange={e => setGoldenNote(e.target.value)}
                   />
                   <div className="fp-ap-cand-actions">
                     <Button size="sm" disabled={savingGolden} onClick={() => handleToggleGolden(true)}>
                       <Award size={13} />
-                      <StableLabel reserve="Golden 등록·갱신">{savingGolden ? '추출 중…' : currentGoldenItem ? 'Golden 프로파일 갱신' : '현재 FP Golden 등록'}</StableLabel>
+                      <StableLabel reserve={t('Golden 등록·갱신')}>{savingGolden ? t('추출 중…') : currentGoldenItem ? t('Golden 프로파일 갱신') : t('현재 FP Golden 등록')}</StableLabel>
                     </Button>
                     {currentGoldenItem && (
                       <Button size="sm" variant="outline" disabled={savingGolden} onClick={() => handleToggleGolden(false)}>
-                        등록 해제
+                        {t('등록 해제')}
                       </Button>
                     )}
                   </div>
@@ -862,7 +864,7 @@ export function AutoPlacementDock({
 
             <div className="fp-ap-vlm-box">
               <div className="fp-ap-vlm-head">
-                <span>팀 Playbook 귀납 & Leave-One-Out 검증</span>
+                <span>{t('팀 Playbook 귀납 & Leave-One-Out 검증')}</span>
                 <select
                   value={goldenProjectFilter}
                   onChange={e => {
@@ -871,14 +873,14 @@ export function AutoPlacementDock({
                     void refreshGoldenPool(next)
                   }}
                 >
-                  <option value="">전체 프로젝트 공유 풀</option>
+                  <option value="">{t('전체 프로젝트 공유 풀')}</option>
                   {availableProjects.map(p => (
                     <option key={p} value={p}>{p}</option>
                   ))}
                 </select>
               </div>
               <p className="fp-ap-rationale">
-                등록된 Golden FP에서 팀 공통 규칙(Playbook)을 귀납하고, 매크로를 전부 비운 상태에서 1개씩 빼고 나머지 Golden을 참고해 재현하는 Leave-One-Out 검증을 원클릭 실행합니다.
+                {t('등록된 Golden FP에서 팀 공통 규칙(Playbook)을 귀납하고, 매크로를 전부 비운 상태에서 1개씩 빼고 나머지 Golden을 참고해 재현하는 Leave-One-Out 검증을 원클릭 실행합니다.')}
               </p>
               <Button
                 size="sm"
@@ -886,8 +888,8 @@ export function AutoPlacementDock({
                 onClick={handleBuildPlaybookAndLoo}
               >
                 {runningLoo ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                <StableLabel reserve="팀 Playbook 생성 & LOO 검증">
-                  {runningLoo ? 'Playbook·LOO 실행 중…' : '팀 Playbook 생성 & LOO 검증'}
+                <StableLabel reserve={t('팀 Playbook 생성 & LOO 검증')}>
+                  {runningLoo ? t('Playbook·LOO 실행 중…') : t('팀 Playbook 생성 & LOO 검증')}
                 </StableLabel>
               </Button>
             </div>
@@ -895,15 +897,15 @@ export function AutoPlacementDock({
             {goldenPool?.playbook && (
               <div className="fp-ap-playbook-box">
                 <div className="fp-ap-dec-head">
-                  <b>팀 Floorplan Playbook ({goldenPool.playbook.golden_count}개 Golden 기반)</b>
+                  <b>{t('팀 Floorplan Playbook ({{count}}개 Golden 기반)', { count: goldenPool.playbook.golden_count })}</b>
                   <Badge variant={goldenPool.playbook.vlm_induced ? 'default' : 'secondary'}>
-                    {goldenPool.playbook.vlm_induced ? `VLM 귀납 (${goldenPool.playbook.effective_image_mode || 'auto'})` : '통계 기반'}
+                    {goldenPool.playbook.vlm_induced ? t('VLM 귀납 ({{effectiveImageMode}})', { effectiveImageMode: goldenPool.playbook.effective_image_mode || 'auto' }) : t('통계 기반')}
                   </Badge>
                 </div>
-                <p className="fp-ap-rationale">{goldenPool.playbook.summary_ko}</p>
+                <p className="fp-ap-rationale">{dataText(goldenPool.playbook.summary_ko)}</p>
                 <ol className="fp-ap-playbook-rules">
                   {goldenPool.playbook.rules.map((r, i) => (
-                    <li key={i}>{r}</li>
+                    <li key={i}>{dataText(r)}</li>
                   ))}
                 </ol>
               </div>
@@ -912,7 +914,7 @@ export function AutoPlacementDock({
             {goldenPool?.loo_report && (
               <div className="fp-ap-dec-list">
                 <div className="fp-ap-dec-head">
-                  <h4>Leave-One-Out 재현 벤치마크 ({goldenPool.loo_report.total_cases}건)</h4>
+                  <h4>{t('Leave-One-Out 재현 벤치마크 ({{count}}건)', { count: goldenPool.loo_report.total_cases })}</h4>
                   <Badge variant={goldenPool.loo_report.legal_pass_rate_pct >= 100 ? 'default' : 'destructive'}>
                     Legality {goldenPool.loo_report.legal_pass_rate_pct.toFixed(0)}%
                   </Badge>
@@ -920,8 +922,8 @@ export function AutoPlacementDock({
                 <div className="fp-ap-pnr-metrics">
                   <span>B2B <b>{(goldenPool.loo_report.avg_b2b_regularity * 100).toFixed(0)}%</b></span>
                   <span>Open Pin <b>{goldenPool.loo_report.avg_pin_open_pct.toFixed(0)}%</b></span>
-                  <span>구역 일치 <b>{goldenPool.loo_report.avg_zone_match_pct.toFixed(0)}%</b></span>
-                  <span>종합 <b>{(goldenPool.loo_report.avg_composite_score * 100).toFixed(0)}점</b></span>
+                  <span>{t('구역 일치')} <b>{goldenPool.loo_report.avg_zone_match_pct.toFixed(0)}%</b></span>
+                  <span>{t('종합')} <b>{t('{{compositeScore}}점', { compositeScore: (goldenPool.loo_report.avg_composite_score * 100).toFixed(0) })}</b></span>
                 </div>
                 {goldenPool.loo_report.cases.map(cs => (
                   <div key={cs.golden_id} className="fp-ap-loo-card">
@@ -932,28 +934,28 @@ export function AutoPlacementDock({
                           {cs.legality_passed ? 'Legality PASS' : 'FAIL'}
                         </Badge>
                         <Badge variant={cs.vlm_applied ? 'secondary' : 'outline'}>
-                          {cs.vlm_applied ? 'VLM' : '결정론'}
+                          {cs.vlm_applied ? 'VLM' : t('결정론')}
                         </Badge>
                       </div>
                     </div>
                     <div className="fp-ap-proxy-row">
                       <span>B2B <b>{(cs.b2b_regularity_score * 100).toFixed(0)}%</b></span>
                       <span>Pin <b>{cs.pin_facing_open_pct.toFixed(0)}%</b></span>
-                      <span>구역 <b>{cs.zone_match_pct.toFixed(0)}%</b></span>
-                      <span>코어 <b>{cs.core_open_pct.toFixed(1)}%</b></span>
+                      <span>{t('구역')} <b>{cs.zone_match_pct.toFixed(0)}%</b></span>
+                      <span>{t('코어')} <b>{cs.core_open_pct.toFixed(1)}%</b></span>
                     </div>
                     {(cs.original_png_data_uri || cs.reproduced_png_data_uri) && (
                       <div className="fp-ap-loo-pair">
                         <div className="fp-ap-loo-fig">
-                          <span>원본 Golden</span>
+                          <span>{t('원본 Golden')}</span>
                           {cs.original_png_data_uri && (
-                            <img src={cs.original_png_data_uri} alt={`${cs.design_name} 원본`} className="fp-ap-diag-preview" />
+                            <img src={cs.original_png_data_uri} alt={t('{{designName}} 원본', { designName: cs.design_name })} className="fp-ap-diag-preview" />
                           )}
                         </div>
                         <div className="fp-ap-loo-fig">
-                          <span>LOO 자동 재현</span>
+                          <span>{t('LOO 자동 재현')}</span>
                           {cs.reproduced_png_data_uri && (
-                            <img src={cs.reproduced_png_data_uri} alt={`${cs.design_name} 재현`} className="fp-ap-diag-preview" />
+                            <img src={cs.reproduced_png_data_uri} alt={t('{{designName}} 재현', { designName: cs.design_name })} className="fp-ap-diag-preview" />
                           )}
                         </div>
                       </div>
@@ -964,10 +966,10 @@ export function AutoPlacementDock({
             )}
 
             <div className="fp-ap-dec-list">
-              <h4>등록된 Golden FP 풀 ({goldenPool?.golden_fps?.length ?? 0}개)</h4>
+              <h4>{t('등록된 Golden FP 풀 ({{count}}개)', { count: goldenPool?.golden_fps?.length ?? 0 })}</h4>
               {!goldenPool?.golden_fps?.length ? (
                 <div className="fp-ap-empty">
-                  아직 등록된 Golden FP가 없습니다. 완성도 높은 블록 버전에서 위 버튼으로 Golden을 등록하세요.
+                  {t('아직 등록된 Golden FP가 없습니다. 완성도 높은 블록 버전에서 위 버튼으로 Golden을 등록하세요.')}
                 </div>
               ) : (
                 <div className="fp-ap-golden-grid">
@@ -982,10 +984,10 @@ export function AutoPlacementDock({
                         <img src={item.diagnostic_png_data_uri} alt={item.design_name} className="fp-ap-diag-preview" />
                       )}
                       <div className="fp-ap-proxy-row">
-                        <span>품질 {(item.quality_score * 100).toFixed(0)}</span>
-                        <span>혼잡 {item.congestion_peak_pct.toFixed(0)}%</span>
+                        <span>{t('품질 {{qualityScore}}', { qualityScore: (item.quality_score * 100).toFixed(0) })}</span>
+                        <span>{t('혼잡 {{congestionPeakPct}}%', { congestionPeakPct: item.congestion_peak_pct.toFixed(0) })}</span>
                       </div>
-                      {item.note && <p className="fp-ap-rationale">{item.note}</p>}
+                      {item.note && <p className="fp-ap-rationale">{dataText(item.note)}</p>}
                     </div>
                   ))}
                 </div>
@@ -997,13 +999,12 @@ export function AutoPlacementDock({
         {activeTab === 'drc' && (
           <div className="fp-ap-section">
             <div className="fp-ap-drc-notice">
-              브라우저 Web Worker 실시간 기하 간이 DRC (사용자 CPU/RAM 실행 · OpenROAD 글로벌 라우팅 불필요).
-              {drcRunning ? ' 계산 중…' : drcReport ? ` (${drcReport.elapsedMs}ms)` : ''}
+              {t('브라우저 Web Worker 실시간 기하 간이 DRC (사용자 CPU/RAM 실행 · OpenROAD 글로벌 라우팅 불필요).{{elapsedMs}}', { elapsedMs: drcRunning ? ` ${t('계산 중…')}` : drcReport ? ` (${drcReport.elapsedMs}ms)` : '' })}
             </div>
 
             <div className="fp-ap-form-grid">
               <label>
-                <span>최소 채널 (µm)</span>
+                <span>{t('최소 채널 (µm)')}</span>
                 <input
                   type="number"
                   min={4}
@@ -1013,7 +1014,7 @@ export function AutoPlacementDock({
                 />
               </label>
               <label>
-                <span>최소 Halo (µm)</span>
+                <span>{t('최소 Halo (µm)')}</span>
                 <input
                   type="number"
                   step={0.5}
@@ -1029,7 +1030,7 @@ export function AutoPlacementDock({
                   type="number"
                   step={1}
                   min={0}
-                  placeholder="없음"
+                  placeholder={t('없음')}
                   value={drcConfig.pdn?.pitchXUm ?? ''}
                   onChange={e => {
                     const v = e.target.value ? Number(e.target.value) : null
@@ -1043,7 +1044,7 @@ export function AutoPlacementDock({
                   type="number"
                   step={1}
                   min={0}
-                  placeholder="없음"
+                  placeholder={t('없음')}
                   value={drcConfig.pdn?.pitchYUm ?? ''}
                   onChange={e => {
                     const v = e.target.value ? Number(e.target.value) : null
@@ -1053,7 +1054,7 @@ export function AutoPlacementDock({
               </label>
             </div>
             <div className="fp-ap-checks">
-              <label title="기본 해제: 기존 DEF Hard Blockage는 표준셀 배치 금지용이므로 매크로 간이 DRC 오류로 보지 않습니다.">
+              <label title={t('기본 해제: 기존 DEF Hard Blockage는 표준셀 배치 금지용이므로 매크로 간이 DRC 오류로 보지 않습니다.')}>
                 <input
                   type="checkbox"
                   checked={Boolean(drcConfig.respectBlockages)}
@@ -1062,7 +1063,7 @@ export function AutoPlacementDock({
                     setRespectBlockages(nextVal)
                     onDrcConfigChange({ ...drcConfig, respectBlockages: nextVal })
                   }}
-                /> Hard Blockage 침범 검사 포함
+                /> {t('Hard Blockage 침범 검사 포함')}
               </label>
             </div>
 
@@ -1086,7 +1087,7 @@ export function AutoPlacementDock({
 
                 <div className="fp-ap-viol-list">
                   {drcReport.violations.length === 0 ? (
-                    <div className="fp-ap-empty">기하학적 간이 DRC 위반이 0건입니다.</div>
+                    <div className="fp-ap-empty">{t('기하학적 간이 DRC 위반이 0건입니다.')}</div>
                   ) : (
                     drcReport.violations.slice(0, 60).map(v => (
                       <button
@@ -1096,7 +1097,7 @@ export function AutoPlacementDock({
                         onClick={() => onFocusBbox?.(v.bbox)}
                       >
                         <span className="fp-ap-viol-tag">{RULE_LABELS[v.rule]}</span>
-                        <span className="fp-ap-viol-msg">{v.message}</span>
+                        <span className="fp-ap-viol-msg">{drcMessage(v.message)}</span>
                       </button>
                     ))
                   )}
@@ -1110,48 +1111,48 @@ export function AutoPlacementDock({
           <div className="fp-ap-section">
             {canWrite && (
               <div className="fp-ap-confirm-box">
-                <h4>현재 배치 확정 & 사례 코퍼스 등록</h4>
+                <h4>{t('현재 배치 확정 & 사례 코퍼스 등록')}</h4>
                 <input
                   type="text"
-                  placeholder="확정 제안안 제목 (예: rev3 Clean-Slate SRAM 정렬안)"
+                  placeholder={t('확정 제안안 제목 (예: rev3 Clean-Slate SRAM 정렬안)')}
                   value={decisionTitle}
                   onChange={e => setDecisionTitle(e.target.value)}
                 />
                 <textarea
                   rows={2}
-                  placeholder="채택 및 수동 수정 사유 (다음 블록/ECO AI 판단 근거로 활용)"
+                  placeholder={t('채택 및 수동 수정 사유 (다음 블록/ECO AI 판단 근거로 활용)')}
                   value={approvalReason}
                   onChange={e => setApprovalReason(e.target.value)}
                 />
                 <input
                   type="text"
-                  placeholder="적용 조건 (예: 고밀도 SRAM 블록, 좌측 AXI 버스 집중 시)"
+                  placeholder={t('적용 조건 (예: 고밀도 SRAM 블록, 좌측 AXI 버스 집중 시)')}
                   value={applicability}
                   onChange={e => setApplicability(e.target.value)}
                 />
                 <label className="fp-ap-corpus-toggle">
                   <input type="checkbox" checked={corpusEnabled} onChange={e => setCorpusEnabled(e.target.checked)} />
-                  <span>지식 코퍼스 재사용 스위치 활성화 (`is_corpus_enabled`)</span>
+                  <span>{t('지식 코퍼스 재사용 스위치 활성화 (`is_corpus_enabled`)')}</span>
                 </label>
                 <Button size="sm" disabled={savingDecision} onClick={handleSaveDecision}>
-                  <Save size={13} /><StableLabel reserve="제안안 확정 저장">{savingDecision ? '저장 중…' : '제안안 확정 저장'}</StableLabel>
+                  <Save size={13} /><StableLabel reserve={t('제안안 확정 저장')}>{savingDecision ? t('저장 중…') : t('제안안 확정 저장')}</StableLabel>
                 </Button>
               </div>
             )}
 
             <div className="fp-ap-dec-list">
-              <h4>확정 이력 & 사내 EDA P&R 피드백</h4>
+              <h4>{t('확정 이력 & 사내 EDA P&R 피드백')}</h4>
               {decisions.length === 0 ? (
-                <div className="fp-ap-empty">저장된 확정안/P&R 피드백 이력이 아직 없습니다.</div>
+                <div className="fp-ap-empty">{t('저장된 확정안/P&R 피드백 이력이 아직 없습니다.')}</div>
               ) : (
                 decisions.map(d => (
                   <div key={d.decision_id} className="fp-ap-dec-card">
                     <div className="fp-ap-dec-head">
-                      <b>{d.title || `결정 ${d.decision_id.slice(0, 8)}`}</b>
+                      <b>{d.title || t('결정 {{decisionId}}', { decisionId: d.decision_id.slice(0, 8) })}</b>
                       <div className="fp-ap-dec-badges">
-                        {d.is_corpus_enabled && <Badge variant="default">코퍼스 활성</Badge>}
+                        {d.is_corpus_enabled && <Badge variant="default">{t('코퍼스 활성')}</Badge>}
                         <Badge variant={d.pnr_feedback ? 'secondary' : 'outline'}>
-                          {d.pnr_feedback ? 'P&R 기록됨' : 'P&R 대기'}
+                          {d.pnr_feedback ? t('P&R 기록됨') : t('P&R 대기')}
                         </Badge>
                       </div>
                     </div>
@@ -1166,22 +1167,22 @@ export function AutoPlacementDock({
                     )}
                     {canWrite && pnrTargetId !== d.decision_id && (
                       <Button size="sm" variant="outline" onClick={() => setPnrTargetId(d.decision_id)}>
-                        P&R 결과 역기록
+                        {t('P&R 결과 역기록')}
                       </Button>
                     )}
                     {pnrTargetId === d.decision_id && (
                       <div className="fp-ap-pnr-form">
                         <div className="fp-ap-form-grid">
-                          <label><span>EDA 툴</span><input value={pnrTool} onChange={e => setPnrTool(e.target.value)} /></label>
+                          <label><span>{t('EDA 툴')}</span><input value={pnrTool} onChange={e => setPnrTool(e.target.value)} /></label>
                           <label><span>Routed WL (µm)</span><input type="number" value={pnrWl} onChange={e => setPnrWl(e.target.value)} /></label>
                           <label><span>WNS (ns)</span><input type="number" step={0.01} value={pnrWns} onChange={e => setPnrWns(e.target.value)} /></label>
                           <label><span>TNS (ns)</span><input type="number" step={0.1} value={pnrTns} onChange={e => setPnrTns(e.target.value)} /></label>
                           <label><span>Post-Route DRC</span><input type="number" value={pnrDrc} onChange={e => setPnrDrc(e.target.value)} /></label>
                         </div>
-                        <input placeholder="P&R 메모" value={pnrNotes} onChange={e => setPnrNotes(e.target.value)} />
+                        <input placeholder={t('P&R 메모')} value={pnrNotes} onChange={e => setPnrNotes(e.target.value)} />
                         <div className="fp-ap-cand-actions">
-                          <Button size="sm" disabled={savingPnr} onClick={() => handleSavePnrFeedback(d.decision_id)}>기록 저장</Button>
-                          <Button size="sm" variant="outline" onClick={() => setPnrTargetId(null)}>취소</Button>
+                          <Button size="sm" disabled={savingPnr} onClick={() => handleSavePnrFeedback(d.decision_id)}>{t('기록 저장')}</Button>
+                          <Button size="sm" variant="outline" onClick={() => setPnrTargetId(null)}>{t('취소')}</Button>
                         </div>
                       </div>
                     )}
@@ -1194,7 +1195,7 @@ export function AutoPlacementDock({
       </div>
 
       <footer className="fp-ap-footer">
-        <span>8방향 매핑 동기화: {Object.entries(DEF_TO_ICC2).map(([k, v]) => `${k}=${v}`).slice(0, 4).join(' · ')} ({Object.keys(OPENROAD_TO_DEF).length / 2}종)</span>
+        <span>{t('8방향 매핑 동기화: {{entries}} ({{count}}종)', { entries: Object.entries(DEF_TO_ICC2).map(([k, v]) => `${k}=${v}`).slice(0, 4).join(' · '), count: Object.keys(OPENROAD_TO_DEF).length / 2 })}</span>
       </footer>
     </aside>
   )

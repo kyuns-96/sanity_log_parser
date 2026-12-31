@@ -36,6 +36,8 @@ import {
   type WorkspaceReport,
   type WorkspaceReports,
 } from './workspaceApi'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export const isWorkbenchTaskActive = (task: PipelineTask | null) =>
   !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
@@ -91,6 +93,7 @@ export function useWorkbenchLocalPackData({
   onResetRevisionDraft,
   fail,
 }: UseWorkbenchLocalPackDataParams) {
+  const { t } = useTranslation()
   const [groups, setGroups] = useState<PageResult<GroupBrief> | null>(null)
   const [groupOffset, setGroupOffset] = useState(0)
   const [groupSearch, setGroupSearch] = useState('')
@@ -323,7 +326,7 @@ export function useWorkbenchLocalPackData({
         setGroupDetailState({
           key: detailKey,
           data: null,
-          error: err instanceof Error ? err.message : '그룹 상세 정보를 불러오지 못했습니다.',
+          error: err instanceof Error ? err.message : i18n.t('그룹 상세 정보를 불러오지 못했습니다.'),
         })
       }
     })
@@ -476,10 +479,10 @@ export function useWorkbenchLocalPackData({
     const todo = (g: GroupBrief) => step === 1 ? g.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(g.status)
     const modes = new Map<string, ModeNode>()
     const node = (mode: string) => modes.get(mode) || modes.set(mode, { mode, codes: [], severities: [], groups: 0, records: 0, todo: 0 }).get(mode)!
-    if (data?.current) node(reportMode || '모드 없음')
+    if (data?.current) node(reportMode || t('모드 없음'))
     for (const g of visibleGroups) {
-      const entry = node(groupMode(g) || reportMode || '모드 없음')
-      const rule = groupCode(g) || '코드 없음'
+      const entry = node(groupMode(g) || reportMode || t('모드 없음'))
+      const rule = groupCode(g) || t('코드 없음')
       let bucket = entry.codes.find(c => c.rule === rule)
       if (!bucket) { bucket = { rule, key: `${entry.mode}\u0000${rule}`, severity: groupSeverity(g), items: [], totalRecords: 0, todo: 0 }; entry.codes.push(bucket) }
       if (severityRank(groupSeverity(g)) < severityRank(bucket.severity)) bucket.severity = groupSeverity(g)
@@ -487,7 +490,7 @@ export function useWorkbenchLocalPackData({
       if (todo(g)) { bucket.todo++; entry.todo++ }
     }
     for (const r of modeReports) {
-      const mode = (r.source?.mode || '').trim() || '모드 없음'
+      const mode = (r.source?.mode || '').trim() || t('모드 없음')
       if (r.id !== reportId && !modes.has(mode)) modes.set(mode, { mode, report: r, codes: [], severities: [], groups: 0, records: r.record_count, todo: 0 })
     }
     for (const entry of modes.values()) {
@@ -499,7 +502,7 @@ export function useWorkbenchLocalPackData({
       entry.severities = [...bySeverity.values()].sort((x, y) => severityRank(x.severity) - severityRank(y.severity))
     }
     return [...modes.values()].sort((x, y) => x.mode.localeCompare(y.mode))
-  }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
+  }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current, t])
 
   const queueGroups = useMemo(
     () => modeTree.flatMap(m => m.severities.flatMap(sev => sev.codes.flatMap(bucket => bucket.items))),

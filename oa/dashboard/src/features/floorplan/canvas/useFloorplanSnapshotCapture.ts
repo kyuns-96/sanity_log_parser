@@ -26,6 +26,8 @@ import type { CaptureFeedbackToast } from './FloorplanStageOverlays'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import { formatLength } from './helpers'
 import type { BistVisualGroup, CanvasCaptureFn, CanvasHandle, CanvasTool, CaptureStageRect, ClipboardCaptureResult, LayerKey } from './types'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export interface UseFloorplanSnapshotCaptureParams {
   wakeGlIfHibernated: () => Promise<void>
@@ -164,6 +166,7 @@ export function useFloorplanSnapshotCapture({
   setCaptureToast,
   scheduleCaptureToastDismiss,
 }: UseFloorplanSnapshotCaptureParams) {
+  const { t } = useTranslation()
   const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
   captureFnRef.current = async opts => {
     await wakeGlIfHibernated()
@@ -260,13 +263,13 @@ export function useFloorplanSnapshotCapture({
           ? ` · ${formatLength(opts.physicalSizeUm.w)} × ${formatLength(opts.physicalSizeUm.h)}`
           : opts?.cropBboxUm
             ? ` · ${formatLength(Math.abs(opts.cropBboxUm[2] - opts.cropBboxUm[0]))} × ${formatLength(Math.abs(opts.cropBboxUm[3] - opts.cropBboxUm[1]))}`
-            : ' · 현재 화면 전체'
+            : ` ${i18n.t('· 현재 화면 전체')}`
         const dimLabel = wPx > 0 && hPx > 0 ? `${wPx} × ${hPx} px · ` : ''
         const detailText = `${dimLabel}${kb} KB${physLabel}`
         setCaptureToast({
           id: toastId,
           status: 'copied',
-          title: '클립보드에 복사되었습니다',
+          title: i18n.t('클립보드에 복사되었습니다'),
           detail: detailText,
           snapshot: res.snapshot,
         })
@@ -277,15 +280,15 @@ export function useFloorplanSnapshotCapture({
           snapshot: res.snapshot,
           widthPx: wPx || undefined,
           heightPx: hPx || undefined,
-          detail: `클립보드 복사 완료 (${detailText})`,
+          detail: i18n.t('클립보드 복사 완료 ({{detailText}})', { detailText }),
         }
       }
       if (res.snapshot) {
         setCaptureToast({
           id: toastId,
           status: 'fallback',
-          title: '클립보드 복사 실패 — PNG 저장 가능',
-          detail: res.errorMessage || '브라우저 권한 제한으로 클립보드 복사에 실패했습니다.',
+          title: i18n.t('클립보드 복사 실패 — PNG 저장 가능'),
+          detail: res.errorMessage || i18n.t('브라우저 권한 제한으로 클립보드 복사에 실패했습니다.'),
           snapshot: res.snapshot,
         })
         scheduleCaptureToastDismiss(7500)
@@ -295,14 +298,14 @@ export function useFloorplanSnapshotCapture({
           snapshot: res.snapshot,
           widthPx: res.snapshot.width_px,
           heightPx: res.snapshot.height_px,
-          detail: res.errorMessage || '클립보드 복사에 실패했습니다. PNG 저장을 이용해 주세요.',
+          detail: res.errorMessage || i18n.t('클립보드 복사에 실패했습니다. PNG 저장을 이용해 주세요.'),
         }
       }
       setCaptureToast({
         id: toastId,
         status: 'error',
-        title: '캡처에 실패했습니다',
-        detail: res.errorMessage || '선택한 영역이 현재 화면에 표시되지 않거나 너무 작습니다.',
+        title: i18n.t('캡처에 실패했습니다'),
+        detail: res.errorMessage || i18n.t('선택한 영역이 현재 화면에 표시되지 않거나 너무 작습니다.'),
         snapshot: null,
       })
       scheduleCaptureToastDismiss(4500)
@@ -310,13 +313,13 @@ export function useFloorplanSnapshotCapture({
         ok: false,
         copied: false,
         snapshot: null,
-        detail: res.errorMessage || '선택 영역 캡처에 실패했습니다.',
+        detail: res.errorMessage || i18n.t('선택 영역 캡처에 실패했습니다.'),
       }
     })
   }, [captureContinuous, onToolChange, scheduleCaptureToastDismiss, setCaptureToast, stageSizeRef, tool, triggerCaptureFlash])
 
   const copyCaptureToClipboardFnRef = useRef<CanvasHandle['copyCaptureToClipboard']>(
-    async () => ({ ok: false, copied: false, snapshot: null, detail: '캔버스 준비 중' }),
+    async () => ({ ok: false, copied: false, snapshot: null, detail: t('캔버스 준비 중') }),
   )
   copyCaptureToClipboardFnRef.current = opts => runClipboardCapture({
     cropStageRect: opts?.cropStageRect,

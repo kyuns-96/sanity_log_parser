@@ -30,6 +30,7 @@ import { extractErrorMessage } from '@/lib/apiErrors'
 import { downloadBlob } from '@/lib/download'
 import { formatKoDateTime } from '@/lib/utils'
 import { Toast } from '@/components/ui/toast'
+import { Trans, useTranslation } from 'react-i18next'
 
 type InventoryUpload = {
   id: string
@@ -159,6 +160,7 @@ const formatBytes = (value?: number | null) => {
 }
 
 export default function VersionInventoryPage() {
+  const { t } = useTranslation()
   const { atlas, projects, projectId: selectedProjectId, setProjectId: setSelectedProjectId, project: currentProject } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
@@ -276,16 +278,16 @@ export default function VersionInventoryPage() {
     <main className="atlas-home">
       <section className="atlas-home-heading">
         <div className="flex flex-wrap items-baseline gap-3">
-          <h1>버전 · 자료 현황</h1>
+          <h1>{t('버전 · 자료 현황')}</h1>
           {data && (
             <span className="text-xs text-muted-foreground">
-              버전 <strong>{data.summary.total_versions}</strong> · PoR <strong>{data.summary.por_count}/{data.summary.total_blocks}</strong> · Sanity <strong>{data.summary.with_reports}</strong> · Area <strong>{data.summary.with_area}</strong> · Power <strong>{data.summary.with_power}</strong> · Timing <strong>{data.summary.with_timing ?? 0}</strong> · 물리 Step <strong>{data.summary.with_physical ?? 0}</strong>{data.summary.empty_versions > 0 ? <> · 빈 버전 <strong>{data.summary.empty_versions}</strong></> : null}
+              <Trans t={t} i18nKey="버전 <strong>{{totalVersions}}</strong> · PoR <strong2>{{porCount}}/{{totalBlocks}}</strong2> · Sanity <strong3>{{withReports}}</strong3> · Area <strong4>{{withArea}}</strong4> · Power <strong5>{{withPower}}</strong5> · Timing <strong6>{{withTiming}}</strong6> · 물리 Step <strong7>{{withPhysical}}</strong7><detail />" values={{ totalVersions: data.summary.total_versions, porCount: data.summary.por_count, totalBlocks: data.summary.total_blocks, withReports: data.summary.with_reports, withArea: data.summary.with_area, withPower: data.summary.with_power, withTiming: data.summary.with_timing ?? 0, withPhysical: data.summary.with_physical ?? 0 }} components={{ strong: <strong />, strong2: <strong />, strong3: <strong />, strong4: <strong />, strong5: <strong />, strong6: <strong />, strong7: <strong />, detail: <>{data.summary.empty_versions > 0 ? <> {t('· 빈 버전')} <strong>{data.summary.empty_versions}</strong></> : null}</> }} />
             </span>
           )}
         </div>
         <div className="atlas-actions">
           <button type="button" className="atlas-button secondary" disabled={loading} onClick={() => void loadInventory()}>
-            <RefreshCw size={15} />새로고침
+            <RefreshCw size={15} />{t('새로고침')}
           </button>
         </div>
       </section>
@@ -294,34 +296,34 @@ export default function VersionInventoryPage() {
       <Toast tone="error" message={data ? error : ''} onDismiss={() => setError('')} />
       <Toast message={notice} onDismiss={() => setNotice('')} />
 
-      <section className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2" aria-label="필터">
+      <section className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2" aria-label={t('필터')}>
         <select
-          aria-label="프로젝트"
+          aria-label={t('프로젝트')}
           className="studio-native-select"
           value={selectedProjectId}
           onChange={e => { setSelectedProjectId(e.target.value); setSelectedBlockId('') }}
         >
-          {!projects.length && <option value="">프로젝트 없음</option>}
+          {!projects.length && <option value="">{t('프로젝트 없음')}</option>}
           {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
         </select>
-        <select aria-label="블록" className="studio-native-select" value={selectedBlockId} onChange={e => setSelectedBlockId(e.target.value)}>
-          <option value="">전체 블록 ({blocks.length})</option>
+        <select aria-label={t('블록')} className="studio-native-select" value={selectedBlockId} onChange={e => setSelectedBlockId(e.target.value)}>
+          <option value="">{t('전체 블록 ({{blockCount}})', { blockCount: blocks.length })}</option>
           {blocks.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>
         <div className="relative min-w-[180px] flex-1">
           <Search size={14} className="pointer-events-none absolute left-2.5 top-2 text-muted-foreground" />
-          <Input className="h-8 pl-8 text-xs" placeholder="NET_VER / REV / ECO / 블록" value={search} onChange={e => setSearch(e.target.value)} />
+          <Input className="h-8 pl-8 text-xs" placeholder={t('NET_VER / REV / ECO / 블록')} value={search} onChange={e => setSearch(e.target.value)} />
         </div>
         <div className="flex flex-wrap gap-1">
           {([
-            ['all', '전체'],
+            ['all', t('전체')],
             ['por', 'PoR'],
             ['sanity', 'Sanity'],
             ['area', 'Area'],
             ['power', 'Power'],
             ['timing', 'Timing'],
             ['physical', 'Floorplan'],
-            ['empty', '빈 버전'],
+            ['empty', t('빈 버전')],
           ] as [StatusFilter, string][]).map(([key, label]) => (
             <Button key={key} size="sm" variant={statusFilter === key ? 'default' : 'outline'} onClick={() => setStatusFilter(key)}>
               {label}
@@ -332,26 +334,26 @@ export default function VersionInventoryPage() {
 
       <section className="overflow-x-auto rounded-lg border border-border bg-card">
         {loading && !data ? (
-          <p className="p-6 text-sm text-muted-foreground" role="status">버전 현황을 불러오고 있습니다…</p>
+          <p className="p-6 text-sm text-muted-foreground" role="status">{t('버전 현황을 불러오고 있습니다…')}</p>
         ) : !filtered.length ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
             <Layers3 className="mx-auto mb-2 opacity-50" size={24} />
-            조건에 맞는 버전이 없습니다.
+            {t('조건에 맞는 버전이 없습니다.')}
           </div>
         ) : (
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/40 text-muted-foreground">
                 <th className="w-8 px-3 py-2.5"></th>
-                <th className="px-3 py-2.5">블록</th>
+                <th className="px-3 py-2.5">{t('블록')}</th>
                 <th className="px-3 py-2.5">NET_VER · REVISION · ECO</th>
-                <th className="px-3 py-2.5">Sanity 보고서</th>
-                <th className="px-3 py-2.5">Area 기준</th>
-                <th className="px-3 py-2.5">Power 코너</th>
+                <th className="px-3 py-2.5">{t('Sanity 보고서')}</th>
+                <th className="px-3 py-2.5">{t('Area 기준')}</th>
+                <th className="px-3 py-2.5">{t('Power 코너')}</th>
                 <th className="px-3 py-2.5">Timing (STA)</th>
-                <th className="px-3 py-2.5">Floorplan (물리)</th>
-                <th className="px-3 py-2.5">최근 갱신</th>
-                <th className="px-3 py-2.5 text-right">빠른 이동</th>
+                <th className="px-3 py-2.5">{t('Floorplan (물리)')}</th>
+                <th className="px-3 py-2.5">{t('최근 갱신')}</th>
+                <th className="px-3 py-2.5 text-right">{t('빠른 이동')}</th>
               </tr>
             </thead>
             <tbody>
@@ -401,11 +403,11 @@ export default function VersionInventoryPage() {
                         {item.area_power.has_area ? (
                           <div className="flex flex-wrap items-center gap-1">
                             <Badge variant="outline">
-                              {latestAreaBase?.is_area_only ? '전용' : '기준'}
+                              {latestAreaBase?.is_area_only ? t('전용') : t('기준')}
                               {item.area_power.area_base_count > 1 ? ` ×${item.area_power.area_base_count}` : ''}
                             </Badge>
                             {latestAreaBase?.row_count != null && (
-                              <span className="text-[11px] text-muted-foreground">{latestAreaBase.row_count.toLocaleString()}행</span>
+                              <span className="text-[11px] text-muted-foreground">{t('{{count}}행', { count: latestAreaBase.row_count.toLocaleString() })}</span>
                             )}
                           </div>
                         ) : (
@@ -436,7 +438,7 @@ export default function VersionInventoryPage() {
                                   ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                                   : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                             }`}
-                            title={`Setup WNS ${item.timing.setup_wns_ps ?? '—'}ps / NVP ${item.timing.setup_nvp} · Hold WNS ${item.timing.hold_wns_ps ?? '—'}ps · DRV ${item.timing.drv_total_count}건`}
+                            title={t('Setup WNS {{setupWnsPs}}ps / NVP {{setupNvp}} · Hold WNS {{holdWnsPs}}ps · DRV {{count}}건', { setupWnsPs: item.timing.setup_wns_ps ?? '—', setupNvp: item.timing.setup_nvp, holdWnsPs: item.timing.hold_wns_ps ?? '—', count: item.timing.drv_total_count })}
                             onClick={() => void openScoped('timing', item)}
                           >
                             WNS {item.timing.setup_wns_ps != null ? `${item.timing.setup_wns_ps.toFixed(0)}ps` : '—'} · NVP {item.timing.setup_nvp}
@@ -465,7 +467,7 @@ export default function VersionInventoryPage() {
                                   key={st.fp_version_id}
                                   type="button"
                                   className={`cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition hover:brightness-95 ${verdictColor}`}
-                                  title={`${spec.label} (${spec.titleKo}) · 판정 ${st.overall_verdict}${st.has_cts_pack ? ' · CTS' : ''}${st.tool_name ? ` · ${st.tool_name.toUpperCase()}` : ''} — 클릭해 리뷰 열기`}
+                                  title={t('{{label}} ({{titleKo}}) · 판정 {{overallVerdict}}{{hasCtsPack}}{{toolName}} — 클릭해 리뷰 열기', { label: spec.label, titleKo: spec.titleKo, overallVerdict: st.overall_verdict, hasCtsPack: st.has_cts_pack ? ' · CTS' : '', toolName: st.tool_name ? ` · ${st.tool_name.toUpperCase()}` : '' })}
                                   onClick={() => void openScoped('floorplan', item, physSteps.length > 1 ? st.step : undefined)}
                                 >
                                   {badgeText}
@@ -480,10 +482,10 @@ export default function VersionInventoryPage() {
                       <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{formatTime(item.latest_activity_at)}</td>
                       <td className="px-3 py-2 text-right" onClick={e => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1">
-                          <Button size="sm" variant="ghost" onClick={() => void openScoped(logsPage, item)}>로그<ArrowRight size={12} /></Button>
-                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('area-power', item)}>비교<ArrowRight size={12} /></Button>}
-                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('timing', item)}>타이밍<ArrowRight size={12} /></Button>}
-                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('floorplan', item, latestPhysStep)}>물리<ArrowRight size={12} /></Button>}
+                          <Button size="sm" variant="ghost" onClick={() => void openScoped(logsPage, item)}>{t('로그')}<ArrowRight size={12} /></Button>
+                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('area-power', item)}>{t('비교')}<ArrowRight size={12} /></Button>}
+                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('timing', item)}>{t('타이밍')}<ArrowRight size={12} /></Button>}
+                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('floorplan', item, latestPhysStep)}>{t('물리')}<ArrowRight size={12} /></Button>}
                         </div>
                       </td>
                     </tr>
@@ -499,16 +501,16 @@ export default function VersionInventoryPage() {
                               <div className="flex flex-wrap items-center gap-2">
                                 {canWrite && !item.is_por && (
                                   <Button size="sm" variant="outline" onClick={() => setPorTarget(item)}>
-                                    <ShieldCheck size={14} />PoR 지정
+                                    <ShieldCheck size={14} />{t('PoR 지정')}
                                   </Button>
                                 )}
                                 {isSSO && canWrite && (
                                   <WorkspaceRemoval
                                     base={`/blocks/${item.block_id}/versions/${item.version_id}`}
                                     title={`${item.block_name} · ${item.net_ver} · ${item.revision}`}
-                                    kind="버전"
+                                    kind="version"
                                     onRemoved={() => {
-                                      setNotice(`버전 ${item.net_ver} · ${item.revision}을 삭제했습니다.`)
+                                      setNotice(t('버전 {{netVer}} · {{revision}}을 삭제했습니다.', { netVer: item.net_ver, revision: item.revision }))
                                       void atlas.reload()
                                       void loadInventory()
                                     }}
@@ -521,10 +523,10 @@ export default function VersionInventoryPage() {
                             <div className="grid items-start gap-3 lg:grid-cols-3">
                               <div className="rounded-md border border-border bg-background p-2.5">
                                 <div className="mb-1.5 flex items-center gap-1.5 font-medium">
-                                  <FileSpreadsheet size={14} />Area 기준 ({areaBaseUploads.length})
+                                  <FileSpreadsheet size={14} />{t('Area 기준 ({{areaBaseUploadCount}})', { areaBaseUploadCount: areaBaseUploads.length })}
                                 </div>
                                 {!areaBaseUploads.length ? (
-                                  <p className="text-xs text-muted-foreground">없음</p>
+                                  <p className="text-xs text-muted-foreground">{t('없음')}</p>
                                 ) : (
                                   <ul className="divide-y divide-border">
                                     {areaBaseUploads.map(u => (
@@ -532,20 +534,20 @@ export default function VersionInventoryPage() {
                                         <div>
                                           <div className="flex flex-wrap items-center gap-1.5">
                                             <strong>{u.execution_name || u.original_filename || u.id.slice(0, 8)}</strong>
-                                            <Badge variant="outline">{u.is_area_only ? '전용' : u.corner_label}</Badge>
+                                            <Badge variant="outline">{u.is_area_only ? t('전용') : u.corner_label}</Badge>
                                             {u.state !== 'ready' && <Badge variant="destructive">{u.state}</Badge>}
                                           </div>
                                           <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                            {u.row_count != null ? `${u.row_count.toLocaleString()}행 · ` : ''}
+                                            {u.row_count != null ? `${t('{{count}}행 ·', { count: u.row_count.toLocaleString() })} ` : ''}
                                             {formatBytes(u.compressed_byte_length)} · {formatTime(u.created_at)}
                                           </div>
                                         </div>
                                         <div className="flex items-center gap-1">
-                                          <Button size="sm" variant="ghost" aria-label="원본 gzip 다운로드" onClick={() => void downloadUpload(u)}>
+                                          <Button size="sm" variant="ghost" aria-label={t('원본 gzip 다운로드')} onClick={() => void downloadUpload(u)}>
                                             <Download size={14} />
                                           </Button>
                                           {canWrite && (
-                                            <Button size="sm" variant="ghost" aria-label="Area 기준 CSV 삭제" onClick={() => setDeletingUpload(u)}>
+                                            <Button size="sm" variant="ghost" aria-label={t('Area 기준 CSV 삭제')} onClick={() => setDeletingUpload(u)}>
                                               <Trash2 size={14} />
                                             </Button>
                                           )}
@@ -558,11 +560,11 @@ export default function VersionInventoryPage() {
 
                               <div className="rounded-md border border-border bg-background p-2.5">
                                 <div className="mb-1.5 flex items-center gap-1.5 font-medium">
-                                  <Zap size={14} />Power 레이어 ({powerLayerUploads.length})
+                                  <Zap size={14} />{t('Power 레이어 ({{powerLayerUploadCount}})', { powerLayerUploadCount: powerLayerUploads.length })}
                                 </div>
                                 {!powerLayerUploads.length ? (
                                   <p className="text-xs text-muted-foreground">
-                                    {powerCorners.length > 0 ? '기준 CSV에 포함됨' : '없음'}
+                                    {powerCorners.length > 0 ? t('기준 CSV에 포함됨') : t('없음')}
                                   </p>
                                 ) : (
                                   <ul className="divide-y divide-border">
@@ -575,16 +577,16 @@ export default function VersionInventoryPage() {
                                             {u.state !== 'ready' && <Badge variant="destructive">{u.state}</Badge>}
                                           </div>
                                           <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                            {u.row_count != null ? `${u.row_count.toLocaleString()}행 · ` : ''}
+                                            {u.row_count != null ? `${t('{{count}}행 ·', { count: u.row_count.toLocaleString() })} ` : ''}
                                             {formatBytes(u.compressed_byte_length)} · {formatTime(u.created_at)}
                                           </div>
                                         </div>
                                         <div className="flex items-center gap-1">
-                                          <Button size="sm" variant="ghost" aria-label="병합 CSV gzip 다운로드" onClick={() => void downloadUpload(u)}>
+                                          <Button size="sm" variant="ghost" aria-label={t('병합 CSV gzip 다운로드')} onClick={() => void downloadUpload(u)}>
                                             <Download size={14} />
                                           </Button>
                                           {canWrite && (
-                                            <Button size="sm" variant="ghost" aria-label="Power 레이어 CSV 삭제" onClick={() => setDeletingUpload(u)}>
+                                            <Button size="sm" variant="ghost" aria-label={t('Power 레이어 CSV 삭제')} onClick={() => setDeletingUpload(u)}>
                                               <Trash2 size={14} />
                                             </Button>
                                           )}
@@ -597,14 +599,14 @@ export default function VersionInventoryPage() {
 
                               <div className="rounded-md border border-border bg-background p-2.5">
                                 <div className="mb-1.5 flex items-center gap-1.5 font-medium">
-                                  <FileText size={14} />Sanity 보고서 ({item.sanity.total})
+                                  <FileText size={14} />{t('Sanity 보고서 ({{total}})', { total: item.sanity.total })}
                                 </div>
                                 {reportState?.loading ? (
-                                  <p className="text-xs text-muted-foreground">불러오는 중…</p>
+                                  <p className="text-xs text-muted-foreground">{t('불러오는 중…')}</p>
                                 ) : reportState?.error ? (
                                   <p className="text-xs text-destructive">{reportState.error}</p>
                                 ) : !(reportState?.items.length) ? (
-                                  <p className="text-xs text-muted-foreground">없음</p>
+                                  <p className="text-xs text-muted-foreground">{t('없음')}</p>
                                 ) : (
                                   <ul className="divide-y divide-border">
                                     {reportState.items.map(r => {
@@ -618,7 +620,7 @@ export default function VersionInventoryPage() {
                                             {r.check_status && <Badge variant={r.check_status === 'FAIL' ? 'destructive' : 'outline'}>{r.check_status}</Badge>}
                                           </div>
                                           <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                            {itemMeta.domainLabel}{r.record_count != null ? ` · 로그 ${r.record_count.toLocaleString()}건` : ''}{r.eco ? ` · ECO ${r.eco}` : ''}
+                                            {itemMeta.domainLabel}{r.record_count != null ? ` ${t('· 로그 {{count}}건', { count: r.record_count.toLocaleString() })}` : ''}{r.eco ? ` · ECO ${r.eco}` : ''}
                                           </div>
                                         </div>
                                         <div className="flex items-center gap-1.5">
@@ -640,16 +642,16 @@ export default function VersionInventoryPage() {
                                                 void navigate(atlas.href(`/?${params}`), auth.session?.user_id)
                                               }}
                                             >
-                                              Sanity 검토<ArrowRight size={13} />
+                                              {t('Sanity 검토')}<ArrowRight size={13} />
                                             </Button>
                                           )}
                                           {isSSO && canWrite && (
                                             <WorkspaceRemoval
                                               base={`/blocks/${item.block_id}/versions/${item.version_id}/reports/${r.id}`}
                                               title={r.item_id ? itemMeta.title : r.id}
-                                              kind="보고서"
+                                              kind="report"
                                               onRemoved={() => {
-                                                setNotice(`보고서 ${r.item_id ? itemMeta.title : r.id}을 삭제했습니다.`)
+                                                setNotice(t('보고서 {{title}}을 삭제했습니다.', { title: r.item_id ? itemMeta.title : r.id }))
                                                 void loadReportsForVersion(item)
                                                 void loadInventory()
                                               }}
@@ -683,7 +685,7 @@ export default function VersionInventoryPage() {
           onClose={() => setDeletingUpload(null)}
           onDeleted={async () => {
             setDeletingUpload(null)
-            setNotice(`CSV ‘${deletingUpload.execution_name || deletingUpload.original_filename || deletingUpload.id}’을 삭제했습니다.`)
+            setNotice(t('CSV ‘{{executionName}}’을 삭제했습니다.', { executionName: deletingUpload.execution_name || deletingUpload.original_filename || deletingUpload.id }))
             await loadInventory()
           }}
         />
@@ -697,7 +699,7 @@ export default function VersionInventoryPage() {
           onClose={() => setPorTarget(null)}
           onAssigned={async () => {
             setPorTarget(null)
-            setNotice(`${porTarget.block_name}의 PoR을 ${porTarget.net_ver} · ${porTarget.revision}로 지정했습니다.`)
+            setNotice(t('{{blockName}}의 PoR을 {{netVer}} · {{revision}}로 지정했습니다.', { blockName: porTarget.block_name, netVer: porTarget.net_ver, revision: porTarget.revision }))
             await atlas.reload()
             await loadInventory()
           }}
@@ -713,6 +715,7 @@ function CsvDeleteDialog({ upload, api, onClose, onDeleted }: {
   onClose: () => void
   onDeleted: () => Promise<void>
 }) {
+  const { t } = useTranslation()
   const [preview, setPreview] = useState<UploadDeletePreview | null>(null)
   const [loading, setLoading] = useState(true)
   const [force, setForce] = useState(false)
@@ -748,31 +751,31 @@ function CsvDeleteDialog({ upload, api, onClose, onDeleted }: {
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>CSV 삭제 · {upload.execution_name || upload.original_filename || upload.id.slice(0, 8)}</DialogTitle>
-          <DialogDescription>Corner: {upload.corner_label}{upload.is_power_layer ? ' · Power 레이어' : ''}</DialogDescription>
+          <DialogTitle>{t('CSV 삭제 · {{label}}', { label: upload.execution_name || upload.original_filename || upload.id.slice(0, 8) })}</DialogTitle>
+          <DialogDescription>Corner: {upload.corner_label}{upload.is_power_layer ? ` ${t('· Power 레이어')}` : ''}</DialogDescription>
         </DialogHeader>
         {error && <p className="am-error" role="alert">{error}</p>}
         {loading || !preview ? (
-          <p className="text-xs text-muted-foreground">연관 데이터를 확인하고 있습니다…</p>
+          <p className="text-xs text-muted-foreground">{t('연관 데이터를 확인하고 있습니다…')}</p>
         ) : (
           <div className="space-y-3 text-xs">
             <div className="rounded-md border border-border bg-muted/30 p-3">
-              <div>연관 Power 레이어: <strong>{preview.counts.dependent_power_layers}건</strong> · 동일 snapshot 형제: <strong>{preview.counts.snapshot_siblings}건</strong></div>
-              <div>연관 비교 결과: <strong>{preview.counts.comparisons}건</strong> · 추적 레코드: <strong>{preview.counts.tracking_records}건</strong></div>
+              <div><Trans t={t} i18nKey="연관 Power 레이어: <strong>{{dependentPowerLayers}}건</strong> · 동일 snapshot 형제: <strong2>{{snapshotSiblings}}건</strong2>" values={{ dependentPowerLayers: preview.counts.dependent_power_layers, snapshotSiblings: preview.counts.snapshot_siblings }} components={{ strong: <strong />, strong2: <strong /> }} /></div>
+              <div>{t('연관 비교 결과:')} <strong>{t('{{count}}건', { count: preview.counts.comparisons })}</strong> {t('· 추적 레코드:')} <strong>{t('{{count}}건', { count: preview.counts.tracking_records })}</strong></div>
             </div>
-            {!preview.delete_available && <p className="text-destructive">DB 계정에 DELETE 권한이 없어 삭제할 수 없습니다.</p>}
+            {!preview.delete_available && <p className="text-destructive">{t('DB 계정에 DELETE 권한이 없어 삭제할 수 없습니다.')}</p>}
             {preview.delete_available && !preview.is_standalone_unused && (
               <label className="flex cursor-pointer items-center gap-2 text-destructive">
                 <input type="checkbox" checked={force} disabled={busy} onChange={e => setForce(e.target.checked)} />
-                <strong>연관 Power 레이어·비교 결과까지 함께 영구 삭제</strong>
+                <strong>{t('연관 Power 레이어·비교 결과까지 함께 영구 삭제')}</strong>
               </label>
             )}
           </div>
         )}
         <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onClose}>취소</Button>
+          <Button variant="outline" disabled={busy} onClick={onClose}>{t('취소')}</Button>
           <Button variant="destructive" disabled={busy || !canSubmit} onClick={() => void confirmDelete()}>
-            <StableLabel reserve="연관 데이터 포함 삭제">{busy ? '삭제 중…' : preview && !preview.is_standalone_unused ? '연관 데이터 포함 삭제' : 'CSV 삭제'}</StableLabel>
+            <StableLabel reserve={t('연관 데이터 포함 삭제')}>{busy ? t('삭제 중…') : preview && !preview.is_standalone_unused ? t('연관 데이터 포함 삭제') : t('CSV 삭제')}</StableLabel>
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -787,6 +790,7 @@ function QuickPorDialog({ projectId, item, api, onClose, onAssigned }: {
   onClose: () => void
   onAssigned: () => Promise<void>
 }) {
+  const { t } = useTranslation()
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -816,18 +820,18 @@ function QuickPorDialog({ projectId, item, api, onClose, onAssigned }: {
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>PoR 지정 · {item.block_name}</DialogTitle>
-          <DialogDescription>{item.net_ver} · {item.revision} ({item.layout})을 이 블록의 PoR로 지정합니다.</DialogDescription>
+          <DialogTitle>{t('PoR 지정 · {{blockName}}', { blockName: item.block_name })}</DialogTitle>
+          <DialogDescription>{t('{{netVer}} · {{revision}} ({{layout}})을 이 블록의 PoR로 지정합니다.', { netVer: item.net_ver, revision: item.revision, layout: item.layout })}</DialogDescription>
         </DialogHeader>
         <form className="am-form am-dialog-form" onSubmit={submit}>
           {error && <p className="am-error" role="alert">{error}</p>}
           <label>
-            지정 사유
+            {t('지정 사유')}
             <Textarea value={reason} required rows={2} maxLength={500} disabled={busy} onChange={e => setReason(e.target.value)} />
           </label>
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>취소</Button>
-            <Button type="submit" disabled={busy || !reason.trim()}><StableLabel reserve="PoR 지정 확정">{busy ? '저장 중…' : 'PoR 지정 확정'}</StableLabel></Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{t('취소')}</Button>
+            <Button type="submit" disabled={busy || !reason.trim()}><StableLabel reserve={t('PoR 지정 확정')}>{busy ? t('저장 중…') : t('PoR 지정 확정')}</StableLabel></Button>
           </DialogFooter>
         </form>
       </DialogContent>

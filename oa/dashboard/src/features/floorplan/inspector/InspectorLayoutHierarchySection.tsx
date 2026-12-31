@@ -14,6 +14,8 @@ import {
 } from '../pmkPack'
 import { fmtAreaUm2, HierPathText, KIND_LABELS, SelectedModulesPaintBar } from './InspectorPrimitives'
 import type { FloorplanInspectorProps, OpenCopyMenuFn, SandboxEvaluation } from './inspectorTypes'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/lib/i18n'
 
 export function InspectorLayoutHierarchySection({
   inspectorProps,
@@ -56,6 +58,7 @@ export function InspectorLayoutHierarchySection({
   onHandoffQueryToCellSearch: (rawQuery: string) => void
   openCopyMenu: OpenCopyMenuFn
 }) {
+  const { t } = useTranslation()
   const {
     scene,
     isTop,
@@ -352,11 +355,11 @@ export function InspectorLayoutHierarchySection({
         <h4>
           {!isTop ? (
             <>
-              Instance · Module 선택 및 색칠
+              {t('Instance · Module 선택 및 색칠')}
             </>
           ) : (
             <>
-              Instance별 물리 위치 확인 (PMK · Low-Power)
+              {t('Instance별 물리 위치 확인 (PMK · Low-Power)')}
               {pmkPackSummary && <span className="fp-mod-count">{pmkPackSummary.cell_count.toLocaleString()}</span>}
             </>
           )}
@@ -374,26 +377,26 @@ export function InspectorLayoutHierarchySection({
                       onModuleLayersChange(res.nextLayers)
                       onSelectedModulesChange(res.nextSelected)
                     }}
-                    title="모든 1단계 Module을 서로 다른 색과 라벨로 한꺼번에 표시합니다"
+                    title={t('모든 1단계 Module을 서로 다른 색과 라벨로 한꺼번에 표시합니다')}
                   >
-                    최상위 전체 색칠
+                    {t('최상위 전체 색칠')}
                   </button>
               ) : cellPackStore && onToggleAllInstances ? (
-                <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제">
-                  전체 색칠
+                <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title={t('모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제')}>
+                  {t('전체 색칠')}
                 </button>
               ) : null}
               <button
                 type="button"
                 className="fp-link-btn"
                 disabled={!moduleLayers.length}
-                title={moduleLayers.length ? `색칠한 모듈 ${moduleLayers.length}개를 모두 해제합니다` : undefined}
+                title={moduleLayers.length ? t('색칠한 모듈 {{count}}개를 모두 해제합니다', { count: moduleLayers.length }) : undefined}
                 onClick={() => {
                   onClearModuleLayers()
                   onInspectInstanceUtil?.(null)
                 }}
               >
-                모두 해제
+                {t('모두 해제')}
               </button>
             </>
           ) : (
@@ -404,7 +407,7 @@ export function InspectorLayoutHierarchySection({
                   className="fp-link-btn"
                   onClick={() => onPmkViewChange({ ...pmkState, types: [] })}
                 >
-                  전체 타입
+                  {t('전체 타입')}
                 </button>
               )}
               {onPmkViewChange && (
@@ -414,7 +417,7 @@ export function InspectorLayoutHierarchySection({
                   aria-pressed={pmkState.enabled}
                   onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
                 >
-                  <StableLabel reserve="표시 중">{pmkState.enabled ? '표시 중' : '표시'}</StableLabel>
+                  <StableLabel reserve={t('표시 중')}>{pmkState.enabled ? t('표시 중') : t('표시')}</StableLabel>
                 </button>
               )}
             </>
@@ -435,21 +438,21 @@ export function InspectorLayoutHierarchySection({
             const combCnt = Math.max(0, totalCnt - ffCnt - latCnt - clkCnt)
             const stdCnt = totals?.std_count ?? Math.max(0, totalCnt - ffCnt - latCnt)
             return (
-              <div className="fp-cell-kind-bar" role="group" aria-label="Cell 종류 필터">
+              <div className="fp-cell-kind-bar" role="group" aria-label={t('Cell 종류 필터')}>
                 <button
                   type="button"
                   className={`fp-cell-kind-chip${cellKindFilter === 'all' ? ' is-active' : ''}`}
                   aria-pressed={cellKindFilter === 'all'}
                   onClick={() => onCellKindFilterChange('all')}
                 >
-                  전체 <b>{totalCnt.toLocaleString()}</b>
+                  {t('전체')} <b>{totalCnt.toLocaleString()}</b>
                 </button>
                 {hasClockAttr ? (
                   <button
                     type="button"
                     className={`fp-cell-kind-chip is-std${cellKindFilter === 'comb' ? ' is-active' : ''}`}
                     aria-pressed={cellKindFilter === 'comb'}
-                    title="순수 조합 로직 셀 (Clock · FF · Latch 제외)"
+                    title={t('순수 조합 로직 셀 (Clock · FF · Latch 제외)')}
                     onClick={() => onCellKindFilterChange('comb')}
                   >
                     Combi <b>{combCnt.toLocaleString()}</b>
@@ -461,7 +464,7 @@ export function InspectorLayoutHierarchySection({
                     aria-pressed={cellKindFilter === 'std'}
                     onClick={() => onCellKindFilterChange('std')}
                   >
-                    일반 <b>{stdCnt.toLocaleString()}</b>
+                    {t('일반')} <b>{stdCnt.toLocaleString()}</b>
                   </button>
                 )}
                 <button
@@ -484,7 +487,7 @@ export function InspectorLayoutHierarchySection({
                   type="button"
                   className={`fp-cell-kind-chip is-seq${cellKindFilter === 'seq' ? ' is-active' : ''}`}
                   aria-pressed={cellKindFilter === 'seq'}
-                  title="Sequential 전체 (FF + Latch)"
+                  title={t('Sequential 전체 (FF + Latch)')}
                   onClick={() => onCellKindFilterChange('seq')}
                 >
                   FF+LAT <b>{(ffCnt + latCnt).toLocaleString()}</b>
@@ -494,7 +497,7 @@ export function InspectorLayoutHierarchySection({
                     type="button"
                     className={`fp-cell-kind-chip${cellKindFilter === 'clk' ? ' is-active' : ''}`}
                     aria-pressed={cellKindFilter === 'clk'}
-                    title="Clock 버퍼·인버터·ICG 셀"
+                    title={t('Clock 버퍼·인버터·ICG 셀')}
                     onClick={() => onCellKindFilterChange('clk')}
                   >
                     Clock{clkCnt > 0 ? <> <b>{clkCnt.toLocaleString()}</b></> : null}
@@ -507,7 +510,7 @@ export function InspectorLayoutHierarchySection({
           <input
             type="search"
             className="fp-macro-search"
-            placeholder="Module · Instance 계층 검색… (* 와일드카드)"
+            placeholder={t('Module · Instance 계층 검색… (* 와일드카드)')}
             value={treeQuery}
             onChange={e => onTreeQueryChange(e.target.value)}
           />
@@ -519,15 +522,14 @@ export function InspectorLayoutHierarchySection({
                 const shown = matchedTreeSearch.items.slice(0, treeSearchLimit)
                 const totalHits = matchedTreeSearch.totalMatches
                 const depthCaption = matchedTreeSearch.isFullTree && fullHierTree
-                  ? `전체 계층(최대 depth ${fullHierTree.maxDepth})`
-                  : `상위 계층(depth ≤ ${cellPackStore.index.hier_depth})`
+                  ? t('전체 계층(최대 depth {{maxDepth}})', { maxDepth: fullHierTree.maxDepth })
+                  : t('상위 계층(depth ≤ {{hierDepth}})', { hierDepth: cellPackStore.index.hier_depth })
                 return (
                   <>
                     {totalHits > 0 ? (
                       <div className="fp-tree-search-bar">
                         <small className="fp-muted-note">
-                          {depthCaption} {totalHits.toLocaleString()}건 일치
-                          {totalHits > shown.length ? ` · 상위 ${shown.length}건 표시` : ''}
+                          {t('{{depthCaption}} {{count}}건 일치{{shownCount}}', { depthCaption, count: totalHits.toLocaleString(), shownCount: totalHits > shown.length ? ` ${t('· 상위 {{count}}건 표시', { count: shown.length })}` : '' })}
                         </small>
                         {onModuleLayersChange && onSelectedModulesChange && (
                           <button
@@ -539,13 +541,13 @@ export function InspectorLayoutHierarchySection({
                               onSelectedModulesChange(res.nextSelected)
                             }}
                           >
-                            일치 {Math.min(64, matchedTreeSearch.items.length)}개 색칠
+                            {t('일치 {{count}}개 색칠', { count: Math.min(64, matchedTreeSearch.items.length) })}
                           </button>
                         )}
                       </div>
                     ) : (
                       <small className="text-muted-foreground">
-                        {depthCaption}에 일치하는 모듈이 없습니다.
+                        {t('{{depthCaption}}에 일치하는 모듈이 없습니다.', { depthCaption })}
                       </small>
                     )}
                     {shown.map(item => {
@@ -576,7 +578,7 @@ export function InspectorLayoutHierarchySection({
                               type="button"
                               role="checkbox"
                               aria-checked={isSel}
-                              aria-label={`${item.name} 다중 선택`}
+                              aria-label={t('{{name}} 다중 선택', { name: item.name })}
                               className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                               onClick={e => {
                                 e.stopPropagation()
@@ -591,7 +593,7 @@ export function InspectorLayoutHierarchySection({
                             aria-pressed={isSel}
                             className="fp-tree-btn"
                             onClick={e => handleToggleModuleSelection(item.path, e.altKey)}
-                            title={`${item.path} (${metaStr}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                            title={t('{{path}} ({{metaStr}}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { path: item.path, metaStr })}
                           >
                             <span className="fp-mod-name">
                               {layer && (
@@ -605,8 +607,8 @@ export function InspectorLayoutHierarchySection({
                             <button
                               type="button"
                               className="fp-tree-unpaint-btn"
-                              aria-label={`${item.name} 색칠 지우기`}
-                              title="이 모듈 색칠 지우기"
+                              aria-label={t('{{name}} 색칠 지우기', { name: item.name })}
+                              title={t('이 모듈 색칠 지우기')}
                               onClick={e => {
                                 e.stopPropagation()
                                 onModuleLayersChange(unpaintModulePaths(moduleLayers, [item.path]))
@@ -621,8 +623,8 @@ export function InspectorLayoutHierarchySection({
                           <button
                             type="button"
                             className="fp-tree-util-btn"
-                            aria-label={`${item.name} 위치 확대`}
-                            title={`${item.path} 영역으로 도면 확대`}
+                            aria-label={t('{{name}} 위치 확대', { name: item.name })}
+                            title={t('{{path}} 영역으로 도면 확대', { path: item.path })}
                             onClick={e => {
                               e.stopPropagation()
                               focusTreeModuleOnCanvas(item.path)
@@ -635,8 +637,8 @@ export function InspectorLayoutHierarchySection({
                               type="button"
                               className={`fp-tree-util-btn${instanceUtilPath === item.path ? ' is-active' : ''}`}
                               aria-pressed={instanceUtilPath === item.path}
-                              aria-label={`${item.name} 영역 STD Utilization 분석`}
-                              title={`${item.path} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)`}
+                              aria-label={t('{{name}} 영역 STD Utilization 분석', { name: item.name })}
+                              title={t('{{path}} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)', { path: item.path })}
                               onClick={e => {
                                 e.stopPropagation()
                                 onInspectInstanceUtil(instanceUtilPath === item.path ? null : item.path)
@@ -655,20 +657,20 @@ export function InspectorLayoutHierarchySection({
                         style={{ padding: '4px 6px', justifyContent: 'center' }}
                         onClick={() => onTreeSearchLimitChange(n => n + 100)}
                       >
-                        + {Math.min(100, totalHits - shown.length)}개 더 보기 ({shown.length}/{totalHits.toLocaleString()})
+                        {t('+ {{count}}개 더 보기 ({{searchRowLimit}}/{{matchedInstanceCount}})', { count: Math.min(100, totalHits - shown.length), searchRowLimit: shown.length, matchedInstanceCount: totalHits.toLocaleString() })}
                       </button>
                     )}
                     {treeMatchedMacros.length > 0 && (
                       <>
                         <div className="fp-cell-search-subhead">
-                          <span>Hard Macro 일치 ({treeMatchedMacros.length}{treeMatchedMacros.length >= 8 ? '+' : ''})</span>
+                          <span>{t('Hard Macro 일치 ({{treeMatchedMacroCount}}{{treeMatchedMacroCount2}})', { treeMatchedMacroCount: treeMatchedMacros.length, treeMatchedMacroCount2: treeMatchedMacros.length >= 8 ? '+' : '' })}</span>
                         </div>
                         {treeMatchedMacros.map(m => (
                           <button
                             key={`tm-${m.inst_name}`}
                             type="button"
                             className={`fp-list-row fp-macro-list-row${(selectedInst === m.inst_name || selectedSet.has(m.inst_name)) ? ' is-selected' : ''}`}
-                            title={`${m.inst_name}\nMaster: ${m.master}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택 · 우클릭: 경로·이름 복사`}
+                            title={t('{{instName}}\nMaster: {{master}}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택 · 우클릭: 경로·이름 복사', { instName: m.inst_name, master: m.master })}
                             onClick={e => focusMacroOnCanvas(m, e.shiftKey || e.ctrlKey || e.metaKey)}
                             onContextMenu={e =>
                               openCopyMenu(e, {
@@ -698,7 +700,7 @@ export function InspectorLayoutHierarchySection({
                       >
                         <span>
                           <Search size={11} aria-hidden="true" style={{ display: 'inline', marginRight: 4, verticalAlign: '-1px' }} />
-                          개별 Cell · 깊은 계층에서 “{trimmedTreeQ}” 전체 검색
+                          {t('개별 Cell · 깊은 계층에서 “{{trimmedTreeQ}}” 전체 검색', { trimmedTreeQ })}
                         </span>
                         <ChevronRight size={13} aria-hidden="true" />
                       </button>
@@ -726,7 +728,7 @@ export function InspectorLayoutHierarchySection({
                             }))
                           }
                         >
-                          + {Math.min(100, kidIds.length - visible.length)}개 하위 Instance 더 보기 ({visible.length}/{kidIds.length.toLocaleString()})
+                          {t('+ {{count}}개 하위 Instance 더 보기 ({{visibleCount}}/{{kidIdCount}})', { count: Math.min(100, kidIds.length - visible.length), visibleCount: visible.length, kidIdCount: kidIds.length.toLocaleString() })}
                         </button>
                       )}
                     </>
@@ -772,7 +774,7 @@ export function InspectorLayoutHierarchySection({
                           <button
                             type="button"
                             className="fp-tree-chevron"
-                            aria-label={isExpanded ? `${name} 접기` : `${name} 펼치기`}
+                            aria-label={isExpanded ? t('{{name}} 접기', { name }) : t('{{name}} 펼치기', { name })}
                             onClick={() => onExpandedNodesChange(prev => {
                               const next = new Set(prev)
                               if (next.has(path)) next.delete(path)
@@ -790,7 +792,7 @@ export function InspectorLayoutHierarchySection({
                             type="button"
                             role="checkbox"
                             aria-checked={isSel}
-                            aria-label={`${name} 다중 선택`}
+                            aria-label={t('{{name}} 다중 선택', { name })}
                             className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                             onClick={e => {
                               e.stopPropagation()
@@ -805,7 +807,7 @@ export function InspectorLayoutHierarchySection({
                           aria-pressed={isSel}
                           className="fp-tree-btn"
                           onClick={e => handleToggleModuleSelection(path, e.altKey)}
-                          title={`${path} (${cellCount.toLocaleString()} cells${cpEntry ? ` · ${fmtAreaUm2(cpEntry.subtreeAreaUm2)}` : ''}${ffCount > 0 ? ` · FF ${ffCount.toLocaleString()}` : ''}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                          title={t('{{path}} ({{cellCount}} cells{{subtreeAreaUm2}}{{ffCount}}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { path, cellCount: cellCount.toLocaleString(), subtreeAreaUm2: cpEntry ? ` · ${fmtAreaUm2(cpEntry.subtreeAreaUm2)}` : '', ffCount: ffCount > 0 ? ` · FF ${ffCount.toLocaleString()}` : '' })}
                         >
                           <span className="fp-mod-name">
                             {layer && (
@@ -819,8 +821,8 @@ export function InspectorLayoutHierarchySection({
                           <button
                             type="button"
                             className="fp-tree-unpaint-btn"
-                            aria-label={`${name} 색칠 지우기`}
-                            title="이 모듈 색칠 지우기"
+                            aria-label={t('{{name}} 색칠 지우기', { name })}
+                            title={t('이 모듈 색칠 지우기')}
                             onClick={e => {
                               e.stopPropagation()
                               onModuleLayersChange(unpaintModulePaths(moduleLayers, [path]))
@@ -835,8 +837,8 @@ export function InspectorLayoutHierarchySection({
                         <button
                           type="button"
                           className="fp-tree-util-btn"
-                          aria-label={`${name} 위치 확대`}
-                          title={`${path} 영역으로 도면 확대`}
+                          aria-label={t('{{name}} 위치 확대', { name })}
+                          title={t('{{path}} 영역으로 도면 확대', { path })}
                           onClick={e => {
                             e.stopPropagation()
                             focusTreeModuleOnCanvas(path)
@@ -849,8 +851,8 @@ export function InspectorLayoutHierarchySection({
                             type="button"
                             className={`fp-tree-util-btn${instanceUtilPath === path ? ' is-active' : ''}`}
                             aria-pressed={instanceUtilPath === path}
-                            aria-label={`${name} 영역 STD Utilization 분석`}
-                            title={`${path} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)`}
+                            aria-label={t('{{name}} 영역 STD Utilization 분석', { name })}
+                            title={t('{{path}} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)', { path })}
                             onClick={e => {
                               e.stopPropagation()
                               onInspectInstanceUtil(instanceUtilPath === path ? null : path)
@@ -885,7 +887,7 @@ export function InspectorLayoutHierarchySection({
                           }))
                         }
                       >
-                        + {Math.min(100, kids.length - visible.length)}개 하위 Instance 더 보기 ({visible.length}/{kids.length.toLocaleString()})
+                        {t('+ {{count}}개 하위 Instance 더 보기 ({{visibleCount}}/{{kidIdCount}})', { count: Math.min(100, kids.length - visible.length), visibleCount: visible.length, kidIdCount: kids.length.toLocaleString() })}
                       </button>
                     )}
                   </>
@@ -919,7 +921,7 @@ export function InspectorLayoutHierarchySection({
                         <button
                           type="button"
                           className="fp-tree-chevron"
-                          aria-label={isExpanded ? `${t.node.name} 접기` : `${t.node.name} 펼치기`}
+                          aria-label={isExpanded ? i18n.t('{{name}} 접기', { name: t.node.name }) : i18n.t('{{name}} 펼치기', { name: t.node.name })}
                           onClick={() => onExpandedNodesChange(prev => {
                             const next = new Set(prev)
                             if (next.has(t.node.path)) next.delete(t.node.path)
@@ -937,7 +939,7 @@ export function InspectorLayoutHierarchySection({
                           type="button"
                           role="checkbox"
                           aria-checked={isSel}
-                          aria-label={`${t.node.name} 다중 선택`}
+                          aria-label={i18n.t('{{name}} 다중 선택', { name: t.node.name })}
                           className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                           onClick={e => {
                             e.stopPropagation()
@@ -952,7 +954,7 @@ export function InspectorLayoutHierarchySection({
                         aria-pressed={isSel}
                         className="fp-tree-btn"
                         onClick={e => handleToggleModuleSelection(t.node.path, e.altKey)}
-                        title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtAreaUm2(t.subtreeAreaUm2)}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                        title={i18n.t('{{path}} ({{subtreeCellCount}} cells · {{subtreeAreaUm2}}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { path: t.node.path, subtreeCellCount: t.subtreeCellCount.toLocaleString(), subtreeAreaUm2: fmtAreaUm2(t.subtreeAreaUm2) })}
                       >
                         <span className="fp-mod-name">
                           {layer && (
@@ -966,8 +968,8 @@ export function InspectorLayoutHierarchySection({
                         <button
                           type="button"
                           className="fp-tree-unpaint-btn"
-                          aria-label={`${t.node.name} 색칠 지우기`}
-                          title="이 모듈 색칠 지우기"
+                          aria-label={i18n.t('{{name}} 색칠 지우기', { name: t.node.name })}
+                          title={i18n.t('이 모듈 색칠 지우기')}
                           onClick={e => {
                             e.stopPropagation()
                             onModuleLayersChange(unpaintModulePaths(moduleLayers, [t.node.path]))
@@ -984,8 +986,8 @@ export function InspectorLayoutHierarchySection({
                           type="button"
                           className={`fp-tree-util-btn${instanceUtilPath === t.node.path ? ' is-active' : ''}`}
                           aria-pressed={instanceUtilPath === t.node.path}
-                          aria-label={`${t.node.name} 영역 STD Utilization 분석`}
-                          title={`${t.node.path} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)`}
+                          aria-label={i18n.t('{{name}} 영역 STD Utilization 분석', { name: t.node.name })}
+                          title={i18n.t('{{path}} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)', { path: t.node.path })}
                           onClick={e => {
                             e.stopPropagation()
                             onInspectInstanceUtil(instanceUtilPath === t.node.path ? null : t.node.path)
@@ -1001,7 +1003,7 @@ export function InspectorLayoutHierarchySection({
               }
               return cellPackStore.treeRoots.length
                 ? renderChildren('__root__', cellPackStore.treeRoots)
-                : <small className="text-muted-foreground">일치하는 계층이 없습니다.</small>
+                : <small className="text-muted-foreground">{t('일치하는 계층이 없습니다.')}</small>
             })()}
           </div>
           {selectedModules.length > 0 && onModuleLayersChange && (
@@ -1019,7 +1021,7 @@ export function InspectorLayoutHierarchySection({
       ) : cellPackLoading ? (
         <div className="fp-inline-loading" role="status">
           <LoaderCircle size={14} className="spin" aria-hidden="true" />
-          <span>Std-Cell 계층 데이터를 DB에서 불러오는 중…</span>
+          <span>{t('Std-Cell 계층 데이터를 DB에서 불러오는 중…')}</span>
         </div>
       ) : (
         <>
@@ -1047,7 +1049,7 @@ export function InspectorLayoutHierarchySection({
                     className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                     style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
                     onClick={e => handleToggleModuleSelection(mr.hier_path, e.altKey)}
-                    title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                    title={t('{{hierPath}}\n{{cellCount}} cells · {{areaText}} µm² · 중심 ({{value}}, {{value2}}) µm — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사', { hierPath: mr.hier_path, cellCount: mr.cell_count.toLocaleString(), areaText, value: mr.cx, value2: mr.cy })}
                   >
                     <span className="fp-macro-row-top">
                       {layer && (
@@ -1065,8 +1067,8 @@ export function InspectorLayoutHierarchySection({
                       type="button"
                       className={`fp-tree-util-btn${instanceUtilPath === mr.hier_path ? ' is-active' : ''}`}
                       aria-pressed={instanceUtilPath === mr.hier_path}
-                      aria-label={`${mr.hier_path} 영역 STD Utilization 분석`}
-                      title={`${mr.hier_path} 영역의 STD Utilization 분석`}
+                      aria-label={t('{{name}} 영역 STD Utilization 분석', { name: mr.hier_path })}
+                      title={t('{{hierPath}} 영역의 STD Utilization 분석', { hierPath: mr.hier_path })}
                       onClick={() => onInspectInstanceUtil(instanceUtilPath === mr.hier_path ? null : mr.hier_path)}
                     >
                       <Gauge size={12} aria-hidden="true" />
@@ -1082,10 +1084,10 @@ export function InspectorLayoutHierarchySection({
                 style={{ padding: '4px 6px', justifyContent: 'center' }}
                 onClick={() => onTreeSearchLimitChange(n => n + 100)}
               >
-                + {Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit)}개 더 보기 ({treeSearchLimit}/{(scene?.module_regions.length || 0).toLocaleString()})
+                {t('+ {{count}}개 더 보기 ({{searchRowLimit}}/{{matchedInstanceCount}})', { count: Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit), searchRowLimit: treeSearchLimit, matchedInstanceCount: (scene?.module_regions.length || 0).toLocaleString() })}
               </button>
             )}
-            {!(scene?.module_regions.length) && <small className="text-muted-foreground">모듈 영역 요약이 없습니다.</small>}
+            {!(scene?.module_regions.length) && <small className="text-muted-foreground">{t('모듈 영역 요약이 없습니다.')}</small>}
           </div>
           {selectedModules.length > 0 && onModuleLayersChange && (
             <SelectedModulesPaintBar
@@ -1120,7 +1122,7 @@ export function InspectorLayoutHierarchySection({
       )}
 
       {hasPmk && pmkPackSummary && onPmkViewChange && (
-        <div className={`fp-pmk-subsection${!isTop ? ' has-divider' : ''}`} aria-label="PMK Low-Power 셀 오버레이">
+        <div className={`fp-pmk-subsection${!isTop ? ' has-divider' : ''}`} aria-label={t('PMK Low-Power 셀 오버레이')}>
           {!isTop && (
             <div className="fp-pmk-subhead">
               <span className="fp-pmk-subtitle">
@@ -1134,7 +1136,7 @@ export function InspectorLayoutHierarchySection({
                     className="fp-link-btn"
                     onClick={() => onPmkViewChange({ ...pmkState, types: [] })}
                   >
-                    전체 타입
+                    {t('전체 타입')}
                   </button>
                 )}
                 <button
@@ -1143,7 +1145,7 @@ export function InspectorLayoutHierarchySection({
                   aria-pressed={pmkState.enabled}
                   onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
                 >
-                  <StableLabel reserve="표시 중">{pmkState.enabled ? '표시 중' : '표시'}</StableLabel>
+                  <StableLabel reserve={t('표시 중')}>{pmkState.enabled ? t('표시 중') : t('표시')}</StableLabel>
                 </button>
               </div>
             </div>
@@ -1151,10 +1153,10 @@ export function InspectorLayoutHierarchySection({
           {pmkPackLoading && (
             <div className="fp-inline-loading" role="status">
               <LoaderCircle size={13} className="spin" aria-hidden="true" />
-              <span>PMK 셀 팩을 불러오는 중…</span>
+              <span>{t('PMK 셀 팩을 불러오는 중…')}</span>
             </div>
           )}
-          <div className="fp-cell-kind-bar" role="group" aria-label="PMK 타입별 필터">
+          <div className="fp-cell-kind-bar" role="group" aria-label={t('PMK 타입별 필터')}>
             {presentPmkKinds.map(kind => {
               const meta = PMK_KIND_META[kind]
               const cnt = pmkPackSummary.type_counts?.[kind] ?? 0
@@ -1166,7 +1168,7 @@ export function InspectorLayoutHierarchySection({
                   type="button"
                   className={`fp-cell-kind-chip${active ? ' is-active' : ''}`}
                   aria-pressed={active}
-                  title={`${meta.label} · ${cnt.toLocaleString()}개 (${area.toFixed(1)} µm²)`}
+                  title={t('{{label}} · {{count}}개 ({{area}} µm²)', { label: meta.label, count: cnt.toLocaleString(), area: area.toFixed(1) })}
                   onClick={() => togglePmkKind(kind)}
                   style={{ borderColor: active ? meta.color : undefined }}
                 >
@@ -1181,14 +1183,14 @@ export function InspectorLayoutHierarchySection({
               <input
                 type="search"
                 className="fp-macro-search"
-                placeholder="PMK 인스턴스 검색 (예: iso, ls, psw)…"
+                placeholder={t('PMK 인스턴스 검색 (예: iso, ls, psw)…')}
                 value={pmkQuery}
                 onChange={e => onPmkQueryChange(e.target.value)}
               />
               {pmkSearchMatches && (
                 <div className="fp-compact-list fp-pmk-search-list">
                   {pmkSearchMatches.items.length === 0 ? (
-                    <small className="text-muted-foreground">일치하는 PMK 셀이 없습니다.</small>
+                    <small className="text-muted-foreground">{t('일치하는 PMK 셀이 없습니다.')}</small>
                   ) : (
                     pmkSearchMatches.items.map(cell => {
                       const meta = PMK_KIND_META[cell.kind]
@@ -1197,7 +1199,7 @@ export function InspectorLayoutHierarchySection({
                           key={`${cell.kind}:${cell.name}`}
                           type="button"
                           className="fp-list-row fp-macro-list-row"
-                          title={`${meta.label}\n${cell.name}\n(${cell.x.toFixed(1)}, ${cell.y.toFixed(1)}) µm\n우클릭: 경로·이름 복사`}
+                          title={t('{{label}}\n{{name}}\n({{cell}}, {{cell2}}) µm\n우클릭: 경로·이름 복사', { label: meta.label, name: cell.name, cell: cell.x.toFixed(1), cell2: cell.y.toFixed(1) })}
                           onClick={() => {
                             const pad = Math.max(8, Math.max(cell.w, cell.h) * 4)
                             if (hasBboxFocusTarget) {

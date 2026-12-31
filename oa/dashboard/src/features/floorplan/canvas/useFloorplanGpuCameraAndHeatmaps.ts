@@ -31,6 +31,7 @@ import type { RenderedRoutingHeatmap, RoutingPackStore, RoutingPackSummary, Rout
 import { useVtTargetEditor } from '../VtTargetEditor'
 import type { CellPaintOverlayRenderer } from './cellPaintOverlay'
 import { MIN_ZOOM, MAX_ZOOM, type BistVisualGroup, type CanvasCameraSnapshot, type CanvasViewState, type CellLegendItem, type DragState, type LayerKey } from './types'
+import { useTranslation } from 'react-i18next'
 
 const GPU_COMPOSITE_WORLD_SELECTOR =
   '.fp-svg, .fp-ubound-overlay-svg, .fp-util-overlay-svg, .fp-blockage-overlay, .fp-cts-longest-overlay, .fp-group-flow-overlay, .fp-cell-pill-layer, .fp-flyline-canvas, .fp-pmk-canvas, .fp-routing-canvas, .fp-schematic-trace-canvas'
@@ -172,6 +173,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
   stopArrowPanFnRef,
   dragRef,
 }: UseFloorplanGpuCameraAndHeatmapsParams) {
+  const { t } = useTranslation()
   const onCameraChangeRef = useRef(onCameraChange)
   onCameraChangeRef.current = onCameraChange
 
@@ -375,7 +377,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
       compareCellPackStore,
       heatmapCellScope,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene, compareCellPackStore, compareCellPackRev, heatmapCellScope])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene, compareCellPackStore, compareCellPackRev, heatmapCellScope, t])
 
   useEffect(() => {
     hoveredDriveBinRef.current = -1
@@ -397,7 +399,7 @@ export function useFloorplanGpuCameraAndHeatmaps({
       densityMapResult?.vtBreakdown?.targetLvtPct,
       densityMapResult?.vtBreakdown?.splitLlp,
       densityMapResult?.vtBreakdown?.focusClass,
-      densityMapResult?.vtBreakdown?.hiLvtPct,
+      densityMapResult?.vtBreakdown?.hiLvtPct, t,
     ],
   )
 

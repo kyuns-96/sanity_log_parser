@@ -12,6 +12,7 @@ import {
 } from '../densityMap'
 import { fmtMetric, num } from './InspectorPrimitives'
 import type { VtTargetEditorState } from './inspectorTypes'
+import { useTranslation } from 'react-i18next'
 
 export function VtTargetAndHeatmapBlock({
   vtEditor,
@@ -32,15 +33,16 @@ export function VtTargetAndHeatmapBlock({
   ctsEnabled: boolean
   onToggleDensityMap?: (mode: DensityMapMode) => void
 }) {
+  const { t } = useTranslation()
   return (
     <>
       <div className="fp-vth-target-block">
         <VtTargetControl
-          label="블록 목표 LVT"
+          label={t('블록 목표 LVT')}
           labelTitle={
             vtTargetThresholds.isCustomTarget
-              ? `이 블록의 목표 LVT 비율 ${formatVtPct(vtTargetThresholds.targetPct)}% (근접 ≥${formatVtPct(vtTargetThresholds.nearPct)}%, 초과 ≥${formatVtPct(vtTargetThresholds.targetPct)}%)`
-              : '블록 목표 LVT 미설정 상태 — 슬라이더를 움직여 히트맵 기준을 실시간으로 조절하고 저장하세요'
+              ? t('이 블록의 목표 LVT 비율 {{targetLabel}}% (근접 ≥{{nearLabel}}%, 초과 ≥{{targetLabel2}}%)', { targetLabel: formatVtPct(vtTargetThresholds.targetPct), nearLabel: formatVtPct(vtTargetThresholds.nearPct), targetLabel2: formatVtPct(vtTargetThresholds.targetPct) })
+              : t('블록 목표 LVT 미설정 상태 — 슬라이더를 움직여 히트맵 기준을 실시간으로 조절하고 저장하세요')
           }
           targetLvtPct={targetLvtPct}
           effectiveTargetLvtPct={vtEditor.effectiveTargetLvtPct}
@@ -60,12 +62,12 @@ export function VtTargetAndHeatmapBlock({
           }}
         />
         <small className="fp-vth-target-hint">
-          히트맵 강조 기준: 근접 ≥{formatVtPct(vtTargetThresholds.nearPct)}% · 초과 ≥{formatVtPct(vtTargetThresholds.targetPct)}%
+          {t('히트맵 강조 기준: 근접 ≥{{nearPct}}% · 초과 ≥{{targetPct}}%', { nearPct: formatVtPct(vtTargetThresholds.nearPct), targetPct: formatVtPct(vtTargetThresholds.targetPct) })}
         </small>
       </div>
       {onToggleDensityMap && (
-        <div className="fp-vth-heatmap-row" role="group" aria-label="Vth Std-cell 히트맵">
-          <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
+        <div className="fp-vth-heatmap-row" role="group" aria-label={t('Vth Std-cell 히트맵')}>
+          <span className="fp-vth-heatmap-lbl">{t('Std-cell 히트맵')}</span>
           <button
             type="button"
             className={`fp-vth-hm-btn${activeDensityMap === 'vt_ratio' ? ' is-active' : ''}`}
@@ -73,13 +75,13 @@ export function VtTargetAndHeatmapBlock({
             disabled={!canShowVtHeatmap}
             title={
               canShowVtHeatmap
-                ? `LVT·RVT·HVT 통합 히트맵 (목표 ${formatVtPct(vtTargetThresholds.targetPct)}% 기준 근접·초과 강조) ${activeDensityMap === 'vt_ratio' ? '끄기' : '보기'}`
-                : 'DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다'
+                ? t('LVT·RVT·HVT 통합 히트맵 (목표 {{targetPct}}% 기준 근접·초과 강조) {{activeDensityMap}}', { targetPct: formatVtPct(vtTargetThresholds.targetPct), activeDensityMap: activeDensityMap === 'vt_ratio' ? t('끄기') : t('보기') })
+                : t('DEF VT 그리드 또는 Area CSV Vth 데이터가 필요합니다')
             }
             onClick={() => onToggleDensityMap('vt_ratio')}
           >
             <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.vt_ratio.gradientCss }} aria-hidden="true" />
-            <StableLabel reserve="Vth 히트맵 켜짐">{activeDensityMap === 'vt_ratio' ? 'Vth 히트맵 켜짐' : 'Vth 히트맵 보기'}</StableLabel>
+            <StableLabel reserve={t('Vth 히트맵 켜짐')}>{activeDensityMap === 'vt_ratio' ? t('Vth 히트맵 켜짐') : t('Vth 히트맵 보기')}</StableLabel>
           </button>
         </div>
       )}
@@ -108,27 +110,28 @@ export function DriveModuleRankingBlock({
   onSelectModule: (mod: string) => void
   onFocusCtsPoint?: (xUm: number, yUm: number) => void
 }) {
+  const { t } = useTranslation()
   if (rankings.length === 0) return null
   const normalizedMatched = matchedPath ? matchedPath.replace(/^\/+|\/+$/g, '').toLowerCase() : ''
 
   return (
-    <div className="fp-drive-mod-list" aria-label="고구동 전력 기여 모듈 랭킹">
+    <div className="fp-drive-mod-list" aria-label={t('고구동 전력 기여 모듈 랭킹')}>
       <div className="fp-drive-mod-head">
-        <span>고구동 전력 기여 Top {rankings.length}</span>
-        <div className="fp-drive-sort-mini" role="group" aria-label="모듈 정렬 기준">
+        <span>{t('고구동 전력 기여 Top {{rankingCount}}', { rankingCount: rankings.length })}</span>
+        <div className="fp-drive-sort-mini" role="group" aria-label={t('모듈 정렬 기준')}>
           <button
             type="button"
             className={effectiveSort === 'impact' ? 'is-active' : undefined}
-            title="전체 고구동(D4+) 실면적 기여도 순 (소형 wrapper 오탐 제외)"
+            title={t('전체 고구동(D4+) 실면적 기여도 순 (소형 wrapper 오탐 제외)')}
             onClick={() => onSortChange('impact')}
           >
-            기여도
+            {t('기여도')}
           </button>
           {hasPower && (
             <button
               type="button"
               className={effectiveSort === 'power' ? 'is-active' : undefined}
-              title="실제 Power(mW) 순으로 정렬해 Drive·LVT와 교차 진단"
+              title={t('실제 Power(mW) 순으로 정렬해 Drive·LVT와 교차 진단')}
               onClick={() => onSortChange('power')}
             >
               Power
@@ -137,7 +140,7 @@ export function DriveModuleRankingBlock({
           <button
             type="button"
             className={effectiveSort === 'ratio' ? 'is-active' : undefined}
-            title="D4+ 비율(%) 순"
+            title={t('D4+ 비율(%) 순')}
             onClick={() => onSortChange('ratio')}
           >
             D4+%
@@ -152,14 +155,14 @@ export function DriveModuleRankingBlock({
           : effectiveSort === 'ratio'
             ? `D4+ ${mod.d4PlusPct}%`
             : mod.d4SharePct > 0
-              ? `기여 ${mod.d4SharePct}%`
+              ? t('기여 {{d4SharePct}}%', { d4SharePct: mod.d4SharePct })
               : `D4+ ${mod.d4PlusPct}%`
         const metricSecondary = effectiveSort === 'power'
           ? `D4+ ${mod.d4PlusPct}%`
           : mod.powerMw !== null
             ? `${mod.powerMw}mW`
             : `D4+ ${mod.d4PlusPct}%`
-        const tip = `${mod.path} (${sourceLabel})\n• 전체 D4+ 실면적 기여 ${mod.d4SharePct}% (D4+ ${mod.d4PlusPct}%${mod.d8PlusPct !== null ? ` · D8+ ${mod.d8PlusPct}%` : ''} · 평균 ${mod.meanX.toFixed(1)}x)${mod.powerMw !== null ? `\n• Power ${mod.powerMw} mW${mod.powerSharePct !== null ? ` (전체의 ${mod.powerSharePct}%)` : ''}${mod.powerDeltaMw !== null ? ` · Δ ${mod.powerDeltaMw >= 0 ? '+' : ''}${mod.powerDeltaMw} mW` : ''}` : ''}${mod.lvtPct !== null ? `\n• LVT ${mod.lvtPct}%` : ''}\n• 진단: ${vMeta.label} — ${mod.actionHint}\n(클릭 시 도면 이동 · 상세 선택)`
+        const tip = t('{{path}} ({{sourceLabel}})\n• 전체 D4+ 실면적 기여 {{d4SharePct}}% (D4+ {{d4PlusPct}}%{{d8PlusPct}} · 평균 {{meanX}}x){{powerMw}}{{lvtPct}}\n• 진단: {{label}} — {{actionHint}}\n(클릭 시 도면 이동 · 상세 선택)', { path: mod.path, sourceLabel, d4SharePct: mod.d4SharePct, d4PlusPct: mod.d4PlusPct, d8PlusPct: mod.d8PlusPct !== null ? ` · D8+ ${mod.d8PlusPct}%` : '', meanX: mod.meanX.toFixed(1), powerMw: mod.powerMw !== null ? `\n• Power ${mod.powerMw} mW${mod.powerSharePct !== null ? ` ${t('(전체의 {{powerSharePct}}%)', { powerSharePct: mod.powerSharePct })}` : ''}${mod.powerDeltaMw !== null ? ` · Δ ${mod.powerDeltaMw >= 0 ? '+' : ''}${mod.powerDeltaMw} mW` : ''}` : '', lvtPct: mod.lvtPct !== null ? `\n• LVT ${mod.lvtPct}%` : '', label: vMeta.label, actionHint: mod.actionHint })
         return (
           <button
             key={mod.path}
@@ -243,9 +246,10 @@ export function DriveStrengthCard({
   onSelectModule: (mod: string) => void
   onFocusCtsPoint?: (xUm: number, yUm: number) => void
 }) {
+  const { t } = useTranslation()
   const sourceLabel = hasSlice
-    ? (driveModuleRankings[0]?.source === 'csv' ? 'CSV 계층' : 'DEF 공간 추정')
-    : 'DEF 공간 추정'
+    ? (driveModuleRankings[0]?.source === 'csv' ? t('CSV 계층') : t('DEF 공간 추정'))
+    : t('DEF 공간 추정')
 
   const renderLegend = () => (
     <div className="fp-vth-legend">
@@ -262,10 +266,10 @@ export function DriveStrengthCard({
     <section className="fp-card">
       <div className="fp-card-head">
         <div>
-          <h4>Drive Strength · 전력 분석</h4>
+          <h4>{t('Drive Strength · 전력 분석')}</h4>
           <small className="fp-card-sub">
-            {hasSlice ? 'Std-cell 면적 기준' : 'DEF 공간 그리드 기준'}
-            {drvMeanX !== null ? ` · 평균 ${drvMeanX.toFixed(1)}x` : ''}
+            {hasSlice ? t('Std-cell 면적 기준') : t('DEF 공간 그리드 기준')}
+            {drvMeanX !== null ? ` ${t('· 평균 {{drvMeanX}}x', { drvMeanX: drvMeanX.toFixed(1) })}` : ''}
           </small>
         </div>
         {hasSlice ? (
@@ -281,7 +285,7 @@ export function DriveStrengthCard({
       </div>
 
       {drvBarTotal > 0 && (
-        <div className="fp-vth-bar" aria-label="Drive Strength 비율 바">
+        <div className="fp-vth-bar" aria-label={t('Drive Strength 비율 바')}>
           {drvSub1x > 0 && (
             <span
               style={{ width: `${drvSub1x * drvBarScale}%`, background: '#94a3b8' }}
@@ -303,7 +307,7 @@ export function DriveStrengthCard({
           {drvD8Plus > 0 && (
             <span
               style={{ width: `${drvD8Plus * drvBarScale}%`, background: '#be123c' }}
-              title={hasSlice ? `D8+ (≥D8 초고구동) ${drvD8Plus}%` : undefined}
+              title={hasSlice ? t('D8+ (≥D8 초고구동) {{drvD8Plus}}%', { drvD8Plus }) : undefined}
             />
           )}
         </div>
@@ -311,9 +315,9 @@ export function DriveStrengthCard({
       {(hasSlice || drvBarTotal > 0) && renderLegend()}
 
       {drvClockSplit && (!hasSlice || !matchedPath) && (
-        <div className="fp-drive-split-strip" title="DEF 공간 그리드에서 Clock 버퍼·ICG 제외 전후 D4+ 비중 비교">
+        <div className="fp-drive-split-strip" title={t('DEF 공간 그리드에서 Clock 버퍼·ICG 제외 전후 D4+ 비중 비교')}>
           <span>Clock vs Logic</span>
-          <b>전체 {drvClockSplit.allPct}% → Logic {drvClockSplit.logicPct}%</b>
+          <b>{t('전체 {{allPct}}% → Logic {{logicPct}}%', { allPct: drvClockSplit.allPct, logicPct: drvClockSplit.logicPct })}</b>
           <em>Clock ~{drvClockSplit.clockDiffPct}%p</em>
         </div>
       )}
@@ -323,11 +327,11 @@ export function DriveStrengthCard({
         const vMeta = selectedDriveModuleInfo ? DRIVE_POWER_VERDICT_META[selectedDriveModuleInfo.verdict] : null
         return (
           <div className="fp-drive-split-strip">
-            <span>블록 평균({rootD4PlusPct}%) 대비</span>
+            <span>{t('블록 평균({{rootD4PlusPct}}%) 대비', { rootD4PlusPct })}</span>
             <b className={diff >= 5 ? 'is-hot' : undefined}>{diff >= 0 ? `+${diff}` : diff}%p</b>
             {selectedDriveModuleInfo && vMeta && (
               <span className={`fp-drive-verdict-pill is-tone-${vMeta.tone}`} title={selectedDriveModuleInfo.actionHint}>
-                기여 {selectedDriveModuleInfo.d4SharePct}% · {vMeta.shortLabel}
+                {t('기여 {{d4SharePct}}% · {{shortLabel}}', { d4SharePct: selectedDriveModuleInfo.d4SharePct, shortLabel: vMeta.shortLabel })}
               </span>
             )}
           </div>
@@ -335,8 +339,8 @@ export function DriveStrengthCard({
       })()}
 
       {onToggleDensityMap && (
-        <div className="fp-vth-heatmap-row" role="group" aria-label="고구동 전력밀도 히트맵">
-          <span className="fp-vth-heatmap-lbl">고구동 전력밀도 맵</span>
+        <div className="fp-vth-heatmap-row" role="group" aria-label={t('고구동 전력밀도 히트맵')}>
+          <span className="fp-vth-heatmap-lbl">{t('고구동 전력밀도 맵')}</span>
           <button
             type="button"
             className={`fp-vth-hm-btn${activeDensityMap === 'drive_strength' ? ' is-active' : ''}`}
@@ -345,14 +349,14 @@ export function DriveStrengthCard({
             title={
               hasSlice
                 ? (canShowDriveHeatmap
-                    ? `고구동 전력밀도 맵 (셀밀도×D4+ 열화상 · Clock 분리 · LVT×Drive 이중병목 · 범인 모듈) ${activeDensityMap === 'drive_strength' ? '끄기' : '보기'}`
-                    : 'DEF Drive 그리드 또는 Area CSV Drive 데이터가 필요합니다')
+                    ? t('고구동 전력밀도 맵 (셀밀도×D4+ 열화상 · Clock 분리 · LVT×Drive 이중병목 · 범인 모듈) {{activeDensityMap}}', { activeDensityMap: activeDensityMap === 'drive_strength' ? t('끄기') : t('보기') })
+                    : t('DEF Drive 그리드 또는 Area CSV Drive 데이터가 필요합니다'))
                 : undefined
             }
             onClick={() => onToggleDensityMap('drive_strength')}
           >
             <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.drive_strength.gradientCss }} aria-hidden="true" />
-            <StableLabel reserve="전력밀도 맵 켜짐">{activeDensityMap === 'drive_strength' ? '전력밀도 맵 켜짐' : '전력밀도 맵 보기'}</StableLabel>
+            <StableLabel reserve={t('전력밀도 맵 켜짐')}>{activeDensityMap === 'drive_strength' ? t('전력밀도 맵 켜짐') : t('전력밀도 맵 보기')}</StableLabel>
           </button>
         </div>
       )}

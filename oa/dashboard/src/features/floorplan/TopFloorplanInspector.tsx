@@ -64,6 +64,7 @@ import {
   type CornerKey,
 } from './topFloorplanPolygon'
 import { readableTextOn } from './topBusLabelLayout'
+import { Trans, useTranslation } from 'react-i18next'
 
 export type TopInspectorTab = 'subblocks' | 'buses' | 'summary'
 
@@ -271,6 +272,7 @@ export function TopFloorplanInspector({
   onOpenDrawing,
   onNotify,
 }: TopFloorplanInspectorProps) {
+  const { t } = useTranslation()
   const [showNewBlankForm, setShowNewBlankForm] = useState(false)
   const [blankDieW, setBlankDieW] = useState('3000')
   const [blankDieH, setBlankDieH] = useState('2400')
@@ -317,13 +319,13 @@ export function TopFloorplanInspector({
   )
   const selectedUtil = useMemo(
     () => (selectedSb ? computeSubblockUtil(selectedSb, plan.target_util_pct) : null),
-    [selectedSb, plan.target_util_pct],
+    [selectedSb, plan.target_util_pct, t],
   )
   const selectedBundle = selectedSb?.bound_fp_version_id ? bundlesByFpId[selectedSb.bound_fp_version_id] : undefined
   const selectedMacroLayout = selectedSb ? macroLayoutsByInst[selectedSb.inst_name] : undefined
 
   const collisions = useMemo(() => evaluateTopPlanCollisions(plan), [plan])
-  const summary = useMemo(() => computeTopPlanSummary(plan, resolvedBuses), [plan, resolvedBuses])
+  const summary = useMemo(() => computeTopPlanSummary(plan, resolvedBuses), [plan, resolvedBuses, t])
   const macroOverflowBlocks = useMemo(
     () => plan.subblocks.filter(sb => (macroLayoutsByInst[sb.inst_name]?.overflowCount || 0) > 0),
     [plan.subblocks, macroLayoutsByInst],
@@ -380,7 +382,7 @@ export function TopFloorplanInspector({
     const localCorner = worldCornerToLocalCorner(worldCorner, sb.orient)
     const res = carveCornerNotchWithMacroClamp(sb, localCorner, bundle, 10)
     if (!res.subblock) {
-      onNotify?.(res.reason || '이 코너를 L자로 깎을 수 없습니다.')
+      onNotify?.(res.reason || t('이 코너를 L자로 깎을 수 없습니다.'))
       return
     }
     updateSubblock(sb.inst_name, () => res.subblock!)
@@ -582,7 +584,7 @@ export function TopFloorplanInspector({
   const instLabel = (inst: string) => (inst === TOP_IO_INST ? 'TOP IO' : inst)
 
   return (
-    <aside className="fp-top-inspector" aria-label="TOP Floorplan 인스펙터">
+    <aside className="fp-top-inspector" aria-label={t('TOP Floorplan 인스펙터')}>
       {/* Plan Header / Switcher / Save */}
       <div className="fp-top-plan-bar">
         <div className="fp-top-plan-row">
@@ -591,17 +593,17 @@ export function TopFloorplanInspector({
             className="fp-top-plan-title-input"
             value={plan.title}
             onChange={e => onCommitPlanChange({ ...plan, title: e.target.value })}
-            aria-label="TOP 계획 이름"
-            placeholder="TOP 계획 제목"
+            aria-label={t('TOP 계획 이름')}
+            placeholder={t('TOP 계획 제목')}
           />
           <Button
             size="sm"
             disabled={savingPlan || !canWrite}
             onClick={() => void onSavePlan()}
-            title={canWrite ? '현재 TOP Floorplan 계획을 DB에 저장' : '쓰기 권한 필요'}
+            title={canWrite ? t('현재 TOP Floorplan 계획을 DB에 저장') : t('쓰기 권한 필요')}
           >
             {savingPlan ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}
-            <StableLabel reserve="저장*">{isDirty ? '저장*' : '저장'}</StableLabel>
+            <StableLabel reserve={t('저장*')}>{isDirty ? t('저장*') : t('저장')}</StableLabel>
           </Button>
         </div>
 
@@ -613,12 +615,12 @@ export function TopFloorplanInspector({
               onChange={e => {
                 if (e.target.value) onSelectSavedPlan(e.target.value)
               }}
-              aria-label="저장된 TOP 계획 불러오기"
+              aria-label={t('저장된 TOP 계획 불러오기')}
             >
-              <option value="">저장된 TOP 계획 ({catalog?.top_plans.length})</option>
+              <option value="">{t('저장된 TOP 계획 ({{topPlanCount}})', { topPlanCount: catalog?.top_plans.length })}</option>
               {(catalog?.top_plans || []).map(tp => (
                 <option key={tp.id} value={tp.id}>
-                  {tp.title} ({tp.subblocks.length}블록 · {tp.bus_links.length}버스)
+                  {t('{{title}} ({{subblockCount}}블록 · {{busLinkCount}}버스)', { title: tp.title, subblockCount: tp.subblocks.length, busLinkCount: tp.bus_links.length })}
                 </option>
               ))}
             </select>
@@ -627,9 +629,9 @@ export function TopFloorplanInspector({
             type="button"
             className="fp-top-mini-btn"
             onClick={() => setShowNewBlankForm(v => !v)}
-            title="DEF 없이 원하는 Die 크기로 백지 TOP What-if 계획 시작"
+            title={t('DEF 없이 원하는 Die 크기로 백지 TOP What-if 계획 시작')}
           >
-            <FilePlus2 size={12} /><span>백지 TOP</span>
+            <FilePlus2 size={12} /><span>{t('백지 TOP')}</span>
           </button>
           {onOpenAutoPartition && (
             <button
@@ -637,9 +639,9 @@ export function TopFloorplanInspector({
               className="fp-top-mini-btn"
               data-testid="top-auto-partition-btn"
               onClick={onOpenAutoPartition}
-              title="TritonPart · RPolyPlan · WISP 기반 TOP Sub-block 자동 파티셔닝 & L자 직교 Shaping"
+              title={t('TritonPart · RPolyPlan · WISP 기반 TOP Sub-block 자동 파티셔닝 & L자 직교 Shaping')}
             >
-              <Layers size={12} /><span>자동 분할 · L자</span>
+              <Layers size={12} /><span>{t('자동 분할 · L자')}</span>
             </button>
           )}
           {onOpenVisioImport && (
@@ -648,9 +650,9 @@ export function TopFloorplanInspector({
               className="fp-top-mini-btn"
               data-testid="top-visio-import-btn"
               onClick={onOpenVisioImport}
-              title="Visio (.vsdx) 도면을 불러오거나 현재 TOP 계획에 병합"
+              title={t('Visio (.vsdx) 도면을 불러오거나 현재 TOP 계획에 병합')}
             >
-              <Upload size={12} /><span>Visio 가져오기</span>
+              <Upload size={12} /><span>{t('Visio 가져오기')}</span>
             </button>
           )}
           {onOpenDrawing && (
@@ -659,9 +661,9 @@ export function TopFloorplanInspector({
               className="fp-top-mini-btn"
               data-testid="top-drawing-open-btn"
               onClick={onOpenDrawing}
-              title="가져온 Visio 도면에서 Die · Macro · Pad를 다시 고르기"
+              title={t('가져온 Visio 도면에서 Die · Macro · Pad를 다시 고르기')}
             >
-              <Shapes size={12} /><span>도면 정리</span>
+              <Shapes size={12} /><span>{t('도면 정리')}</span>
             </button>
           )}
           {onOpenVisioExport && (
@@ -670,7 +672,7 @@ export function TopFloorplanInspector({
               className="fp-top-mini-btn"
               data-testid="top-visio-export-btn"
               onClick={onOpenVisioExport}
-              title="현재 TOP 계획을 Visio (.vsdx) 도면으로 내보내기"
+              title={t('현재 TOP 계획을 Visio (.vsdx) 도면으로 내보내기')}
             >
               <Download size={12} /><span>Visio</span>
             </button>
@@ -680,9 +682,9 @@ export function TopFloorplanInspector({
               type="button"
               className="fp-top-mini-btn"
               onClick={onResetFromBaseDef}
-              title="현재 선택된 TOP DEF 기준으로 초기화"
+              title={t('현재 선택된 TOP DEF 기준으로 초기화')}
             >
-              <RefreshCw size={12} /><span>DEF 기준</span>
+              <RefreshCw size={12} /><span>{t('DEF 기준')}</span>
             </button>
           )}
           {plan.id && canWrite && (
@@ -690,7 +692,7 @@ export function TopFloorplanInspector({
               type="button"
               className="fp-top-mini-btn is-danger"
               onClick={() => void onDeletePlan(plan.id!)}
-              title="현재 저장된 TOP 계획 삭제"
+              title={t('현재 저장된 TOP 계획 삭제')}
             >
               <Trash2 size={12} />
             </button>
@@ -699,7 +701,7 @@ export function TopFloorplanInspector({
 
         {showNewBlankForm && (
           <div className="fp-top-inline-card">
-            <div className="fp-top-inline-title">새 백지 TOP What-if 생성</div>
+            <div className="fp-top-inline-title">{t('새 백지 TOP What-if 생성')}</div>
             <div className="fp-top-grid-2">
               <label>
                 <span>Die W (µm)</span>
@@ -712,10 +714,10 @@ export function TopFloorplanInspector({
             </div>
             <label className="fp-top-check-row">
               <input type="checkbox" checked={blankPopulate} onChange={e => setBlankPopulate(e.target.checked)} />
-              <span>프로젝트 하위 블록({nonTopCatalogBlocks.length}개) 자동 배치</span>
+              <span>{t('프로젝트 하위 블록({{count}}개) 자동 배치', { count: nonTopCatalogBlocks.length })}</span>
             </label>
             <div className="fp-top-inline-footer">
-              <button type="button" className="fp-top-mini-btn" onClick={() => setShowNewBlankForm(false)}>취소</button>
+              <button type="button" className="fp-top-mini-btn" onClick={() => setShowNewBlankForm(false)}>{t('취소')}</button>
               <Button
                 size="sm"
                 onClick={() => {
@@ -723,7 +725,7 @@ export function TopFloorplanInspector({
                   setShowNewBlankForm(false)
                 }}
               >
-                생성
+                {t('생성')}
               </Button>
             </div>
           </div>
@@ -757,7 +759,7 @@ export function TopFloorplanInspector({
           className={`fp-top-tab${inspectorTab === 'summary' ? ' is-active' : ''}`}
           onClick={() => onInspectorTabChange('summary')}
         >
-          <Layers size={13} /><span>요약 · Export</span>
+          <Layers size={13} /><span>{t('요약 · Export')}</span>
         </button>
       </div>
 
@@ -769,9 +771,9 @@ export function TopFloorplanInspector({
             {/* Die Size & Target Util Strip */}
             <div className="fp-top-card">
               <div className="fp-top-card-head">
-                <strong>TOP Die · 목표 Util</strong>
+                <strong>{t('TOP Die · 목표 Util')}</strong>
                 <button type="button" className="fp-top-mini-btn is-accent" onClick={() => setShowAddBbForm(v => !v)}>
-                  <Plus size={12} /><span>Black-box 추가</span>
+                  <Plus size={12} /><span>{t('Black-box 추가')}</span>
                 </button>
               </div>
               <div className="fp-top-grid-3">
@@ -802,7 +804,7 @@ export function TopFloorplanInspector({
                   />
                 </label>
                 <label>
-                  <span>목표 Util (%)</span>
+                  <span>{t('목표 Util (%)')}</span>
                   <TopNumericInput
                     min={20}
                     max={95}
@@ -816,14 +818,14 @@ export function TopFloorplanInspector({
 
               {showAddBbForm && (
                 <div className="fp-top-inline-card">
-                  <div className="fp-top-inline-title">새 Black-box Sub-block 추가</div>
+                  <div className="fp-top-inline-title">{t('새 Black-box Sub-block 추가')}</div>
                   <div className="fp-top-grid-2">
                     <label>
-                      <span>Instance명</span>
+                      <span>{t('Instance명')}</span>
                       <input type="text" placeholder="u_isp_dma" value={bbName} onChange={e => setBbName(e.target.value)} />
                     </label>
                     <label>
-                      <span>Master / 블록명</span>
+                      <span>{t('Master / 블록명')}</span>
                       <input type="text" placeholder="ISP_DMA" value={bbMaster} onChange={e => setBbMaster(e.target.value)} />
                     </label>
                     <label>
@@ -835,24 +837,24 @@ export function TopFloorplanInspector({
                       <input type="number" min={40} value={bbH} onChange={e => setBbH(e.target.value)} />
                     </label>
                     <label>
-                      <span>예상 STD Area (µm²)</span>
+                      <span>{t('예상 STD Area (µm²)')}</span>
                       <input type="number" min={0} step={5000} value={bbStdArea} onChange={e => setBbStdArea(e.target.value)} />
                     </label>
                     <label>
-                      <span>예상 Macro Area (µm²)</span>
+                      <span>{t('예상 Macro Area (µm²)')}</span>
                       <input type="number" min={0} step={5000} value={bbMacroArea} onChange={e => setBbMacroArea(e.target.value)} />
                     </label>
                   </div>
                   <div className="fp-top-inline-footer">
-                    <button type="button" className="fp-top-mini-btn" onClick={() => setShowAddBbForm(false)}>취소</button>
-                    <Button size="sm" onClick={handleAddBlackbox}>추가</Button>
+                    <button type="button" className="fp-top-mini-btn" onClick={() => setShowAddBbForm(false)}>{t('취소')}</button>
+                    <Button size="sm" onClick={handleAddBlackbox}>{t('추가')}</Button>
                   </div>
                 </div>
               )}
             </div>
 
             {/* Sub-block List */}
-            <div className="fp-top-sb-list" role="listbox" aria-label="배치된 Sub-block 목록">
+            <div className="fp-top-sb-list" role="listbox" aria-label={t('배치된 Sub-block 목록')}>
               {plan.subblocks.map(sb => {
                 const u = computeSubblockUtil(sb, plan.target_util_pct)
                 const isSel = sb.inst_name === selectedInst
@@ -873,11 +875,11 @@ export function TopFloorplanInspector({
                       <span className="fp-top-sb-dot" style={{ background: sb.color }} />
                       <strong className="fp-top-sb-name" title={sb.inst_name}>{sb.inst_name}</strong>
                       <span className={`fp-top-mode-pill ${sb.mode === 'real_db' ? 'is-db' : 'is-bb'}`}>
-                        {sb.mode === 'real_db' ? '실제 DB' : sb.kind === 'macro' ? 'Macro' : 'Black-box'}
+                        {sb.mode === 'real_db' ? t('실제 DB') : sb.kind === 'macro' ? 'Macro' : 'Black-box'}
                       </span>
                       {sbMacroOverflow > 0 && (
                         <span className="fp-top-util-pill" style={{ background: '#dc2626' }}>
-                          매크로 초과 {sbMacroOverflow}
+                          {t('매크로 초과 {{totalMacroOverflow}}', { totalMacroOverflow: sbMacroOverflow })}
                         </span>
                       )}
                       {sb.kind === 'subblock' && (
@@ -886,7 +888,7 @@ export function TopFloorplanInspector({
                             ? '—'
                             : u.stdUtilPct !== null && u.stdUtilPct < 999
                               ? `${u.stdUtilPct.toFixed(1)}%`
-                              : '초과'}
+                              : t('초과')}
                         </span>
                       )}
                     </div>
@@ -905,7 +907,7 @@ export function TopFloorplanInspector({
                 )
               })}
               {plan.subblocks.length === 0 && (
-                <div className="fp-top-empty-note">배치된 Sub-block이 없습니다. 위의 [Black-box 추가]로 시작하세요.</div>
+                <div className="fp-top-empty-note">{t('배치된 Sub-block이 없습니다. 위의 [Black-box 추가]로 시작하세요.')}</div>
               )}
             </div>
 
@@ -921,19 +923,19 @@ export function TopFloorplanInspector({
                     type="button"
                     className="fp-top-mini-btn is-danger"
                     onClick={() => handleDeleteSubblock(selectedSb.inst_name)}
-                    title="이 Sub-block 삭제"
+                    title={t('이 Sub-block 삭제')}
                   >
-                    <Trash2 size={12} /><span>삭제</span>
+                    <Trash2 size={12} /><span>{t('삭제')}</span>
                   </button>
                 </div>
 
                 {/* 1) Mode Switcher: Black-box vs Real DB Swap (BLK sub-blocks only) */}
                 {selectedSb.kind !== 'subblock' ? (
                   <div className="fp-top-empty-note">
-                    고정 Macro · LEF 크기 고정 · 위치·방향만 편집합니다 (Black-box / 실제 DB 교체 대상 아님)
+                    {t('고정 Macro · LEF 크기 고정 · 위치·방향만 편집합니다 (Black-box / 실제 DB 교체 대상 아님)')}
                   </div>
                 ) : (
-                <div className="fp-top-mode-switch" role="group" aria-label="Sub-block DB 모드 선택">
+                <div className="fp-top-mode-switch" role="group" aria-label={t('Sub-block DB 모드 선택')}>
                   <button
                     type="button"
                     className={`fp-top-mode-btn${selectedSb.mode === 'blackbox' ? ' is-active' : ''}`}
@@ -956,7 +958,7 @@ export function TopFloorplanInspector({
                       }
                     }}
                   >
-                    <Database size={13} /><span>실제 DB 갈아끼기</span>
+                    <Database size={13} /><span>{t('실제 DB 갈아끼기')}</span>
                   </button>
                 </div>
                 )}
@@ -965,7 +967,7 @@ export function TopFloorplanInspector({
                   <div className="fp-top-subpanel">
                     <div className="fp-top-grid-2">
                       <label>
-                        <span>연동할 블록</span>
+                        <span>{t('연동할 블록')}</span>
                         <select
                           value={selectedSb.bound_block_id || ''}
                           onChange={e => {
@@ -975,7 +977,7 @@ export function TopFloorplanInspector({
                             }
                           }}
                         >
-                          <option value="">블록 선택…</option>
+                          <option value="">{t('블록 선택…')}</option>
                           {nonTopCatalogBlocks.map(b => (
                             <option key={b.block_id} value={b.block_id} disabled={b.fp_versions.length === 0}>
                               {b.block_name} ({b.fp_versions.length} FP DB · {b.area_uploads.length} Area)
@@ -984,7 +986,7 @@ export function TopFloorplanInspector({
                         </select>
                       </label>
                       <label>
-                        <span>Floorplan DB 버전</span>
+                        <span>{t('Floorplan DB 버전')}</span>
                         <select
                           value={selectedSb.bound_fp_version_id || ''}
                           onChange={e => {
@@ -994,7 +996,7 @@ export function TopFloorplanInspector({
                             }
                           }}
                         >
-                          <option value="">버전 선택…</option>
+                          <option value="">{t('버전 선택…')}</option>
                           {(nonTopCatalogBlocks.find(b => b.block_id === selectedSb.bound_block_id)?.fp_versions || []).map(fv => (
                             <option key={fv.id} value={fv.id}>
                               {fv.fp_ver} ({Math.round(fv.stats?.die_width_um || 0)}×{Math.round(fv.stats?.die_height_um || 0)}µm)
@@ -1005,15 +1007,15 @@ export function TopFloorplanInspector({
                     </div>
                     {loadingBundleFpId && loadingBundleFpId === selectedSb.bound_fp_version_id && (
                       <div className="fp-top-loading-inline">
-                        <LoaderCircle size={13} className="spin" /> 실제 Sub-block DB(매크로·포트·외곽)를 불러오는 중…
+                        <LoaderCircle size={13} className="spin" /> {t('실제 Sub-block DB(매크로·포트·외곽)를 불러오는 중…')}
                       </div>
                     )}
                     {selectedBundle && (
                       <>
                         <div className="fp-top-db-meta-strip">
-                          <span>내부 매크로 <strong>{selectedBundle.macros.length}</strong></span>
-                          <span>경계 포트 <strong>{selectedBundle.pins.length}</strong></span>
-                          <span>원본 <strong>{Math.round(selectedSb.orig_db_width || 0)}×{Math.round(selectedSb.orig_db_height || 0)}µm</strong></span>
+                          <span>{t('내부 매크로')} <strong>{selectedBundle.macros.length}</strong></span>
+                          <span>{t('경계 포트')} <strong>{selectedBundle.pins.length}</strong></span>
+                          <span>{t('원본')} <strong>{Math.round(selectedSb.orig_db_width || 0)}×{Math.round(selectedSb.orig_db_height || 0)}µm</strong></span>
                           {selectedSb.orig_db_width && selectedSb.orig_db_height &&
                             (Math.abs(selectedSb.width - selectedSb.orig_db_width) > 0.5 ||
                               Math.abs(selectedSb.height - selectedSb.orig_db_height) > 0.5 ||
@@ -1024,7 +1026,7 @@ export function TopFloorplanInspector({
                               className="fp-top-mini-btn"
                               onClick={() => handleRestoreOriginalDb(selectedSb, selectedBundle)}
                             >
-                              원본 1:1 복원
+                              {t('원본 1:1 복원')}
                             </button>
                           )}
                         </div>
@@ -1043,16 +1045,15 @@ export function TopFloorplanInspector({
                               <>
                                 <AlertTriangle size={12} aria-hidden="true" />
                                 <span>
-                                  내부 매크로 <strong>{selectedMacroLayout.overflowCount}/{selectedMacroLayout.totalCount}개</strong> 배치 불가
-                                  {' '}(크기·방향 고정 · 단일 최대 {Math.ceil(selectedMacroLayout.minRequiredWidth)}×{Math.ceil(selectedMacroLayout.minRequiredHeight)}µm)
+                                  <Trans t={t} i18nKey="내부 매크로 <strong>{{overflowCount}}/{{totalCount}}개</strong> 배치 불가 (크기·방향 고정 · 단일 최대 {{minRequiredWidth}}×{{minRequiredHeight}}µm)" values={{ overflowCount: selectedMacroLayout.overflowCount, totalCount: selectedMacroLayout.totalCount, minRequiredWidth: Math.ceil(selectedMacroLayout.minRequiredWidth), minRequiredHeight: Math.ceil(selectedMacroLayout.minRequiredHeight) }} components={{ strong: <strong /> }} />
                                 </span>
                               </>
                             ) : selectedMacroLayout.relocatedCount > 0 ? (
                               <span>
-                                내부 매크로 {selectedMacroLayout.totalCount}개 크기·방향 고정 자동 배치 ({selectedMacroLayout.relocatedCount}개 위치 조정됨)
+                                {t('내부 매크로 {{totalCount}}개 크기·방향 고정 자동 배치 ({{relocatedCount}}개 위치 조정됨)', { totalCount: selectedMacroLayout.totalCount, relocatedCount: selectedMacroLayout.relocatedCount })}
                               </span>
                             ) : (
-                              <span>내부 매크로 {selectedMacroLayout.totalCount}개 크기·방향 고정 유지</span>
+                              <span>{t('내부 매크로 {{count}}개 크기·방향 고정 유지', { count: selectedMacroLayout.totalCount })}</span>
                             )}
                           </div>
                         )}
@@ -1063,7 +1064,7 @@ export function TopFloorplanInspector({
                   <div className="fp-top-subpanel">
                     <div className="fp-top-grid-2">
                       <label>
-                        <span>Instance명</span>
+                        <span>{t('Instance명')}</span>
                         <input
                           type="text"
                           value={selectedSb.inst_name}
@@ -1076,7 +1077,7 @@ export function TopFloorplanInspector({
                         />
                       </label>
                       <label>
-                        <span>구분</span>
+                        <span>{t('구분')}</span>
                         <select
                           value={selectedSb.kind}
                           onChange={e => updateSubblock(selectedSb.inst_name, cur => ({ ...cur, kind: e.target.value as TopSubblockEntry['kind'] }))}
@@ -1089,7 +1090,7 @@ export function TopFloorplanInspector({
                     {/* Pull synthesis/P&R Area DB into Black-box */}
                     {nonTopCatalogBlocks.some(b => b.area_uploads.length > 0) && (
                       <label className="fp-top-full-field">
-                        <span>Area/Power DB 면적 불러오기 (선택)</span>
+                        <span>{t('Area/Power DB 면적 불러오기 (선택)')}</span>
                         <select
                           value=""
                           onChange={e => {
@@ -1097,7 +1098,7 @@ export function TopFloorplanInspector({
                             if (bid && uid) handleApplyAreaUploadToSelected(bid, uid)
                           }}
                         >
-                          <option value="">합성/P&R Area 리포트에서 STD·SRAM 면적 적용…</option>
+                          <option value="">{t('합성/P&R Area 리포트에서 STD·SRAM 면적 적용…')}</option>
                           {nonTopCatalogBlocks.map(b =>
                             b.area_uploads.map(u => (
                               <option key={u.id} value={`${b.block_id}::${u.id}`}>
@@ -1116,13 +1117,13 @@ export function TopFloorplanInspector({
                   <div className="fp-top-util-card" style={{ borderColor: utilSeverityColor(selectedUtil.severity) }}>
                     <div className="fp-top-util-card-head">
                       <div>
-                        <span className="fp-top-util-kicker">실시간 Utilization</span>
+                        <span className="fp-top-util-kicker">{t('실시간 Utilization')}</span>
                         <div className="fp-top-util-big" style={{ color: utilSeverityColor(selectedUtil.severity) }}>
                           {selectedUtil.severity === 'empty'
                             ? '—'
                             : selectedUtil.stdUtilPct !== null && selectedUtil.stdUtilPct < 999
                               ? `${selectedUtil.stdUtilPct.toFixed(1)}%`
-                              : '초과!'}
+                              : t('초과!')}
                           <span className="fp-top-util-sub">
                             Std Util
                             {selectedUtil.deltaStdUtilPct !== null && (
@@ -1145,7 +1146,7 @@ export function TopFloorplanInspector({
 
                     {/* Stacked Area Distribution Bar */}
                     {selectedUtil.coreAreaUm2 > 0 && (
-                      <div className="fp-top-area-stack-bar" title="Macro(보라) + STD(파랑/상태색) / Core Area">
+                      <div className="fp-top-area-stack-bar" title={t('Macro(보라) + STD(파랑/상태색) / Core Area')}>
                         <div
                           className="fp-top-area-seg is-macro"
                           style={{ width: `${Math.min(100, (selectedUtil.macroAreaUm2 / selectedUtil.coreAreaUm2) * 100)}%` }}
@@ -1161,8 +1162,8 @@ export function TopFloorplanInspector({
                     )}
 
                     <div className="fp-top-util-metrics">
-                      <div><span>블록 면적</span><strong>{fmtArea(selectedUtil.grossAreaUm2)}</strong></div>
-                      <div><span>가용 STD 면적</span><strong>{fmtArea(Math.max(0, selectedUtil.availStdAreaUm2))}</strong></div>
+                      <div><span>{t('블록 면적')}</span><strong>{fmtArea(selectedUtil.grossAreaUm2)}</strong></div>
+                      <div><span>{t('가용 STD 면적')}</span><strong>{fmtArea(Math.max(0, selectedUtil.availStdAreaUm2))}</strong></div>
                       <div><span>STD Area</span><strong>{fmtArea(selectedUtil.stdAreaUm2)}</strong></div>
                       <div><span>Macro Area</span><strong>{fmtArea(selectedUtil.macroAreaUm2)}</strong></div>
                     </div>
@@ -1170,7 +1171,7 @@ export function TopFloorplanInspector({
                     {/* Editable STD Area / Gate Count / Macro Area (What-if for Black-box or Real DB override) */}
                     <div className="fp-top-grid-2" style={{ marginTop: 8 }}>
                       <label>
-                        <span>{selectedSb.mode === 'blackbox' ? '예상 STD Area (µm²)' : 'STD Area (µm²)'}</span>
+                        <span>{selectedSb.mode === 'blackbox' ? t('예상 STD Area (µm²)') : 'STD Area (µm²)'}</span>
                         <TopNumericInput
                           min={0}
                           step={5000}
@@ -1199,7 +1200,7 @@ export function TopFloorplanInspector({
                     </div>
                     {unitArea && unitArea > 0 && (
                       <label className="fp-top-full-field" style={{ marginTop: 6 }}>
-                        <span>예상 Gate Count (kG, unit_area={unitArea} µm² 기준 자동 환산)</span>
+                        <span>{t('예상 Gate Count (kG, unit_area={{unitArea}} µm² 기준 자동 환산)', { unitArea })}</span>
                         <TopNumericInput
                           min={0}
                           step={10}
@@ -1242,7 +1243,7 @@ export function TopFloorplanInspector({
                       />
                     </label>
                     <label>
-                      <span>Width (µm){selectedSb.kind !== 'subblock' ? ' · 고정' : ''}</span>
+                      <span>Width (µm){selectedSb.kind !== 'subblock' ? ` ${t('· 고정')}` : ''}</span>
                       <TopNumericInput
                         min={20}
                         step={10}
@@ -1253,7 +1254,7 @@ export function TopFloorplanInspector({
                       />
                     </label>
                     <label>
-                      <span>Height (µm){selectedSb.kind !== 'subblock' ? ' · 고정' : ''}</span>
+                      <span>Height (µm){selectedSb.kind !== 'subblock' ? ` ${t('· 고정')}` : ''}</span>
                       <TopNumericInput
                         min={20}
                         step={10}
@@ -1266,13 +1267,13 @@ export function TopFloorplanInspector({
                   </div>
                   {selectedSb.kind !== 'subblock' && (
                     <div className="fp-top-fixed-size-note" data-testid="top-fixed-size-note">
-                      Macro는 물리 크기가 고정되어 이동·회전만 가능합니다.
+                      {t('Macro는 물리 크기가 고정되어 이동·회전만 가능합니다.')}
                     </div>
                   )}
 
                   <div className="fp-top-grid-2" style={{ marginTop: 6 }}>
                     <label>
-                      <span>방향 (Orient)</span>
+                      <span>{t('방향 (Orient)')}</span>
                       <select
                         value={selectedSb.orient}
                         disabled={selectedSb.locked}
@@ -1296,17 +1297,17 @@ export function TopFloorplanInspector({
                   {selectedSb.kind === 'subblock' && !selectedSb.locked && (
                     <div className="fp-top-resize-helpers">
                       <div className="fp-top-helper-row">
-                        <span className="fp-top-helper-lbl">면적 증감</span>
+                        <span className="fp-top-helper-lbl">{t('면적 증감')}</span>
                         <button type="button" className="fp-top-mini-btn" onClick={() => handleScaleNudge(selectedSb, 0.9)}>-10%</button>
                         <button type="button" className="fp-top-mini-btn" onClick={() => handleScaleNudge(selectedSb, 0.95)}>-5%</button>
                         <button type="button" className="fp-top-mini-btn" onClick={() => handleScaleNudge(selectedSb, 1.05)}>+5%</button>
                         <button type="button" className="fp-top-mini-btn" onClick={() => handleScaleNudge(selectedSb, 1.1)}>+10%</button>
                       </div>
                       <div className="fp-top-helper-row">
-                        <span className="fp-top-helper-lbl"><Sparkles size={11} /> 목표 {plan.target_util_pct}% 맞춤</span>
-                        <button type="button" className="fp-top-mini-btn is-accent" onClick={() => handleAutoFitUtil(selectedSb, 'both')}>비율유지</button>
-                        <button type="button" className="fp-top-mini-btn" onClick={() => handleAutoFitUtil(selectedSb, 'width')}>W조절</button>
-                        <button type="button" className="fp-top-mini-btn" onClick={() => handleAutoFitUtil(selectedSb, 'height')}>H조절</button>
+                        <span className="fp-top-helper-lbl"><Sparkles size={11} /> {t('목표 {{targetUtilPct}}% 맞춤', { targetUtilPct: plan.target_util_pct })}</span>
+                        <button type="button" className="fp-top-mini-btn is-accent" onClick={() => handleAutoFitUtil(selectedSb, 'both')}>{t('비율유지')}</button>
+                        <button type="button" className="fp-top-mini-btn" onClick={() => handleAutoFitUtil(selectedSb, 'width')}>{t('W조절')}</button>
+                        <button type="button" className="fp-top-mini-btn" onClick={() => handleAutoFitUtil(selectedSb, 'height')}>{t('H조절')}</button>
                       </div>
                       {(() => {
                         const localPoly = getSubblockLocalPolygon(selectedSb)
@@ -1318,7 +1319,7 @@ export function TopFloorplanInspector({
                             <div className="fp-top-poly-head">
                               <span className="fp-top-helper-lbl">
                                 <Pentagon size={11} />
-                                {isPoly ? `직교 폴리곤 (${cornerCnt}꼭짓점 · ${areaPct}%)` : '외곽: 직사각형 (4꼭짓점)'}
+                                {isPoly ? t('직교 폴리곤 ({{cornerCnt}}꼭짓점 · {{areaPct}}%)', { cornerCnt, areaPct }) : t('외곽: 직사각형 (4꼭짓점)')}
                               </span>
                               {isPoly && (
                                 <button
@@ -1326,19 +1327,19 @@ export function TopFloorplanInspector({
                                   className="fp-top-mini-btn"
                                   onClick={() => handleResetToRect(selectedSb)}
                                 >
-                                  <Square size={11} /><span>직사각형 복원</span>
+                                  <Square size={11} /><span>{t('직사각형 복원')}</span>
                                 </button>
                               )}
                             </div>
                             <div className="fp-top-helper-row">
-                              <span className="fp-top-helper-lbl"><Scissors size={11} /> L자 깎기</span>
-                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'nw')}>↖ 좌상</button>
-                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'ne')}>↗ 우상</button>
-                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'sw')}>↙ 좌하</button>
-                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'se')}>↘ 우하</button>
+                              <span className="fp-top-helper-lbl"><Scissors size={11} /> {t('L자 깎기')}</span>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'nw')}>{t('↖ 좌상')}</button>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'ne')}>{t('↗ 우상')}</button>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'sw')}>{t('↙ 좌하')}</button>
+                              <button type="button" className="fp-top-mini-btn" onClick={() => handleCarveCorner(selectedSb, 'se')}>{t('↘ 우하')}</button>
                             </div>
                             <div className="fp-top-poly-tip">
-                              캔버스 변 우클릭 = 꼭짓점 추가 · 꼭짓점 우클릭 = 제거 · 변/코너 드래그 = L자 조정
+                              {t('캔버스 변 우클릭 = 꼭짓점 추가 · 꼭짓점 우클릭 = 제거 · 변/코너 드래그 = L자 조정')}
                             </div>
                           </div>
                         )
@@ -1351,7 +1352,7 @@ export function TopFloorplanInspector({
                 {selectedSb.mode === 'blackbox' && (
                   <div className="fp-top-subpanel">
                     <div className="fp-top-card-head">
-                      <span>{selectedSb.kind === 'subblock' ? 'Black-box' : '고정 IP'} 경계 포트 ({selectedSb.custom_pins.length})</span>
+                      <span>{t('{{kind}} 경계 포트 ({{customPinCount}})', { kind: selectedSb.kind === 'subblock' ? 'Black-box' : t('고정 IP'), customPinCount: selectedSb.custom_pins.length })}</span>
                     </div>
                     <div className="fp-top-pin-add-row">
                       <input
@@ -1405,13 +1406,11 @@ export function TopFloorplanInspector({
             {selectedInst && (
               <div className="fp-top-spotlight-banner">
                 <div>
-                  <strong>{selectedInst}</strong> 연결 버스 <strong>{selectedBlockBuses.length}</strong>개 · 총{' '}
-                  <strong>{selectedBlockBuses.reduce((s, b) => s + b.link.bit_width, 0).toLocaleString()}b</strong> · WL{' '}
-                  <strong>{(selectedBlockBuses.reduce((s, b) => s + b.manhattanUm, 0) / 1000).toFixed(2)} mm</strong>
+                  <Trans t={t} i18nKey="<strong>{{selectedInst}}</strong> 연결 버스 <strong2>{{selectedBlockBuseCount}}</strong2>개 · 총 <strong3>{{reduce}}b</strong3> · WL <strong4>{{reduce2}} mm</strong4>" values={{ selectedInst, selectedBlockBuseCount: selectedBlockBuses.length, reduce: selectedBlockBuses.reduce((s, b) => s + b.link.bit_width, 0).toLocaleString(), reduce2: (selectedBlockBuses.reduce((s, b) => s + b.manhattanUm, 0) / 1000).toFixed(2) }} components={{ strong: <strong />, strong2: <strong />, strong3: <strong />, strong4: <strong /> }} />
                 </div>
                 <label className="fp-top-check-row" style={{ marginTop: 4 }}>
                   <input type="checkbox" checked={focusConnectedOnly} onChange={onToggleFocusConnectedOnly} />
-                  <span>{selectedInst}에 연결된 버스만 강조/필터</span>
+                  <span>{t('{{selectedInst}}에 연결된 버스만 강조/필터', { selectedInst })}</span>
                 </label>
               </div>
             )}
@@ -1426,20 +1425,20 @@ export function TopFloorplanInspector({
                   setShowAddBusForm(v => !v)
                 }}
               >
-                <Plus size={12} /><span>버스 추가</span>
+                <Plus size={12} /><span>{t('버스 추가')}</span>
               </button>
               <button type="button" className="fp-top-mini-btn" onClick={() => setShowCsvImport(v => !v)}>
-                <FileSpreadsheet size={12} /><span>CSV 가져오기</span>
+                <FileSpreadsheet size={12} /><span>{t('CSV 가져오기')}</span>
               </button>
             </div>
 
             {/* Add Manual Bus Inline Form */}
             {showAddBusForm && (
               <div className="fp-top-inline-card">
-                <div className="fp-top-inline-title">수동 Port / Bus 연결 추가</div>
+                <div className="fp-top-inline-title">{t('수동 Port / Bus 연결 추가')}</div>
                 <div className="fp-top-grid-2">
                   <label>
-                    <span>Bus 이름</span>
+                    <span>{t('Bus 이름')}</span>
                     <input
                       type="text"
                       value={busFormName}
@@ -1451,7 +1450,7 @@ export function TopFloorplanInspector({
                     />
                   </label>
                   <label>
-                    <span>프로토콜</span>
+                    <span>{t('프로토콜')}</span>
                     <select value={busFormProto} onChange={e => setBusFormProto(e.target.value as TopBusProtocol)}>
                       {TOP_BUS_PROTOCOLS.map(p => <option key={p} value={p}>{p}</option>)}
                     </select>
@@ -1471,17 +1470,17 @@ export function TopFloorplanInspector({
                     </select>
                   </label>
                   <label>
-                    <span>From 포트 변</span>
+                    <span>{t('From 포트 변')}</span>
                     <select value={busFormSrcSide} onChange={e => setBusFormSrcSide(e.target.value as 'AUTO' | 'L' | 'R' | 'B' | 'T')}>
-                      <option value="AUTO">자동(최근접)</option>
-                      {SIDES.map(s => <option key={s} value={s}>{s} 변</option>)}
+                      <option value="AUTO">{t('자동(최근접)')}</option>
+                      {SIDES.map(s => <option key={s} value={s}>{t('{{value}} 변', { value: s })}</option>)}
                     </select>
                   </label>
                   <label>
-                    <span>To 포트 변</span>
+                    <span>{t('To 포트 변')}</span>
                     <select value={busFormDstSide} onChange={e => setBusFormDstSide(e.target.value as 'AUTO' | 'L' | 'R' | 'B' | 'T')}>
-                      <option value="AUTO">자동(최근접)</option>
-                      {SIDES.map(s => <option key={s} value={s}>{s} 변</option>)}
+                      <option value="AUTO">{t('자동(최근접)')}</option>
+                      {SIDES.map(s => <option key={s} value={s}>{t('{{value}} 변', { value: s })}</option>)}
                     </select>
                   </label>
                   <label>
@@ -1490,8 +1489,8 @@ export function TopFloorplanInspector({
                   </label>
                 </div>
                 <div className="fp-top-inline-footer">
-                  <button type="button" className="fp-top-mini-btn" onClick={() => setShowAddBusForm(false)}>취소</button>
-                  <Button size="sm" onClick={handleAddBusLink}>추가</Button>
+                  <button type="button" className="fp-top-mini-btn" onClick={() => setShowAddBusForm(false)}>{t('취소')}</button>
+                  <Button size="sm" onClick={handleAddBusLink}>{t('추가')}</Button>
                 </div>
               </div>
             )}
@@ -1499,7 +1498,7 @@ export function TopFloorplanInspector({
             {/* CSV Import Box */}
             {showCsvImport && (
               <div className="fp-top-inline-card">
-                <div className="fp-top-inline-title">CSV Bus 연결 붙여넣기</div>
+                <div className="fp-top-inline-title">{t('CSV Bus 연결 붙여넣기')}</div>
                 <textarea
                   rows={4}
                   className="fp-top-csv-area"
@@ -1511,8 +1510,8 @@ export function TopFloorplanInspector({
                   <div className="fp-top-csv-err">{csvErrors.join(' / ')}</div>
                 )}
                 <div className="fp-top-inline-footer">
-                  <button type="button" className="fp-top-mini-btn" onClick={() => setShowCsvImport(false)}>닫기</button>
-                  <Button size="sm" onClick={handleImportBusCsv}>가져오기</Button>
+                  <button type="button" className="fp-top-mini-btn" onClick={() => setShowCsvImport(false)}>{t('닫기')}</button>
+                  <Button size="sm" onClick={handleImportBusCsv}>{t('가져오기')}</Button>
                 </div>
               </div>
             )}
@@ -1524,7 +1523,7 @@ export function TopFloorplanInspector({
                 className={`fp-top-proto-chip${protocolFilter === 'ALL' ? ' is-active' : ''}`}
                 onClick={() => onProtocolFilterChange('ALL')}
               >
-                전체 ({resolvedBuses.length})
+                {t('전체 ({{enrichedCount}})', { enrichedCount: resolvedBuses.length })}
               </button>
               {TOP_BUS_PROTOCOLS.map(proto => {
                 const cnt = resolvedBuses.filter(b => b.link.protocol === proto).length
@@ -1548,7 +1547,7 @@ export function TopFloorplanInspector({
                 <Search size={12} />
                 <input
                   type="text"
-                  placeholder="버스명 · 블록명 · 포트명 검색…"
+                  placeholder={t('버스명 · 블록명 · 포트명 검색…')}
                   value={busSearch}
                   onChange={e => setBusSearch(e.target.value)}
                 />
@@ -1556,11 +1555,11 @@ export function TopFloorplanInspector({
               <select
                 value={busSourceFilter}
                 onChange={e => setBusSourceFilter(e.target.value as 'all' | TopBusLink['source'])}
-                aria-label="버스 출처 필터"
+                aria-label={t('버스 출처 필터')}
               >
-                <option value="all">전체 출처</option>
-                <option value="corporate">사내 연결</option>
-                <option value="manual">수동</option>
+                <option value="all">{t('전체 출처')}</option>
+                <option value="corporate">{t('사내 연결')}</option>
+                <option value="manual">{t('수동')}</option>
                 <option value="csv">CSV</option>
               </select>
             </div>
@@ -1595,7 +1594,7 @@ export function TopFloorplanInspector({
                           e.stopPropagation()
                           deleteBusLink(bus.link.id)
                         }}
-                        title="버스 연결 제거"
+                        title={t('버스 연결 제거')}
                       >
                         <Trash2 size={11} />
                       </button>
@@ -1638,7 +1637,7 @@ export function TopFloorplanInspector({
                             setExpandedBusId(isExp ? '' : bus.link.id)
                           }}
                         >
-                          포트 {isExp ? '접기' : '보기'}
+                          {t('포트 {{isExp}}', { isExp: isExp ? t('접기') : t('보기') })}
                         </button>
                       )}
                     </div>
@@ -1647,7 +1646,7 @@ export function TopFloorplanInspector({
                     {isSel && (
                       <div className="fp-top-bus-side-edit" onClick={e => e.stopPropagation()}>
                         <label>
-                          <span>Src 변</span>
+                          <span>{t('Src 변')}</span>
                           <select
                             value={bus.link.src_side || ''}
                             onChange={e => updateBusLink(bus.link.id, {
@@ -1656,12 +1655,12 @@ export function TopFloorplanInspector({
                               src_span: null,
                             })}
                           >
-                            <option value="">자동</option>
+                            <option value="">{t('자동')}</option>
                             {SIDES.map(s => <option key={s} value={s}>{s}</option>)}
                           </select>
                         </label>
                         <label>
-                          <span>Dst 변</span>
+                          <span>{t('Dst 변')}</span>
                           <select
                             value={bus.link.dst_side || ''}
                             onChange={e => updateBusLink(bus.link.id, {
@@ -1670,7 +1669,7 @@ export function TopFloorplanInspector({
                               dst_span: null,
                             })}
                           >
-                            <option value="">자동</option>
+                            <option value="">{t('자동')}</option>
                             {SIDES.map(s => <option key={s} value={s}>{s}</option>)}
                           </select>
                         </label>
@@ -1688,7 +1687,7 @@ export function TopFloorplanInspector({
               })}
               {filteredBuses.length === 0 && (
                 <div className="fp-top-empty-note">
-                  표시할 Bus 연결이 없습니다. [포트명 자동매칭] 또는 [버스 추가]로 BLK_A ↔ BLK_B 연결을 검토하세요.
+                  {t('표시할 Bus 연결이 없습니다. [포트명 자동매칭] 또는 [버스 추가]로 BLK_A ↔ BLK_B 연결을 검토하세요.')}
                 </div>
               )}
             </div>
@@ -1699,23 +1698,23 @@ export function TopFloorplanInspector({
         {inspectorTab === 'summary' && (
           <div className="fp-top-section-stack">
             <div className="fp-top-card">
-              <div className="fp-top-card-head"><strong>TOP Floorplan 종합 지표</strong></div>
+              <div className="fp-top-card-head"><strong>{t('TOP Floorplan 종합 지표')}</strong></div>
               <div className="fp-top-kpi-grid">
                 <div className="fp-top-kpi-box">
-                  <span>Die 면적</span>
+                  <span>{t('Die 면적')}</span>
                   <strong>{(summary.dieAreaUm2 / 1e6).toFixed(3)} mm²</strong>
                 </div>
                 <div className="fp-top-kpi-box">
-                  <span>Sub-block 점유 / 채널</span>
+                  <span>{t('Sub-block 점유 / 채널')}</span>
                   <strong>{summary.packingRatioPct.toFixed(1)}% / {summary.freeChannelPct.toFixed(1)}%</strong>
                 </div>
                 <div className="fp-top-kpi-box">
-                  <span>가중 Std Util</span>
+                  <span>{t('가중 Std Util')}</span>
                   <strong>{summary.weightedStdUtilPct !== null ? `${summary.weightedStdUtilPct.toFixed(1)}%` : '—'}</strong>
                 </div>
                 <div className="fp-top-kpi-box">
-                  <span>총 Bus WL / 우회</span>
-                  <strong>{(summary.totalBusManhattanUm / 1000).toFixed(2)} mm / {summary.detourBusCount}건</strong>
+                  <span>{t('총 Bus WL / 우회')}</span>
+                  <strong>{t('{{totalBusManhattanUm}} mm / {{count}}건', { totalBusManhattanUm: (summary.totalBusManhattanUm / 1000).toFixed(2), count: summary.detourBusCount })}</strong>
                 </div>
               </div>
             </div>
@@ -1725,21 +1724,21 @@ export function TopFloorplanInspector({
               <div className="fp-top-card is-danger-card">
                 <div className="fp-top-card-head">
                   <strong>
-                    <AlertTriangle size={13} /> 배치 충돌 · Die 이탈 · 매크로 초과 ({collisions.overlaps.length + collisions.outOfBounds.length + macroOverflowBlocks.length})
+                    <AlertTriangle size={13} /> {t('배치 충돌 · Die 이탈 · 매크로 초과 ({{overlapCount}})', { overlapCount: collisions.overlaps.length + collisions.outOfBounds.length + macroOverflowBlocks.length })}
                   </strong>
                 </div>
                 <ul className="fp-top-diag-list">
                   {collisions.outOfBounds.map(inst => (
                     <li key={`oob-${inst}`}>
                       <button type="button" onClick={() => onSelectInst(inst)}>
-                        Die 이탈: <strong>{inst}</strong>
+                        {t('Die 이탈:')} <strong>{inst}</strong>
                       </button>
                     </li>
                   ))}
                   {collisions.overlaps.map((ov, idx) => (
                     <li key={`ov-${idx}`}>
                       <button type="button" onClick={() => onSelectInst(ov.a)}>
-                        겹침(Halo 포함): <strong>{ov.a}</strong> ↔ <strong>{ov.b}</strong>
+                        {t('겹침(Halo 포함):')} <strong>{ov.a}</strong> ↔ <strong>{ov.b}</strong>
                       </button>
                     </li>
                   ))}
@@ -1754,7 +1753,7 @@ export function TopFloorplanInspector({
                             onInspectorTabChange('subblocks')
                           }}
                         >
-                          내부 매크로 배치 불가: <strong>{sb.inst_name}</strong> ({lay.overflowCount}/{lay.totalCount}개)
+                          {t('내부 매크로 배치 불가:')} <strong>{sb.inst_name}</strong> {t('({{overflowCount}}/{{count}}개)', { overflowCount: lay.overflowCount, count: lay.totalCount })}
                         </button>
                       </li>
                     )
@@ -1765,14 +1764,14 @@ export function TopFloorplanInspector({
 
             {/* Sub-block Utilization Comparison Table */}
             <div className="fp-top-card">
-              <div className="fp-top-card-head"><strong>Sub-block 사이즈 · Utilization 요약</strong></div>
+              <div className="fp-top-card-head"><strong>{t('Sub-block 사이즈 · Utilization 요약')}</strong></div>
               <div className="fp-top-table-wrap">
                 <table className="fp-top-table">
                   <thead>
                     <tr>
-                      <th>블록</th>
-                      <th>모드</th>
-                      <th>크기 (µm)</th>
+                      <th>{t('블록')}</th>
+                      <th>{t('모드')}</th>
+                      <th>{t('크기 (µm)')}</th>
                       <th>Std Util</th>
                       <th>Tot Util</th>
                     </tr>
@@ -1797,7 +1796,7 @@ export function TopFloorplanInspector({
                               ? '—'
                               : u.stdUtilPct !== null && u.stdUtilPct < 999
                                 ? `${u.stdUtilPct.toFixed(1)}%`
-                                : '초과'}
+                                : t('초과')}
                           </td>
                           <td>{sb.kind === 'subblock' && u.totalUtilPct !== null ? `${u.totalUtilPct.toFixed(1)}%` : '—'}</td>
                         </tr>
@@ -1810,14 +1809,14 @@ export function TopFloorplanInspector({
 
             {/* Export Controls */}
             <div className="fp-top-card">
-              <div className="fp-top-card-head"><strong>내보내기 · 스크립트 생성</strong></div>
+              <div className="fp-top-card-head"><strong>{t('내보내기 · 스크립트 생성')}</strong></div>
               <div className="fp-top-export-grid">
                 <Button
                   size="sm"
                   variant="outline"
                   onClick={() => downloadText(exportTopPlanCsv(plan), `${plan.title.replace(/[^A-Za-z0-9_-]+/g, '_')}_top_summary.csv`, 'text/csv;charset=utf-8')}
                 >
-                  <Download size={13} /><span>Util · 크기 요약 CSV</span>
+                  <Download size={13} /><span>{t('Util · 크기 요약 CSV')}</span>
                 </Button>
                 <Button
                   size="sm"
@@ -1840,7 +1839,7 @@ export function TopFloorplanInspector({
                     data-testid="top-summary-visio-export-btn"
                     onClick={onOpenVisioExport}
                   >
-                    <Download size={13} /><span>Visio (.vsdx) 내보내기</span>
+                    <Download size={13} /><span>{t('Visio (.vsdx) 내보내기')}</span>
                   </Button>
                 )}
                 {onOpenAutoPartition && (
@@ -1849,9 +1848,9 @@ export function TopFloorplanInspector({
               className="fp-top-mini-btn"
               data-testid="top-auto-partition-btn"
               onClick={onOpenAutoPartition}
-              title="TritonPart · RPolyPlan · WISP 기반 TOP Sub-block 자동 파티셔닝 & L자 직교 Shaping"
+              title={t('TritonPart · RPolyPlan · WISP 기반 TOP Sub-block 자동 파티셔닝 & L자 직교 Shaping')}
             >
-              <Layers size={12} /><span>자동 분할 · L자</span>
+              <Layers size={12} /><span>{t('자동 분할 · L자')}</span>
             </button>
           )}
           {onOpenVisioImport && (
@@ -1861,11 +1860,11 @@ export function TopFloorplanInspector({
                     data-testid="top-summary-visio-import-btn"
                     onClick={onOpenVisioImport}
                   >
-                    <Upload size={13} /><span>Visio (.vsdx) 가져오기</span>
+                    <Upload size={13} /><span>{t('Visio (.vsdx) 가져오기')}</span>
                   </Button>
                 )}
                 <Button size="sm" disabled={savingPlan || !canWrite} onClick={() => void onSavePlan()}>
-                  <Save size={13} /><span>DB에 계획 저장</span>
+                  <Save size={13} /><span>{t('DB에 계획 저장')}</span>
                 </Button>
               </div>
             </div>
