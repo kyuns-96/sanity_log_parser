@@ -11,14 +11,14 @@ import { gateBasis } from '../gateCount'
 import { AREA_THRESHOLD, metricDef, requestedMetrics, type MetricDef } from '../metricCatalog'
 import { versionEcoNumbers } from '../tracking/trackingUtils'
 import {
-  loadCustomVersionNames,
-  MAX_CUSTOM_VERSION_NAME_LEN,
+  loadCustomVersionTags,
+  MAX_CUSTOM_VERSION_TAG_LEN,
   MAX_MULTI_VERSIONS,
-  saveCustomVersionNames,
+  saveCustomVersionTags,
   useExtraRowMetrics,
   useMultiCompare,
   VERSION_SLOT_COLORS,
-  versionNameKey,
+  versionTagKey,
   type MultiCompareRow,
   type VersionColumnMeta,
 } from './multiCompareApi'
@@ -133,7 +133,7 @@ export function MultiVersionCompareView({
   const [activeStackPresets, setActiveStackPresets] = useState<string[]>(loadActiveStackPresets)
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>(loadChartViewMode)
   const [focusedRow, setFocusedRow] = useState<MultiCompareRow | null>(null)
-  const [customNames, setCustomNames] = useState<Record<string, string>>(loadCustomVersionNames)
+  const [customTags, setCustomTags] = useState<Record<string, string>>(loadCustomVersionTags)
   const autoSeededBlockRef = useRef('')
 
   const handleToggleStackPreset = (presetId: string) => {
@@ -154,16 +154,16 @@ export function MultiVersionCompareView({
     saveChartViewMode(mode)
   }
 
-  const handleRenameVersion = (key: string, nextName: string) => {
+  const handleRenameVersionTag = (key: string, nextTag: string) => {
     if (!key) return
-    const trimmed = nextName.trim().slice(0, MAX_CUSTOM_VERSION_NAME_LEN)
-    setCustomNames(prev => {
+    const trimmed = nextTag.trim().slice(0, MAX_CUSTOM_VERSION_TAG_LEN)
+    setCustomTags(prev => {
       const existing = prev[key] || ''
       if (trimmed === existing) return prev
       const next = { ...prev }
       if (trimmed) next[key] = trimmed
       else delete next[key]
-      saveCustomVersionNames(next)
+      saveCustomVersionTags(next)
       return next
     })
   }
@@ -311,16 +311,17 @@ export function MultiVersionCompareView({
       .map(upload => ({ upload, version: versionByAreaId.get(upload.version_id) }))
     const headerLabels = computeUniqueHeaderLabels(rawEntries)
     return rawEntries.map(({ upload, version }, slotIndex) => {
-      const key = versionNameKey(version, upload)
-      const customName = customNames[key] || ''
-      const originalLabel = version ? formatVersionLabel(version) : (upload.execution_name || upload.id.slice(0, 8))
+      const key = versionTagKey(version, upload)
+      const defaultTag = `V${slotIndex + 1}`
+      const customTag = customTags[key] || ''
+      const fullLabel = version ? formatVersionLabel(version) : (upload.execution_name || upload.id.slice(0, 8))
       return {
         slotIndex,
-        tag: `V${slotIndex + 1}`,
-        shortLabel: customName || headerLabels[slotIndex],
-        fullLabel: customName ? `${customName} (${originalLabel})` : originalLabel,
-        originalLabel,
-        customName: customName || undefined,
+        defaultTag,
+        tag: customTag || defaultTag,
+        customTag: customTag || undefined,
+        shortLabel: headerLabels[slotIndex],
+        fullLabel,
         cornerLabel: formatCornerLabel(upload),
         isPor: Boolean(block?.por?.version_id && version && block.por.version_id === version.id),
         upload,
@@ -329,7 +330,7 @@ export function MultiVersionCompareView({
         color: VERSION_SLOT_COLORS[slotIndex % VERSION_SLOT_COLORS.length],
       }
     })
-  }, [selectedUploadIds, uploadById, versionByAreaId, block?.por?.version_id, response?.uploads, customNames, t])
+  }, [selectedUploadIds, uploadById, versionByAreaId, block?.por?.version_id, response?.uploads, customTags])
 
   const gateBases = useMemo<GateBasisEntry[] | null>(() => {
     if (!gateCount) return null
@@ -408,8 +409,8 @@ export function MultiVersionCompareView({
         baselineIndex={safeBaselineIndex}
         onSelectionChange={handleSelectionChange}
         onBaselineIndexChange={setBaselineIndex}
-        customNames={customNames}
-        onRenameVersion={handleRenameVersion}
+        customTags={customTags}
+        onRenameVersionTag={handleRenameVersionTag}
         collapsed={selectorCollapsed}
         onToggleCollapsed={() => setSelectorCollapsed(v => !v)}
       />

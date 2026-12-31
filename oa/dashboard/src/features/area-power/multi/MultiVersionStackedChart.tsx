@@ -621,7 +621,9 @@ export function MetricStackedBarCard({
                     textAnchor="middle"
                     className={`multi-chart-xlabel${isBase ? ' is-base' : ''}${isSlotHovered ? ' is-hovered' : ''}`}
                   >
-                    {slot.ver.tag}{isBase ? '★' : ''}
+                    {slot.ver.tag.length > (versions.length <= 5 ? 14 : versions.length <= 8 ? 10 : 8)
+                      ? `${slot.ver.tag.slice(0, (versions.length <= 5 ? 14 : versions.length <= 8 ? 10 : 8) - 1)}…`
+                      : slot.ver.tag}{isBase ? '★' : ''}
                   </text>
                   <text
                     x={cx}
