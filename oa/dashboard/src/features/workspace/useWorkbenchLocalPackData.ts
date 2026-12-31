@@ -36,7 +36,6 @@ import {
   type WorkspaceReport,
   type WorkspaceReports,
 } from './workspaceApi'
-import { useTranslation } from 'react-i18next'
 import i18n from '@/lib/i18n'
 
 export const isWorkbenchTaskActive = (task: PipelineTask | null) =>
@@ -93,7 +92,6 @@ export function useWorkbenchLocalPackData({
   onResetRevisionDraft,
   fail,
 }: UseWorkbenchLocalPackDataParams) {
-  const { t } = useTranslation()
   const [groups, setGroups] = useState<PageResult<GroupBrief> | null>(null)
   const [groupOffset, setGroupOffset] = useState(0)
   const [groupSearch, setGroupSearch] = useState('')
